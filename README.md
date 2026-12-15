@@ -14,7 +14,7 @@ USB drive, and keep every one of them up to date — all from one window.
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey.svg)
 ![License](https://img.shields.io/badge/license-MIT-green.svg)
 
-[**Download**](https://github.com/Cir0cuit/VEIM/releases/latest) · 64 distributions and tools · 225 editions
+[**Download**](https://github.com/Cir0cuit/VEIM/releases/latest) · 68 distributions and tools · 315 editions
 
 ![The library](docs/images/library.png)
 
@@ -24,7 +24,7 @@ USB drive, and keep every one of them up to date — all from one window.
 
 ## What VEIM does
 
-**Builds your drive.** Browse a catalog of 64 distributions and tools — 225
+**Builds your drive.** Browse a catalog of 68 distributions and tools — 315
 editions between them — and download any of them straight onto the drive. No
 download pages, no mirror lists, no copying files around afterwards.
 
@@ -101,7 +101,7 @@ That's the whole workflow. The rest of this page is detail.
 
 </div>
 
-64 distributions and tools, 225 editions, in nine categories: Beginner
+68 distributions and tools, 315 editions, in nine categories: Beginner
 Friendly, General Purpose, Rolling Release, Enthusiast, Gaming & Performance,
 Security & Privacy, Server & Enterprise, Rescue & Diagnostics, and Lightweight.
 
