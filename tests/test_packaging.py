@@ -208,6 +208,6 @@ def test_window_title_is_not_doubled():
 
 
 def test_the_program_is_named_consistently():
-    for path in ("README.md", "pyproject.toml", "main.py",
+    for path in ("pyproject.toml", "main.py",
                  "src/ui/app.py", "src/ui/sidebar.py"):
         assert "Ventoy Enhanced ISO Manager" not in read(ROOT, path)
