@@ -15,6 +15,8 @@ USB drive, and keep every one of them up to date — all from one window.
 
 [**Download**](https://github.com/Cir0cuit/VEIM/releases/latest) · 68 distributions and tools · 315 editions
 
+Project page: https://cir0cuit.dev/veim
+
 ![The library](docs/images/library.png)
 
 </div>
