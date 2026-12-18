@@ -9,7 +9,6 @@
 Download Linux, BSD and rescue-tool ISOs straight onto your [Ventoy](https://www.ventoy.net/)
 USB drive, and keep every one of them up to date — all from one window.
 
-[![CI](https://github.com/Cir0cuit/VEIM/actions/workflows/ci.yml/badge.svg)](https://github.com/Cir0cuit/VEIM/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue.svg)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey.svg)
 ![License](https://img.shields.io/badge/license-MIT-green.svg)
