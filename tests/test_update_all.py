@@ -229,6 +229,33 @@ def test_a_download_started_meanwhile_goes_first(tight, asked):
     assert len(asked) == 1
 
 
+def test_a_download_started_while_the_question_had_to_wait_goes_first(tight, asked):
+    from src.core.definitions import registry
+    lib = tight.library
+    lib._asking = True              # the one about leaving stands
+    for ck in tight.order:
+        ready(tight, ck)
+    lib._on_catalog_install_request(registry().get_recipe("tails"), "standard")
+    lib._asking = False
+    lib._ask_next()
+    assert asked == [] and running(tight) == ["tails::standard"]
+    lib._on_error_slot("tails::standard", "mirror timed out")
+    assert len(asked) == 1
+
+
+def test_what_fitted_a_moment_ago_is_not_deleted_for_without_asking(tight, asked, monkeypatch):
+    lib = tight.library
+    real, answers = lib._plan_again, [None]
+    for ck in tight.order[:3]:
+        ready(tight, ck)
+    monkeypatch.setattr(lib, "_plan_again",
+                        lambda ck, needed: answers.pop(0) if answers and lib.queue.is_only_aside
+                        else real(ck, needed))
+    ready(tight, tight.order[3])
+    assert answers == [] and len(asked) == 1
+    assert all(is_there(tight, ck) for ck in OLD)
+
+
 def test_one_that_had_to_wait_in_line_is_not_asked_about_in_between(drive, asked):
     """Whoever pressed Update an hour ago is not in front of the screen."""
     settings.set("parallel_downloads", 1)

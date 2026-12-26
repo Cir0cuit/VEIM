@@ -74,6 +74,7 @@ def test_an_update_is_paused_and_goes_on(installed, tmp_path):
 
     lib._refresh_rows()
     assert card.meta.text() == "Paused at 63%  ·  630 of 1000 MB"
+    assert lib.btn_update_all.isHidden(), "the user has just stopped it"
     card.btn_update.click()
     assert card.is_downloading and card.meta.text() == "Starting…"
     assert lib._replaces[ARCH] == ARCH_ISO and lib._paused == {}

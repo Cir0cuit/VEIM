@@ -165,8 +165,8 @@ class Transfers:
 
     def _updatable(self) -> List[str]:
         """The rows Update All is about."""
-        return [ck for ck, card in self.cards.items()
-                if card.wants_update and not card.is_downloading and not card.is_checking]
+        return [ck for ck, card in self.cards.items() if card.wants_update
+                and not (card.is_downloading or card.is_paused or card.is_checking)]
 
     def _handle_update_all(self):
         if not self._drive_is_there():
