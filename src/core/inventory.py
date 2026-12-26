@@ -707,9 +707,11 @@ class InventoryManager:
         drive = os.path.abspath(drive_root)
         # A "/../elsewhere" is no folder on the drive; Ventoy finds nothing
         # there, and nothing off the drive is VEIM's to list or delete.
-        if os.path.commonpath([base, drive]) != drive:
-            return drive_root
-        return base
+        try:
+            inside = os.path.commonpath([base, drive]) == drive
+        except ValueError:
+            inside = False              # "/D:/x" is another drive to Windows
+        return base if inside else drive_root
 
     def managed_in_menu(self) -> bool:
         """Whether Ventoy lists the top of Managed_ISOs, given the user's own

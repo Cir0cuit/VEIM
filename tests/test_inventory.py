@@ -1795,6 +1795,14 @@ def test_a_size_that_differs_from_the_record_is_told(drive_root, managed_dir, ma
 
 # ----------------------------------------------------------------- listing
 
+@pytest.mark.skipif(os.name != "nt", reason="drive letters")
+def test_a_search_root_on_another_drive_is_none_of_this_one(drive_root):
+    _put(drive_root, "custom.iso")
+    letter = "Q" if drive_root[0].upper() != "Q" else "R"
+    _ventoy_json(drive_root, control=[{"VTOY_DEFAULT_SEARCH_ROOT": f"/{letter}:/x"}])
+    assert [i.path for i in InventoryManager(drive_root).unmanaged_images()] == ["custom.iso"]
+
+
 def test_the_listing_can_run_apart_from_the_manager(drive_root, managed_dir, make_iso):
     import threading
     inv = InventoryManager(drive_root)
