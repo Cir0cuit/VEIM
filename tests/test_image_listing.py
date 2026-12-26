@@ -24,8 +24,8 @@ class Gate:
         self.walks = self.at_once = self.most_at_once = 0
         real = InventoryManager.image_scan
 
-        def image_scan(manager):
-            walk = real(manager)
+        def image_scan(manager, stopped=None):
+            walk = real(manager, stopped)
 
             def held():
                 self.walks += 1
@@ -90,29 +90,65 @@ def test_one_walk_at_a_time_and_none_forgotten(qapp, gate, tmp_path):
     assert gate.walks == 2 and gate.most_at_once == 1
 
 
-def test_a_listing_that_was_overtaken_changes_nothing(qapp, gate, tmp_path):
+def test_a_listing_that_was_overtaken_does_not_bring_a_file_back(qapp, gate, tmp_path):
     listing = ImageListing(InventoryManager(str(tmp_path)))
     gate.open.set()
     _until(qapp, lambda: listing.request() or listing.known)
-    gate.open.clear()
     (tmp_path / "a.iso").write_bytes(b"iso")
+    listing.request(10)
+    [image] = listing.images
+    gate.open.clear()
     listing.request()
     _until(qapp, lambda: gate.at_once == 1)
     time.sleep(0.05)                    # past the walk itself, which has seen it
     os.remove(tmp_path / "a.iso")
+    listing.forget(image)
     listing.request()
     seen = []
     listing.changed.connect(lambda: seen.append([i.path for i in listing.images]))
+    walks = gate.walks
     gate.open.set()
-    _until(qapp, lambda: seen)
-    assert seen == [[]]
+    _until(qapp, lambda: gate.walks > walks and listing._scan is None)
+    assert set(map(tuple, seen)) == {()}
+
+
+def test_a_file_that_was_deleted_and_put_back_is_listed(qapp, tmp_path):
+    (tmp_path / "a.iso").write_bytes(b"iso")
+    listing = ImageListing(InventoryManager(str(tmp_path)))
+    assert listing.request()
+    listing.forget(listing.images[0])
+    assert listing.images == []
+    assert listing.request() and len(listing.images) == 1
+
+
+def test_a_drive_that_is_always_asked_again_still_shows_what_is_new(qapp, tmp_path, monkeypatch):
+    """Regression: with a window that comes back more often than one walk
+    takes, every listing was thrown away for the next one."""
+    listing = ImageListing(InventoryManager(str(tmp_path)))
+    assert listing.request()
+    (tmp_path / "a.iso").write_bytes(b"iso")
+    real, started, first, second = (InventoryManager.image_scan, [], threading.Event(),
+                                    threading.Event())
+
+    def image_scan(manager, stopped=None):
+        walk, gate = real(manager, stopped), (first, second)[len(started)]
+        started.append(gate)
+        return lambda: (gate.wait(10), walk())[1]
+    monkeypatch.setattr(InventoryManager, "image_scan", image_scan)
+    listing.request(0)
+    listing.request(0)
+    first.set()
+    _until(qapp, lambda: len(started) == 2)
+    assert [i.path for i in listing.images] == ["a.iso"]
+    second.set()
+    _until(qapp, lambda: listing._scan is None)
 
 
 def test_a_walk_that_fails_keeps_what_was_listed(qapp, tmp_path, monkeypatch):
     (tmp_path / "a.iso").write_bytes(b"iso")
     listing = ImageListing(InventoryManager(str(tmp_path)))
     assert listing.request() and len(listing.images) == 1
-    monkeypatch.setattr(InventoryManager, "image_scan", lambda self: lambda: 1 / 0)
+    monkeypatch.setattr(InventoryManager, "image_scan", lambda *a: lambda: 1 / 0)
     listing.request()
     assert len(listing.images) == 1
 
@@ -139,6 +175,38 @@ def test_closing_says_when_the_drive_is_no_longer_read(qapp, gate, tmp_path):
     assert listing.close().is_set()
 
 
+def test_a_walk_is_broken_off_when_the_drive_is_let_go(qapp, tmp_path, monkeypatch):
+    """Regression: ejecting waited for the whole of a large disk to be walked."""
+    from src.core import inventory
+    for name in ("a", "b", "c"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / f"{name}.iso").write_bytes(b"iso")
+    listing = ImageListing(InventoryManager(str(tmp_path)))
+    assert listing.request(10) and len(listing.images) == 3
+
+    entered, go, folders, real = threading.Event(), threading.Event(), [], os.scandir
+
+    def scandir(path):
+        folders.append(path)
+        entered.set()
+        go.wait(10)
+        return real(path)
+    monkeypatch.setattr(inventory.os, "scandir", scandir)
+    seen = []
+    listing.changed.connect(lambda: seen.append(len(listing.images)))
+    listing.request(0)
+    assert entered.wait(10)
+    quiet = listing.close()
+    listing.reopen()                    # it could not be ejected
+    assert not listing.request(0), "a second walk beside the one that is stuck"
+    go.set()
+    assert quiet.wait(10)
+    assert len(folders) == 1
+    _until(qapp, lambda: len(folders) == 5)     # listed again, whole
+    _until(qapp, lambda: listing._scan is None)
+    assert seen == [3], "half a walk was taken for the drive"
+
+
 # ----------------------------------------------------- when it is listed
 
 def test_a_transfer_goes_by_the_last_listing(installed, monkeypatch):
@@ -147,7 +215,7 @@ def test_a_transfer_goes_by_the_last_listing(installed, monkeypatch):
     walks = []
     real = InventoryManager.image_scan
     monkeypatch.setattr(InventoryManager, "image_scan",
-                        lambda self: walks.append(1) or real(self))
+                        lambda *a: walks.append(1) or real(*a))
     _, task = run_update(installed)
     land(installed, ARCH, task)
     run_update(installed, version="2026.11.01", filename="archlinux-2026.11.01-x86_64.iso")

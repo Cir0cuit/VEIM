@@ -652,7 +652,8 @@ class InventoryManager:
 
     @staticmethod
     def _list_bootable(folder: str, max_level: Optional[int], skip_trash: bool,
-                       skip_dot_underscore: bool) -> List[Tuple[str, int]]:
+                       skip_dot_underscore: bool,
+                       stopped: Optional[Callable[[], bool]] = None) -> List[Tuple[str, int]]:
         """Bootable files under `folder` as Ventoy finds them, with their sizes.
 
         Ventoy skips a folder below `folder` that holds a .ventoyignore,
@@ -661,11 +662,12 @@ class InventoryManager:
         0 being `folder`'s own files.
 
         One listing per folder says what each entry is, so nothing on a slow
-        stick is asked about twice.
+        stick is asked about twice. `stopped` is asked before each folder, and
+        ends the walk with what it has.
         """
         found = []
         todo: List[Tuple[str, List[str]]] = [(folder, [])]
-        while todo:
+        while todo and not (stopped and stopped()):
             path, parts = todo.pop()
             try:
                 with os.scandir(path) as listing:
@@ -758,10 +760,12 @@ class InventoryManager:
         self.ventoy_config.load()
         return self.image_scan()()
 
-    def image_scan(self) -> Callable[[], List[UnmanagedImage]]:
+    def image_scan(self, stopped: Optional[Callable[[], bool]] = None
+                   ) -> Callable[[], List[UnmanagedImage]]:
         """unmanaged_images() as a function that can run on another thread:
         the walk takes seconds on a full stick. It works from a copy of what
-        is known now and touches nothing of the manager's."""
+        is known now and touches nothing of the manager's. Once `stopped()`
+        is true it ends early, and what it returns is not the whole drive."""
         root = self.ventoy_root
         tracked, excluded = self._tracked_paths(), set(self.excluded)
         to_delete = {f"{MANAGED_DIRNAME}/{name}".lower() for name in self.to_delete}
@@ -774,7 +778,7 @@ class InventoryManager:
             images = []
             for rel, size in InventoryManager._list_bootable(
                     base, config.max_search_level(), config.filters_trash(),
-                    config.filters_dot_underscore()):
+                    config.filters_dot_underscore(), stopped):
                 path = prefix + rel
                 if path.lower() in tracked:
                     continue

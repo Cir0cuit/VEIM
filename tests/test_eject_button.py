@@ -82,7 +82,7 @@ def test_a_listing_under_way_is_waited_for(ejectable, monkeypatch):
     from src.ui import image_listing
     ws, walk = ejectable, threading.Event()
     monkeypatch.setattr(image_listing, "WAIT_SECONDS", 0.01)
-    monkeypatch.setattr(InventoryManager, "image_scan", lambda self: lambda: walk.wait(10) and [])
+    monkeypatch.setattr(InventoryManager, "image_scan", lambda *a: lambda: walk.wait(10) and [])
     given = []
     monkeypatch.setattr(ws._ejector, "start", given.append)
     ws.library.refresh_installed_list()
