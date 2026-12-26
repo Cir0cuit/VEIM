@@ -1074,6 +1074,32 @@ def test_giving_up_on_a_paused_download_removes_its_files(tmp_path):
     assert _left(tmp_path) == []
 
 
+def test_giving_up_before_the_start_removes_the_files_too(tmp_path):
+    dest = _interrupted(tmp_path, _iso_bytes())
+    _task(Mirror(b""), dest).cancel()
+    assert _left(tmp_path) == []
+
+    _interrupted(tmp_path, _iso_bytes())
+    _task(Mirror(b""), dest).stop()
+    assert _left(tmp_path) == ["x.iso.meta.part", "x.iso.part"]
+
+
+def test_giving_up_while_waiting_for_a_paused_one_removes_its_files(tmp_path):
+    first, gate = _held(tmp_path)
+    first.stop()
+    second = _task(Mirror(_iso_bytes()), tmp_path / "x.iso")
+    said, ends = [], []
+    second.start_async(progress_callback=lambda t: said.append(t.note),
+                       completion_callback=lambda *a: ends.append(a))
+    _wait_for(lambda: said)
+    second.cancel()
+    assert second.done.wait(5)
+    assert ends == [(False, "Cancelled by user")]
+    gate.set()
+    assert first.done.wait(10)
+    assert _left(tmp_path) == []
+
+
 def test_a_task_halted_before_it_starts_still_reports_its_end(tmp_path):
     task = _task(Mirror(_iso_bytes()), tmp_path / "x.iso")
     task.cancel()
@@ -1219,6 +1245,18 @@ def test_a_second_task_on_one_image_is_refused(tmp_path):
     gate.set()
     assert first.done.wait(10)
     assert (tmp_path / "x.iso").read_bytes() == _iso_bytes(), "the first one was not disturbed"
+
+
+def test_cancelling_a_refused_task_leaves_the_files_alone(tmp_path):
+    first, gate = _held(tmp_path)
+    second = _task(Mirror(b""), tmp_path / "x.iso")
+    assert not _run(second)[0]
+    first.stop()
+    second.cancel()
+    assert not first.is_cancelled
+    gate.set()
+    assert first.done.wait(10)
+    assert _left(tmp_path) == ["x.iso.meta.part", "x.iso.part"]
 
 
 def test_a_new_attempt_waits_for_the_one_that_was_cancelled(tmp_path):
@@ -1586,6 +1624,25 @@ def test_an_unfinished_copy_is_not_kept(tmp_path, monkeypatch, end, message):
     task._report = lambda *a, **kw: getattr(task, end)() if "verifying" in a else None
     assert _run(task)[:2] == (False, message)
     assert _left(tmp_path / "drive") == []
+
+
+@pytest.mark.parametrize("how", ["no source", "empty", "no room", "cancelled"])
+def test_a_copy_that_never_began_leaves_a_paused_download_alone(tmp_path, monkeypatch, how):
+    folder = tmp_path / "drive"
+    folder.mkdir()
+    dest = _interrupted(folder, _iso_bytes())
+    source = tmp_path / "mine.iso"
+    if how != "no source":
+        source.write_bytes(b"" if how == "empty" else _iso_bytes(seed=3))
+    if how == "no room":
+        monkeypatch.setattr(downloader.shutil, "disk_usage", lambda p: (10 ** 9, 0, 10))
+
+    task = downloader.CopyTask(str(source), str(dest))
+    if how == "cancelled":
+        task.cancel()
+    assert not _run(task)[0]
+    task.cancel()                   # clearing the row that failed
+    assert _left(folder) == ["x.iso.meta.part", "x.iso.part"]
 
 
 def test_a_copy_shares_the_limits_and_the_guard(tmp_path, monkeypatch):

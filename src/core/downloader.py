@@ -677,7 +677,9 @@ class DownloadTask:
         self._key = ""                  # this task's entry in _writing
         self._process_lock: Optional[QLockFile] = None
         self._owns_files = False        # .part is this task's to write and delete
-        self._ended = False             # the thread will not look at the flags again
+        self._opened_part = False       # and it has done so
+        self._refused = False           # another task was at work on the image
+        self._running = False           # a thread will look at the flags again
         self._placed = False            # the image has its final name
         self._read_since: Optional[float] = None
         self._answered = False          # this attempt got a response
@@ -719,10 +721,22 @@ class DownloadTask:
                 return              # the image is there, or nothing is
             setattr(self, flag, True)
             _reservations.pop(self, None)
-            ended = self._ended
-        if (ended and self.is_cancelled and self._owns_files
-                and not _is_being_written(self.dest_path)):
-            # Paused or failed earlier, and now given up on.
+            running = self._running
+        if self.is_cancelled and not running:
+            self._give_up()     # paused or failed earlier, or never started
+
+    def _give_up(self) -> None:
+        """Discard the partial file of a cancelled task that is not at work
+        on it. A paused one that still is gets the job; one that is active
+        has nothing to do with this cancel."""
+        if not self._resumes or self._refused:
+            return              # what is there is not this task's
+        with _lock:
+            owner = _writing.get(_path_key(self.dest_path))
+        if owner is not None:
+            if owner.halted:
+                owner.cancel()
+        elif not _is_being_written(self.dest_path):
             error = discard_files(self.dest_path)
             if error:
                 log.warning(error)
@@ -736,6 +750,7 @@ class DownloadTask:
         """Run on a thread of its own. `completion_callback` is called exactly
         once, whatever happens, and by then the path is free again."""
         self._progress_cb = progress_callback
+        self._running = True
         threading.Thread(target=self._run, args=(completion_callback,), daemon=True).start()
 
     # --------------------------------------------------------- the thread
@@ -785,6 +800,7 @@ class DownloadTask:
                     self._key = key
                     break
             if owner is not waited_for and not owner.halted:
+                self._refused = True
                 raise PathInUseError("This ISO is already being downloaded.")
             waited_for = owner
             self._report(note="Waiting for the previous attempt to end…")
@@ -795,6 +811,7 @@ class DownloadTask:
             if lock.tryLock(0):
                 self._process_lock = lock
             elif lock.error() == QLockFile.LockError.LockFailedError:
+                self._refused = True
                 raise PathInUseError(
                     "This ISO is already being downloaded by another VEIM window.")
             else:
@@ -803,22 +820,27 @@ class DownloadTask:
 
     def _leave_path(self, success: bool) -> None:
         """Clean up if need be, and let the next task have the path."""
-        discarded = False
+        discarded = give_up = False
         while True:
             with _lock:
-                if (discarded or success or not self._owns_files
-                        or (self._resumes and not self.is_cancelled)):
+                # A copy starts from zero, so what it wrote is of no use. But
+                # until it wrote, .part is a download somebody paused.
+                unwanted = self.is_cancelled if self._resumes else self._opened_part
+                if discarded or success or not self._owns_files or not unwanted:
                     # In one step: a cancel() either comes before this and is
                     # seen above, or after it and cleans up by itself.
                     if self._process_lock is not None:
                         self._process_lock.unlock()
-                    self._ended = True
+                    self._running = False
+                    give_up = self.is_cancelled and not self._owns_files
                     _reservations.pop(self, None)
                     if self._key:
                         _writing.pop(self._key, None)
-                    return
+                    break
             self._discard()
             discarded = True
+        if give_up:
+            self._give_up()
 
     def _transfer(self) -> None:
         self._check_folder()
@@ -1323,6 +1345,7 @@ class DownloadTask:
 
         def open_it():
             f = open(self.part_path, "r+b" if offset else "wb")
+            self._opened_part = True
             opened.append(f)
             if offset:
                 f.truncate(offset)
@@ -1526,6 +1549,8 @@ class CopyTask(DownloadTask):
     It is flushed and put in place like a download. Reading the source again
     costs little, so an unfinished copy is not kept and nothing resumes. The
     copy is always read back and compared with what was read from the source.
+    A paused download of the same image gives way to it, but only once the
+    copy is known to be possible.
     """
     _resumes = False
     _reconnect = "Plug it back in and try again."
