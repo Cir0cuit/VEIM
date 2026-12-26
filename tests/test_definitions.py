@@ -5,6 +5,7 @@ import io
 import json
 import os
 import shutil
+import threading
 import zipfile
 
 import pytest
@@ -355,3 +356,64 @@ def test_pruning_spares_a_newer_download_a_late_check_has_just_installed(env):
     definitions._prune(definitions.bundled_root())
 
     assert [v for v, _ in definitions._cached()] == [NEWER]
+
+
+# ------------------------------------------------------- when nothing arrives
+
+def test_a_start_without_a_connection_can_be_tried_again(env, monkeypatch, tmp_path):
+    """A copy with no definitions of its own, opened offline: once the network
+    is back, the same VEIM can still get them."""
+    monkeypatch.setattr(definitions, "bundled_root", lambda: str(tmp_path / "empty"))
+    definitions.start()
+    with pytest.raises(RuntimeError):
+        definitions.get()
+
+    env.publish(NEWER, build_archive())
+    definitions.start()
+    assert env.requested == [definitions.MANIFEST_URL], "start() asks once"
+    definitions.retry()
+    definitions._thread.join(20)
+
+    assert not definitions.checking()
+    assert definitions.get().version == NEWER
+
+
+def test_trying_again_does_not_start_a_second_check(env, monkeypatch):
+    started = []
+    release = threading.Event()
+    monkeypatch.setattr(definitions, "sync", lambda: (started.append(1), release.wait(20)))
+    definitions.start()
+    assert definitions.checking()
+
+    definitions.retry()
+    release.set()
+    definitions._thread.join(20)
+    definitions.get()
+    definitions.retry()
+
+    assert started == [1], "not while one runs, and not once there is a catalog"
+
+
+def test_definitions_that_need_a_newer_veim_say_which(env):
+    assert definitions.needs_app() == ""
+    env.publish(NEWER, build_archive(), min_app="99.1.0")
+    definitions.sync()
+    assert definitions.needs_app() == "99.1.0"
+
+    # Offline later on, it still holds.
+    env.files.clear()
+    definitions.sync()
+    assert definitions.needs_app() == "99.1.0"
+
+    env.publish(NEWEST, build_archive())
+    definitions.sync()
+    assert definitions.needs_app() == "", "withdrawn, or this VEIM will do after all"
+
+
+@pytest.mark.parametrize("recorded", [__version__, "1.0.0", 5, None, "soon"])
+def test_a_need_this_veim_meets_is_not_reported(env, recorded):
+    """The file outlives the VEIM that wrote it: after the update the need is met."""
+    with open(paths.state_path(definitions.STATE_FILE), "w", encoding="utf-8") as handle:
+        json.dump({"needs_app": recorded}, handle)
+
+    assert definitions.needs_app() == ""

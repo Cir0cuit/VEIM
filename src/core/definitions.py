@@ -48,7 +48,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 import requests
 
 from src import __version__
-from src.core import paths
+from src.core import paths, statefile
 from src.core.logger import log
 from src.core.recipe_base import IsoIdentity, is_older, version_key
 
@@ -157,34 +157,18 @@ def _cached() -> List[Tuple[str, str]]:
 # --- what has been learnt --------------------------------------------------
 
 def _read_state() -> dict:
-    try:
-        with open(paths.state_path(STATE_FILE), encoding="utf-8") as handle:
-            state = json.load(handle)
-        return state if isinstance(state, dict) else {}
-    except Exception:
-        return {}
+    return statefile.read(paths.state_path(STATE_FILE))
 
 
 # The check's thread and the loading one both update the state file.
 _state_lock = threading.Lock()
 
 
-def _write_state(state: dict) -> None:
-    path = paths.state_path(STATE_FILE)
-    try:
-        # Swapped in whole: a reader never sees half a file.
-        with open(path + ".tmp", "w", encoding="utf-8") as handle:
-            json.dump(state, handle)
-        os.replace(path + ".tmp", path)
-    except OSError as e:
-        log.debug(f"Could not record the definitions state: {e}")
-
-
 def _update_state(key: str, update: Callable[[object], object]) -> None:
     with _state_lock:
         state = _read_state()
         state[key] = update(state.get(key))
-        _write_state(state)
+        statefile.write(paths.state_path(STATE_FILE), state)
 
 
 def _is_bad(version: str, state: dict) -> bool:
@@ -210,6 +194,22 @@ def _set_aside(version: str, state: dict) -> bool:
     """Failed to load here, or withdrawn: newer than what is now published."""
     published = _published(state)
     return _is_bad(version, state) or bool(published and _newer(version, published))
+
+
+def needs_app() -> str:
+    """The VEIM version the newest published definitions ask for, when this one
+    is older; "" when it is not.
+
+    From then on no fix to a recipe arrives here, whatever was answered when
+    that VEIM was offered, so it is worth saying again. It is what the last
+    check that got through found: ask when showing it, not once at start-up.
+    """
+    if not downloads_enabled():
+        return ""
+    version = _read_state().get("needs_app", "")
+    if isinstance(version, str) and APP_VERSION_PATTERN.fullmatch(version):
+        return version if is_older(__version__, version) else ""
+    return ""
 
 
 def _usable_downloads(state: dict) -> List[Tuple[str, str]]:
@@ -323,8 +323,10 @@ def _sync(deadline: _Deadline) -> Optional[str]:
     manifest = parse_manifest(_fetch(MANIFEST_URL, MAX_MANIFEST_BYTES, deadline))
     version = manifest["version"]
     _update_state("published", lambda _: version)
+    too_old = is_older(__version__, manifest["min_app"])
+    _update_state("needs_app", lambda _: manifest["min_app"] if too_old else "")
     state = _read_state()
-    if is_older(__version__, manifest["min_app"]):
+    if too_old:
         log.info(f"Definitions {version} need VEIM {manifest['min_app']} or newer; "
                  f"this is {__version__}")
         return None
@@ -461,6 +463,24 @@ def start() -> None:
     if _thread is None and downloads_enabled():
         _thread = threading.Thread(target=sync, name="definitions-check", daemon=True)
         _thread.start()
+
+
+def checking() -> bool:
+    """Whether a check is still running, and may yet bring definitions."""
+    return _thread is not None and _thread.is_alive()
+
+
+def retry() -> None:
+    """Begin another check, when the last one has ended and get() still has
+    nothing to load: a copy without definitions of its own, started offline.
+
+    Returns at once. Wait for checking() to turn False before calling get(),
+    which would otherwise hold its caller up.
+    """
+    global _thread
+    if _loaded is None and not checking():
+        _thread = None
+        start()
 
 
 def get() -> Definitions:
