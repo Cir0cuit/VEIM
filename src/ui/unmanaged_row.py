@@ -43,7 +43,10 @@ class UnmanagedRow(Row):
 
         self.set_image(image, adoptable)
 
-    def set_image(self, image: UnmanagedImage, adoptable: bool):
+    def set_image(self, image: UnmanagedImage, adoptable: bool, menu_problem: str = "",
+                  locked: bool = False):
+        """`menu_problem` is why Ventoy will not list it, "" when it will.
+        `locked` while nothing on the drive may be changed."""
         self.image = image
         if image.identity:
             self.icon.set_distro(image.identity.key)
@@ -59,8 +62,15 @@ class UnmanagedRow(Row):
                 human_size(image.size_bytes), image.kind]
         if image.excluded:
             bits.append("Left alone")
+        if image.to_delete:
+            bits.append("Replaced by an update, deleted once nothing uses it")
+        elif menu_problem:
+            bits.append("Not in the boot menu")
         self.meta.setText("  ·  ".join(b for b in bits if b))
+        if menu_problem:
+            self.meta.setToolTip(f"{self.meta.fullText()}\n{menu_problem}")
 
-        self.btn_adopt.setVisible(adoptable)
+        self.btn_adopt.setVisible(adoptable and not locked)
         # Whatever VEIM cannot adopt is the user's to name.
-        self.btn_rename.setVisible(not adoptable)
+        self.btn_rename.setVisible(not adoptable and not image.to_delete and not locked)
+        self.btn_delete.setVisible(not locked)

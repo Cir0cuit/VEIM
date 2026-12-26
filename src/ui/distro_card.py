@@ -55,12 +55,16 @@ class DistroCard(Row):
         self._latest_ver = ""       # the last check's answer, "" before any
         self._checking = False
         self._downloading = False
+        self._retired = False       # the catalog has no such edition any more
+        self._menu_problem = ""     # why Ventoy will not list it, "" when it will
         # How the last transfer on this row ended, as (pill text, tone), and
         # the reason when it failed. Both last until the row is used again.
         self._outcome: Optional[tuple] = None
         self._error = ""
 
         self.icon.set_distro(item.key)
+        if self.icon.pixmap().isNull():
+            self.icon.setText("ISO")    # the logo went with the catalog entry
 
         self.status = Pill("", "neutral")
         self.add_action(self.status)
@@ -88,9 +92,12 @@ class DistroCard(Row):
 
         self.set_item(item)
 
-    def set_item(self, item: InventoryItem):
+    def set_item(self, item: InventoryItem, retired: bool = False, menu_problem: str = ""):
         """Show a (possibly newer) inventory record without losing row state."""
         self.item = item
+        self._retired, self._menu_problem = retired, menu_problem
+        if retired:
+            self._checking = False      # nobody is left to answer
         self.title.setText(item.display_name or item.key)
         self._render()
 
@@ -103,8 +110,19 @@ class DistroCard(Row):
         return self._downloading
 
     @property
+    def retired(self) -> bool:
+        """The catalog has no such edition any more, so there is nothing to
+        check it against. Never replaced by another edition."""
+        return self._retired
+
+    @property
+    def check_failed(self) -> bool:
+        return not self._retired and self._latest_ver in self.CHECK_FAILURES
+
+    @property
     def _answered(self) -> bool:
-        return bool(self._latest_ver) and self._latest_ver not in self.CHECK_FAILURES
+        return (bool(self._latest_ver) and not self._retired
+                and self._latest_ver not in self.CHECK_FAILURES)
 
     @property
     def is_ahead(self) -> bool:
@@ -129,7 +147,7 @@ class DistroCard(Row):
 
     def start_check(self, *_):
         """Show that a check is running, then ask for one."""
-        if self._checking or self._downloading:
+        if self._checking or self._downloading or self._retired:
             return
         self._checking = True
         self._outcome = None
@@ -179,7 +197,7 @@ class DistroCard(Row):
 
         self.progress.setVisible(busy)
         self.btn_cancel.setVisible(busy)
-        self.btn_check.setVisible(not busy)
+        self.btn_check.setVisible(not busy and not self._retired)
         self.btn_check.setEnabled(not self._checking)
         # Removing the file mid-update would be undone when the transfer lands.
         self.btn_remove.setVisible(not busy)
@@ -187,29 +205,41 @@ class DistroCard(Row):
                                    and self.update_available)
 
         if self.update_available:
-            self.btn_update.setText(f"Update to {self._latest_ver}")
+            # The reason of a failure needs the room a long version would take.
+            self.btn_update.setText("Try Again" if self._error
+                                    else f"Update to {self._latest_ver}")
+            self.btn_update.setToolTip(f"Update to {self._latest_ver}" if self._error else "")
 
         text, tone = ("", "neutral") if busy else self._status()
         self.status.setText(text)
         self.status.set_tone(tone)
         # Only a problem is a pill beside the buttons. An update is said by the
         # button that takes it; any other answer joins the version line, so the
-        # right-hand side holds nothing but things to press.
-        self.status.setVisible(tone == "warn")
+        # right-hand side holds nothing but things to press. Nor is a failed
+        # download, whose reason stands on the row: the two together took the
+        # room its buttons need in a small window.
+        self.status.setVisible(tone == "warn" and not self._error)
 
         if busy:
             # begin_download() and update_progress() own the meta line.
+            self.meta.hint = ""
             restyle(self.meta, "rowMeta")
             self.meta.setWordWrap(False)
             return
         restyle(self.meta, "errorText" if self._error else "rowMeta")
         self.meta.setWordWrap(bool(self._error))
+        self.meta.hint = self._menu_problem
+        if self._retired:
+            self.meta.hint = (f"It still boots. There is nothing to look for updates in.\n"
+                              f"{self._menu_problem}").strip()
         if self._error:
             self.meta.setText(self._error)
         else:
             bits = [f"Version {self.item.version}", human_size(self.item.size_bytes)]
             if tone in ("ok", "neutral"):
                 bits.append(text)
+            if self._menu_problem:
+                bits.append("Not in the boot menu")
             self.meta.setText("  ·  ".join(b for b in bits if b))
 
     def enterEvent(self, event):
@@ -227,6 +257,8 @@ class DistroCard(Row):
             return "Checking…", "neutral"
         if self._outcome:
             return self._outcome
+        if self._retired:
+            return "No longer in the catalog", "neutral"
         if not self._latest_ver:
             return "", "neutral"
         if self._latest_ver in self.CHECK_FAILURES:
