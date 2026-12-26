@@ -1,6 +1,7 @@
 """Shared test fixtures."""
 import os
 import shutil
+import sys
 import tempfile
 
 import pytest
@@ -45,6 +46,28 @@ def no_real_drives(monkeypatch):
     monkeypatch.setattr(drive, "LINUX_MOUNT_ROOTS", ())
     for system in ("windows", "macos"):
         monkeypatch.setattr(drive.DriveDetector, f"_get_{system}_drives", staticmethod(lambda: []))
+
+
+@pytest.fixture(autouse=True)
+def quiet_drive(monkeypatch):
+    """No drive is ejected, or asked whether it can be, and a listing of the
+    test's own folder is waited for however busy the machine is."""
+    try:
+        from src.ui import drive_eject, image_listing
+    except ImportError:
+        return
+    monkeypatch.setattr(drive_eject.Ejector, "look", lambda self: None)
+    monkeypatch.setattr(drive_eject.Ejector, "start", lambda self, quiet=None: None)
+    monkeypatch.setattr(image_listing, "WAIT_SECONDS", 30)
+
+
+@pytest.fixture(autouse=True)
+def nothing_reserved():
+    """Space claimed for a transfer that a test never lets run stays claimed."""
+    yield
+    downloader = sys.modules.get("src.core.downloader")
+    if downloader is not None:
+        downloader._reservations.clear()
 
 
 @pytest.fixture

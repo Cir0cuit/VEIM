@@ -4,26 +4,36 @@ The catalog used to be a modal dialog launched from the dashboard toolbar.
 Browsing 34 distributions is a primary activity rather than an interruption, so
 it is now a page you navigate to and back from without losing your place.
 """
+import os
 from typing import Callable
 
 from PySide6.QtCore import QTimer
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import QWidget, QHBoxLayout, QStackedWidget
 
+from src.ui import questions
+from src.ui.components import EmptyState
 from src.ui.sidebar import Sidebar
 from src.ui.dashboard import DashboardView
 from src.ui.catalog_view import CatalogView
+from src.ui.drive_eject import Ejector
 
 # How often the sidebar re-reads the drive. A download takes space by the
 # second; a drive that is also being written to by something else, or that
-# was just unplugged, deserves a look now and then regardless.
+# was just unplugged, deserves a look now and then regardless. One that is
+# gone is waited for.
 POLL_BUSY_MS = 2_000
 POLL_IDLE_MS = 30_000
 
 
 class Workspace(QWidget):
-    def __init__(self, drive_path: str, on_change_drive: Callable[[], None], parent=None):
+    """`on_change_drive` is called to leave for the choice of a drive, after an
+    eject with the sentence to say there."""
+
+    def __init__(self, drive_path: str, on_change_drive: Callable[..., None], parent=None):
         super().__init__(parent)
         self.drive_path = drive_path
+        self._on_change_drive = on_change_drive
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -40,16 +50,25 @@ class Workspace(QWidget):
             on_install=self.library._on_catalog_install_request,
             installed_lookup=self.library.installed_flavors,
             on_cancel=self._cancel,
+            on_drive_lookup=self.library.copies_on_drive,
+            on_adopt=self.library.adopt_copy,
+            free_bytes=self.library.free_bytes,
         )
+        self.gone = self._build_gone_page()     # also while it is being ejected
 
         self.stack.addWidget(self.library)
         self.stack.addWidget(self.catalog)
+        self.stack.addWidget(self.gone)
+        self._page = self.library       # the one shown while the drive is there
 
         # Wiring
         self.sidebar.navigated.connect(self.go_to)
-        self.sidebar.change_drive.connect(on_change_drive)
+        self.sidebar.change_drive.connect(self._change_drive)
+        self.sidebar.eject.connect(self._eject)
         self.library.browse_catalog.connect(lambda: self.go_to("catalog"))
         self.library.drive_changed.connect(self._sync_drive)
+        self.library.check_drive.connect(self.refresh_drive)
+        QShortcut(QKeySequence("F5"), self, self.library.refresh)
 
         # Transfers report back to the catalog so a row shows its own progress.
         self.library.download_started.connect(self.catalog.on_download_started)
@@ -62,17 +81,38 @@ class Workspace(QWidget):
         self._poll = QTimer(self)
         self._poll.timeout.connect(self.refresh_drive)
 
+        self._left = False          # for another drive, or for good
+        self._ejecting = False
+        self._can_eject = False
+        # Not a child: its threads can outlive this view.
+        self._ejector = Ejector(drive_path)
+        self._ejector.offered.connect(self._on_eject_offered)
+        self._ejector.ended.connect(self._on_ejected)
+        self._ejector.look()
+
+        self._show_page()
         self._sync_drive()
+
+    def _build_gone_page(self) -> QWidget:
+        page = QWidget()
+        layout = QHBoxLayout(page)
+        layout.setContentsMargins(28, 24, 28, 24)
+        self.gone_panel = EmptyState("Drive not connected", "", "Change Drive",
+                                     self._change_drive)
+        layout.addWidget(self.gone_panel)
+        return page
 
     # -- navigation -------------------------------------------------------
 
     def go_to(self, page: str):
         if page == "catalog":
             self.catalog.refresh_installed()
-            self.stack.setCurrentWidget(self.catalog)
-        else:
-            self.stack.setCurrentWidget(self.library)
+        self._page = self.catalog if page == "catalog" else self.library
         self.sidebar.select(page)
+        self._show_page()
+
+    def _show_page(self):
+        self.stack.setCurrentWidget(self.gone if self.library.away else self._page)
         self._focus_page()
 
     def showEvent(self, event):
@@ -82,15 +122,22 @@ class Workspace(QWidget):
         self._focus_page()
 
     def _focus_page(self):
-        if self.stack.currentWidget() is self.catalog:
+        page = self.stack.currentWidget()
+        if page is self.catalog:
             # Arriving to look for something: typing searches.
             self.catalog.search.setFocus()
-        else:
+        elif page is self.library:
             self.library.scroll.setFocus()
+        else:
+            # Not its button: a key meant for the page that was here a moment
+            # ago would press it.
+            self.gone.setFocus()
 
     def _cancel(self, recipe, flavor_id: str):
         """Stop a transfer from the row that started it."""
         self.library.cancel_by_flavor(recipe.key, flavor_id)
+
+    # -- the drive ---------------------------------------------------------
 
     def _sync_drive(self):
         self.refresh_drive()
@@ -98,12 +145,103 @@ class Workspace(QWidget):
 
     def refresh_drive(self):
         """Re-read the drive for the sidebar, and pick the next time to."""
-        free_gb, total_gb = self.library.drive_stats()
-        reserved_gb = self.library.reserved_gb()
-        self.sidebar.set_drive(self.drive_path, free_gb, total_gb, reserved_gb)
-        self.library.drive_map.set_drive(total_gb, free_gb, reserved_gb,
-                                         self.library.written_gb())
+        if self._ejecting or self._left:
+            return
+        connected = self.library.inventory_mgr.present()
+        if connected == self.library.away:
+            # First, so that nothing is done to it, or asked about it, before
+            # the page says how things are.
+            self.library.set_away(not connected)
+            self._show_page()
+            if connected:
+                self._ejector.look()    # no answer to be had while it was away
+        self.sidebar.set_connected(connected)
+        if connected:
+            free_gb, total_gb = self.library.drive_stats()
+            reserved_gb = self.library.reserved_gb()
+            self.sidebar.set_drive(self.drive_path, free_gb, total_gb, reserved_gb)
+            self.library.drive_map.set_drive(total_gb, free_gb, reserved_gb,
+                                             self.library.written_gb())
+        else:
+            self.sidebar.lbl_drive.setFullText(self.drive_path)
+            self._explain_gone()
         busy = bool(self.library.active_tasks)
-        interval = POLL_BUSY_MS if busy else POLL_IDLE_MS
+        self.sidebar.set_eject(self._can_eject and connected, busy)
+        interval = POLL_BUSY_MS if busy or not connected else POLL_IDLE_MS
         if self._poll.interval() != interval or not self._poll.isActive():
             self._poll.start(interval)
+
+    def _explain_gone(self):
+        path = self.drive_path
+        text = f"Plug {path} back in and VEIM goes on by itself, or choose another drive."
+        # A mount point left behind as an empty folder is no drive. On Windows
+        # a letter counts as mounted whether or not there is anything behind it.
+        if os.path.isdir(path) and os.path.ismount(path):
+            text = (f"Another drive is at {path} now. Plug the one that was open back in and "
+                    "VEIM goes on by itself, or choose another.")
+        self.gone_panel.set_content("Drive not connected", text, "Change Drive",
+                                    self._change_drive)
+
+    # -- leaving -----------------------------------------------------------
+
+    def leave(self, yes: str, ask: bool = True) -> bool:
+        """Give the drive up, stopping what is downloading. False when the
+        user would rather stay. `yes` is the button that leaves."""
+        running = len(self.library.active_tasks)
+        # With the drive gone they are over already.
+        if running and ask and not self.library.away and not self._ask_leave(running, yes):
+            return False
+        self._left = True
+        self._poll.stop()
+        self.library.shutdown()
+        return True
+
+    def _ask_leave(self, running: int, yes: str) -> bool:
+        if running == 1:
+            text = "1 download is running."
+            detail = "It stops, and resumes from where it stopped when you start it again."
+        else:
+            text = f"{running} downloads are running."
+            detail = "They stop, and resume from where they stopped when you start them again."
+        names = self.library.without_old_iso()
+        if names:
+            it = "it is" if len(names) == 1 else "they are"
+            detail += (f"\n\nThe old ISO of {' and of '.join(names)} was deleted to make room, "
+                       f"so {it} not on the drive until the download is finished.")
+        return questions.ask(self, "Downloads are running", text, detail, yes, "Keep Downloading")
+
+    def _change_drive(self):
+        if self.leave("Stop and Change Drive"):
+            self._on_change_drive()
+
+    # -- ejecting ----------------------------------------------------------
+
+    def _on_eject_offered(self, offered: bool):
+        self._can_eject = offered
+        self.refresh_drive()
+
+    def _eject(self):
+        if self._ejecting or self.library.active_tasks:
+            return
+        self._ejecting = True
+        self._poll.stop()
+        quiet = self.library.let_go()
+        self.gone_panel.set_content(
+            f"Ejecting {self.library.drive_name()}…",
+            "What is still in memory is being written to it, which can take a few minutes. "
+            "Leave it plugged in until VEIM says so.")
+        self._show_page()
+        self.sidebar.set_ejecting(True)
+        self._ejector.start(quiet)
+
+    def _on_ejected(self, problem: str):
+        self._ejecting = False
+        name = self.library.drive_name()
+        if not self.library.inventory_mgr.present():
+            # Also when the drive could not be switched off: everything is
+            # written then, and there is nothing left to go back to.
+            self.leave("")
+            self._on_change_drive(problem or f"You can unplug {name} now.")
+            return
+        self.sidebar.set_ejecting(False, problem)
+        self.refresh_drive()

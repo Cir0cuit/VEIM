@@ -1,0 +1,541 @@
+"""The library's downloads: from the button to the ISO in the inventory.
+
+What touches the drive or the network for long runs on a thread and reports
+back through a signal; everything that decides or deletes happens on the UI
+thread, which is the only one that knows what the user has said meanwhile.
+"""
+import os
+import threading
+from dataclasses import dataclass
+from typing import Optional, Set, Tuple, Union
+
+from PySide6.QtWidgets import QMessageBox
+
+from src.core.downloader import (
+    DownloadTask, describe_failure, free_for_download, probe_size, reserve, too_large_for)
+from src.core.inventory import MANAGED_DIRNAME, InventoryItem
+from src.core.logger import log
+from src.core.recipe_base import DistroRecipe, ScrapeError, is_older
+from src.ui import questions
+from src.ui.distro_card import DistroCard
+from src.ui.downloading_card import DownloadingCard
+from src.ui.editions import catalog_name
+from src.ui.explain import explain_lookup
+
+DISCONNECTED = "The drive was disconnected. Plug it back in and try again."
+
+
+@dataclass(frozen=True)
+class SpacePlan:
+    """An update that fits on the drive only once the ISO it replaces is gone."""
+    needed: int         # bytes the new release still has to write
+    free: int           # free bytes, less what other transfers will take
+    old_path: str       # the ISO on the drive now
+    old_size: int
+
+
+def _gb(n: int) -> str:
+    return f"{n / (1024 ** 3):.2f} GB"
+
+
+class Transfers:
+    """The half of DashboardView that downloads. Its state, signals and rows
+    are the view's; it is apart only to be read apart."""
+
+    def free_bytes(self) -> int:
+        """Free space for one more download. Raises OSError without a drive."""
+        return free_for_download(self.drive_path)
+
+    def _busy_editions(self) -> Set[Tuple[str, str]]:
+        """The editions being downloaded, as (distro key, flavor id)."""
+        return {self.download_targets[ck] for ck in self.active_tasks
+                if ck in self.download_targets}
+
+    def _on_catalog_install_request(self, recipe: DistroRecipe, flavor_id: str,
+                                    ck: str = ""):
+        """Start a download. `ck` names the installed row it replaces.
+
+        The catalog knows only a distro and a flavor, which is the plain
+        composite key. A row passes its own key, because a second ISO of the
+        same distro and flavor is filed under a longer one - and its update
+        used to run on, and then overwrite, the first ISO's row instead.
+        """
+        flavor_name = next((f.name for f in recipe.get_flavors() if f.id == flavor_id),
+                           flavor_id.title())
+        dname = catalog_name(recipe, flavor_id)
+        ck = ck or self.inventory_mgr._composite_key(recipe.key, flavor_id)
+
+        if ck in self.active_tasks:
+            # Already running; the row is showing its progress already.
+            return
+        if not self._drive_is_there():
+            return
+        if self.inventory_mgr.unreadable:
+            self.inventory_mgr.load()
+        if self.inventory_mgr.unreadable:
+            # Before gigabytes arrive that could not be recorded.
+            self.download_ended.emit(
+                recipe.key, flavor_id, False,
+                "VEIM's list of the ISOs on this drive could not be read. The Installed "
+                "page has the way out.")
+            return
+        # A failed attempt stays on screen until dismissed. Asking again is a
+        # retry, and used to be swallowed because that row still held the key.
+        self._remove_download_card(ck)
+
+        item = self.inventory_mgr.items.get(ck)
+        self._replaces[ck] = item.filename if item else ""
+        self.download_targets[ck] = (recipe.key, flavor_id)
+        self.active_tasks[ck] = None
+        token = self._download_tokens[ck] = object()
+        self.download_started.emit(recipe.key, flavor_id)
+
+        row = self.cards.get(ck)
+        if row is not None:
+            # Replacing an ISO that has a row: the row is the progress display.
+            row.begin_download()
+            self._refresh_subtitle()
+        else:
+            # Named as its row will be once it lands: "Ubuntu Desktop", not
+            # "Ubuntu (Ubuntu Desktop)".
+            card = DownloadingCard(
+                key=recipe.key,
+                distro_name=dname,
+                flavor_name="",
+                on_cancel=lambda k=ck: self._cancel_download(k),
+            )
+            self.download_cards[ck] = card
+            self.download_layout.addWidget(card)
+
+            self.lbl_downloads.show()
+            self.empty_container.hide()
+            self.scroll.show()
+
+        threading.Thread(
+            target=self._worker_fetch_and_start_download,
+            args=(recipe, flavor_id, flavor_name, dname, ck, token),
+            daemon=True,
+        ).start()
+
+    # ------------------------------------------------------ worker threads
+
+    def _space_plan(self, ck: str, task: DownloadTask) -> Union[None, str, SpacePlan]:
+        """Whether the transfer fits, before it starts.
+
+        None when it does, or when the size cannot be learned - the transfer
+        then checks itself once it knows. A SpacePlan when it fits only with
+        the ISO it replaces deleted first. A message when it fits either way not.
+        """
+        size = probe_size(task.url, session=task.session)
+        if size <= 0:
+            return None
+        # Before any talk of making room: none would help.
+        too_large = too_large_for(self.drive_path, size)
+        if too_large:
+            return too_large
+        already = os.path.getsize(task.part_path) if os.path.exists(task.part_path) else 0
+        # What the UI thread then plans again with, and reserves.
+        task.needed_bytes = size - already
+        return self._plan_now(ck, task.needed_bytes)
+
+    def _plan_now(self, ck: str, needed: int) -> Union[None, str, SpacePlan]:
+        """_space_plan() once it is known how much there is to write. On either
+        thread: what is free changes with every transfer that is let in."""
+        free = self.free_bytes()
+        if needed <= free:
+            return None
+        item = self.inventory_mgr.items.get(ck)
+        old_path = os.path.join(self.inventory_mgr.managed_dir, item.filename) if item else ""
+        old_size = os.path.getsize(old_path) if old_path and os.path.exists(old_path) else 0
+        if old_size and needed <= free + old_size:
+            return SpacePlan(needed=needed, free=free, old_path=old_path, old_size=old_size)
+        return (f"Not enough space on drive! Required: {_gb(needed)}, "
+                f"Available: {_gb(max(free, 0))}")
+
+    def _not_newer(self, ck: str, version: str) -> str:
+        """Why `version` is no update for the ISO on the drive, "" when it is.
+
+        A project's mirrors can be out of step on release day: one answered the
+        check, and another, still behind, answers now.
+        """
+        item = self.inventory_mgr.items.get(ck)
+        if item is None:
+            return ""
+        if is_older(version, item.version):
+            return (f"The mirror offers {version} now, which is older than the "
+                    f"{item.version} on the drive. Try again later.")
+        if str(version).strip() == str(item.version).strip():
+            return f"The mirror offers {version} now, which is on the drive already."
+        return ""
+
+    def _report_setup_error(self, ck: str, token: object, message: str):
+        """Worker thread: a transfer cancelled meanwhile has nowhere to say it."""
+        if self._download_tokens.get(ck) is token:
+            self.bridge.error_signal.emit(ck, message)
+
+    def _worker_fetch_and_start_download(self, recipe: DistroRecipe, flavor_id: str,
+                                         flavor_name: str, dname: str, ck: str,
+                                         token: object = None):
+        try:
+            log.info(f"Fetching download info for {recipe.name} ({flavor_id})...")
+            info = recipe.fetch_download_info(flavor_id)
+        except Exception as e:
+            # The recipe refused to guess, or tripped. Surface why, so the user
+            # knows this is an upstream problem and not a silent stale download.
+            if isinstance(e, ScrapeError):
+                log.warning(f"Could not resolve a current download for {recipe.name}: {e.reason}")
+            else:
+                log.exception(f"Looking up {recipe.name} failed: {e}")
+            self._report_setup_error(ck, token, explain_lookup(e))
+            return
+        try:
+            if not info.url:
+                self._report_setup_error(ck, token,
+                                         f"Could not resolve download URL for {recipe.name}")
+                return
+            problem = self._not_newer(ck, info.version)
+            if problem:
+                self._report_setup_error(ck, token, problem)
+                return
+
+            fname = info.filename or f"{recipe.key}_{flavor_id}.iso"
+            about = {"key": recipe.key, "flavor_id": flavor_id, "display_name": dname,
+                     "version": info.version}
+            # Pass the published checksum through so the finished file is
+            # verified before it is promoted to a bootable .iso.
+            task = DownloadTask(url=info.url,
+                                dest_path=os.path.join(self.inventory_mgr.managed_dir, fname),
+                                sha256=info.sha256, archive=info.archive, about=about)
+            task._distro_meta = {**about, "filename": fname, "url": info.url,
+                                 "sha256": info.sha256}
+            plan = self._space_plan(ck, task)
+            if isinstance(plan, str):
+                self._report_setup_error(ck, token, plan)
+                return
+            # Started on the UI thread, which is the only one that knows whether
+            # this transfer was cancelled while the recipe was still resolving.
+            if plan is None:
+                self.bridge.ready_signal.emit(ck, token, task)
+            else:
+                self.bridge.space_signal.emit(ck, token, task, plan)
+        except Exception as e:
+            log.exception(f"Download setup failed for {recipe.name}: {e}")
+            self._report_setup_error(ck, token, describe_failure(e)
+                                     if self.inventory_mgr.present() else DISCONNECTED)
+
+    # --------------------------------------- thread-safe slots (main loop)
+
+    def _updating_row(self, ck: str) -> Optional[DistroCard]:
+        """The installed row showing this transfer, if it is shown on one."""
+        row = self.cards.get(ck)
+        return row if row is not None and row.is_downloading else None
+
+    def _remove_download_card(self, ck: str):
+        dcard = self.download_cards.pop(ck, None)
+        if dcard:
+            self.download_layout.removeWidget(dcard)
+            dcard.hide()
+            dcard.deleteLater()
+        if not self.download_cards:
+            self.lbl_downloads.hide()
+
+    def _may_start(self, ck: str, token: object, task: DownloadTask) -> bool:
+        """Whether this transfer is still wanted and possible. When it is
+        not possible, its row says why."""
+        if self._closed or self._download_tokens.get(ck) is not token:
+            # Cancelled during "Starting…". Starting it anyway ran a whole
+            # download nobody could see or stop.
+            return False
+        if any(other is not None and other.dest_path == task.dest_path
+               for other in self.active_tasks.values()):
+            # Two rows of one distro resolve to the same file. A second writer
+            # on its .part would corrupt both.
+            self._on_error_slot(ck, "This ISO is already being downloaded.")
+            return False
+        if not self._drive_is_there():
+            self._on_error_slot(ck, DISCONNECTED)
+            return False
+        return True
+
+    def _plan_again(self, ck: str, needed: int) -> Union[None, str, SpacePlan]:
+        """_plan_now() for a slot, where an error has nowhere to go."""
+        try:
+            return self._plan_now(ck, needed)
+        except OSError as e:
+            return describe_failure(e)
+
+    def _on_ready_slot(self, ck: str, token: object, task: DownloadTask):
+        if not self._may_start(ck, token, task):
+            return
+        needed = getattr(task, "needed_bytes", 0)
+        # Another transfer may have been let in since the worker looked.
+        plan = self._plan_again(ck, needed) if needed else None
+        if isinstance(plan, str):
+            self._on_error_slot(ck, plan)
+        elif plan is not None:
+            self._on_space_slot(ck, token, task, plan)
+        else:
+            self._start(ck, task, needed)
+
+    def _start(self, ck: str, task: DownloadTask, needed: int):
+        self.active_tasks[ck] = task
+        if needed:
+            # Before the thread does it: the next plan is made on this one.
+            reserve(task, needed)
+
+        def _completed(success: bool, msg: str):
+            # A cancelled transfer was already cleared away, and by now the
+            # same key may belong to a new attempt this must not be mistaken for.
+            if not task.is_cancelled:
+                self.bridge.complete_signal.emit(ck, success, msg)
+
+        task.start_async(
+            progress_callback=lambda t: self.bridge.progress_signal.emit(ck, t),
+            completion_callback=_completed,
+        )
+        self._ask_about_list(ck, task)
+
+    def _on_space_slot(self, ck: str, token: object, task: DownloadTask, plan: SpacePlan):
+        if self._asking_space:
+            self._space_queue.append((ck, token, task, plan))
+            return
+        self._asking_space = True
+        try:
+            self._make_room(ck, token, task, plan.needed)
+        finally:
+            self._asking_space = False
+        if self._space_queue:
+            self._on_space_slot(*self._space_queue.pop(0))
+
+    def _make_room(self, ck: str, token: object, task: DownloadTask, needed: int):
+        """Ask whether the old ISO may go first, and start the transfer.
+
+        The plan is made again before the question and before the deletion:
+        with two updates on a full drive, the second old ISO used to be deleted
+        although the first update had taken the room by then.
+        """
+        if not self._may_start(ck, token, task):
+            return
+        plan = self._plan_again(ck, needed)
+        if isinstance(plan, SpacePlan):
+            agreed = self._ask_reclaim(self.inventory_mgr.items[ck], plan)
+            if not self._may_start(ck, token, task):
+                return
+            if not agreed:
+                self._on_error_slot(
+                    ck, f"Not enough space for the new release beside the current one: "
+                        f"{_gb(plan.needed)} needed, {_gb(max(plan.free, 0))} free.")
+                return
+            plan = self._plan_again(ck, needed)
+        if isinstance(plan, str):
+            self._on_error_slot(ck, plan)
+            return
+        if plan is not None:
+            error = self.inventory_mgr.make_room(ck)
+            if error:
+                self._on_error_slot(ck, error)
+                return
+            self._note_problem()
+            self._reclaimed.add(ck)
+        self._start(ck, task, needed)
+        if plan is not None:
+            self._refresh_rows()        # the drive map still has the old ISO
+
+    def _ask_reclaim(self, item: InventoryItem, plan: SpacePlan) -> bool:
+        """Delete the old ISO first, so the new one fits? Its terms are plain:
+        a failed download then leaves neither on the drive."""
+        return questions.ask(
+            self, "Low space on drive",
+            f"Not enough space to download the new {item.display_name} beside the current one.",
+            f"The update needs {_gb(plan.needed)} and the drive has {_gb(max(plan.free, 0))} "
+            f"free. Deleting {item.filename} ({_gb(plan.old_size)}) first would make room.\n\n"
+            "If the download then fails or is cancelled, neither the old ISO nor the "
+            "new one will be on the drive. A failed download keeps its partial file "
+            "and resumes when started again; a cancelled one is discarded.",
+            "Delete Old ISO and Download")
+
+    def _forget_reclaimed(self, ck: str, failure: str = "") -> bool:
+        """After a transfer whose old ISO was deleted up front ended without a
+        new one: the row has no file behind it any more."""
+        if ck not in self._reclaimed:
+            return False
+        item = self.inventory_mgr.items.get(ck)
+        if item is not None:
+            self.inventory_mgr.remove_entry(ck, delete_file=False)
+        if self.inventory_mgr.present():
+            self._reclaimed.discard(ck)     # else set_away() does it, once it is back
+        if failure and item is not None:
+            QMessageBox.warning(
+                self, "Download failed",
+                f"The new {item.display_name} could not be downloaded: {failure}\n\n"
+                f"The previous ISO had been deleted to make room, so {item.display_name} "
+                "is no longer on the drive. Download it again from the catalog; the "
+                "partial file is kept and the transfer resumes from where it stopped.")
+        return True
+
+    def _on_progress_slot(self, ck: str, task: DownloadTask):
+        if self._closed or task.is_cancelled:
+            return
+        dcard = self.download_cards.get(ck)
+        if dcard:
+            dcard.update_progress(task)
+        row = self._updating_row(ck)
+        if row:
+            row.update_progress(task)
+
+        target = self.download_targets.get(ck)
+        if target:
+            # The transfer itself, so the catalog says exactly what the rows here do.
+            self.download_progress.emit(target[0], target[1], task)
+
+    def _on_error_slot(self, ck: str, err_msg: str):
+        """The transfer is over without an image."""
+        if self._closed:
+            return
+        # Leaving the key behind made a retry look like a download that was
+        # already running.
+        self.active_tasks.pop(ck, None)
+        self._download_tokens.pop(ck, None)
+        self._replaces.pop(ck, None)
+
+        dcard = self.download_cards.get(ck)
+        if dcard:
+            dcard.show_error(err_msg)
+        row = self._updating_row(ck)
+        if row:
+            row.end_download(False, err_msg)
+            self._refresh_subtitle()
+
+        target = self.download_targets.pop(ck, None)
+        if target:
+            self.download_ended.emit(target[0], target[1], False, err_msg)
+        if self._forget_reclaimed(ck, err_msg):
+            self._refresh_rows()
+
+    def _record(self, ck: str, task: Optional[DownloadTask], replaces: Optional[str]) -> str:
+        """Put an image that has arrived into the inventory. Returns why it is
+        not in there, "" when it is; what else went wrong is on the page."""
+        meta = getattr(task, "_distro_meta", None)
+        if not meta:
+            return ""
+        manager = self.inventory_mgr
+        size = os.path.getsize(task.dest_path) if os.path.exists(task.dest_path) else 0
+        problem = manager.add_or_update(
+            key=meta["key"],
+            flavor_id=meta["flavor_id"],
+            display_name=meta["display_name"],
+            version=meta["version"],
+            filename=meta["filename"],
+            size_bytes=size,
+            sha256=meta["sha256"],
+            url=meta["url"],
+            digest=task.digest,
+            replaces=replaces,
+            # The record this transfer set out to replace, which for a second
+            # ISO of one distro is not the distro-and-flavor one.
+            ck=ck if ck in manager.items else "",
+        )
+        if not any(i.filename == meta["filename"] for i in manager.items.values()):
+            return problem or "It could not be added to VEIM's list."
+        self._note_problem()
+        self._list_in_menu(f"/{MANAGED_DIRNAME}/{meta['filename']}")
+        return ""
+
+    def _on_complete_slot(self, ck: str, success: bool, msg: str):
+        if self._closed:
+            return              # shutdown() has recorded what there was
+        if success:
+            problem = self._record(ck, self.active_tasks.get(ck), self._replaces.get(ck))
+            success, msg = not problem, problem or msg
+        if not success:
+            self._on_error_slot(ck, msg or "Download interrupted")
+            return
+
+        task = self.active_tasks.pop(ck, None)
+        self._download_tokens.pop(ck, None)
+        self._replaces.pop(ck, None)
+        self._reclaimed.discard(ck)
+        row = self._updating_row(ck)
+        self._remove_download_card(ck)
+        if row:
+            row.end_download(True, version=getattr(task, "_distro_meta", {}).get("version", ""))
+
+        # Report the outcome before refreshing: a row still marked as
+        # downloading would ignore the refresh and keep its progress bar.
+        target = self.download_targets.pop(ck, None)
+        if target:
+            self.download_ended.emit(target[0], target[1], True, msg)
+
+        if self.inventory_mgr.last_error:
+            self.refresh_installed_list()       # an old ISO may still be there
+        else:
+            self._refresh_rows()
+
+    def cancel_by_flavor(self, key: str, flavor_id: str):
+        """Cancel a transfer addressed the way the catalog knows it."""
+        # Whichever rows are fetching this flavor: the catalog shows one
+        # progress bar for it, and its Cancel has to stop what that bar shows.
+        running = [ck for ck, target in self.download_targets.items()
+                   if target == (key, flavor_id)]
+        for ck in running or [self.inventory_mgr._composite_key(key, flavor_id)]:
+            self._cancel_download(ck)
+
+    def _cancel_download(self, ck: str):
+        task = self.active_tasks.get(ck)
+        if task:
+            task.cancel()
+            if not task.is_cancelled:
+                return          # too late: it is on the drive, and about to be recorded
+        self.active_tasks.pop(ck, None)
+        self._download_tokens.pop(ck, None)
+        self._replaces.pop(ck, None)
+
+        target = self.download_targets.pop(ck, None)
+        if target:
+            # Without a message: the user knows, and it is not a failure.
+            self.download_ended.emit(target[0], target[1], False, "")
+        self._remove_download_card(ck)
+        row = self._updating_row(ck)
+        if row:
+            row.end_download(False)
+        # Cancelled on purpose, after being told what that would leave.
+        self._forget_reclaimed(ck)
+        self._refresh_rows()
+
+    # ----------------------------------------------- the user's image_list
+
+    def _ask_about_list(self, ck: str, task: DownloadTask):
+        """With an image_list in ventoy.json, Ventoy shows nothing that is not
+        in it. Asked with the first new download on such a drive, once it runs:
+        the user is still here, and nothing waits for the answer."""
+        path = f"/{MANAGED_DIRNAME}/{os.path.basename(task.dest_path)}"
+        if (self._replaces.get(ck) or self._add_to_list is not None or self._asking_list
+                or self._folder_problem() or not self.inventory_mgr.unlisted(path)):
+            return              # an update goes where the ISO it replaces was
+        self._asking_list = True
+        answer = self._ask_list()
+        self._asking_list = False
+        self._add_to_list = answer
+        waiting, self._unlisted = self._unlisted, []
+        for landed in waiting:
+            self._list_in_menu(landed)
+        if waiting and not self._closed:
+            self._refresh_rows()
+
+    def _ask_list(self) -> bool:
+        return questions.ask(
+            self, "Boot menu", "Add what you download to the boot menu?",
+            "ventoy.json on this drive has an image_list, and Ventoy shows only the images "
+            "in it. VEIM can add each new download to that list. Otherwise it is on the "
+            "drive, but not in the boot menu.",
+            "Add to Boot Menu", "Leave It Out", QMessageBox.Icon.Question)
+
+    def _list_in_menu(self, path: str):
+        """Do for an image that has landed what was answered."""
+        if self._folder_problem() or not self.inventory_mgr.unlisted(path):
+            return
+        if self._add_to_list:
+            self.inventory_mgr.show_in_menu(path)
+            self._note_problem()
+        elif self._add_to_list is None:
+            self._unlisted.append(path)

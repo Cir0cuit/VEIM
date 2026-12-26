@@ -1,14 +1,11 @@
-"""Installed-ISO library.
+"""Installed-ISO library: the page, its rows and what they do to the drive.
 
-The download orchestration (worker threads, the Qt signal bridge, inventory
-writes) is unchanged; only the presentation is rebuilt. Drive status and the
-theme picker now live in the sidebar, so the old 64px toolbar - where a long
-drive path ran underneath the buttons and got clipped - is gone.
+What is downloaded onto it is in transfers.py.
 """
 import os
 import threading
-from dataclasses import dataclass
-from typing import Dict, Optional, List
+import time
+from typing import Dict, List, Optional, Tuple
 
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame, QScrollArea, QMessageBox, QDialog,
@@ -17,40 +14,25 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import Qt, Signal, QObject, QTimer
 from PySide6.QtGui import QGuiApplication
 
-from src.core.inventory import InventoryManager, InventoryItem, Tidied, UnmanagedImage
-from src.core.drive import DriveDetector
+from src.core import app_update, definitions
+from src.core.inventory import (
+    MANAGED_DIRNAME, SETTLE_SECONDS, InventoryManager, InventoryItem, Tidied, UnmanagedImage)
+from src.core.drive import DriveDetector, DriveInfo
 from src.core.definitions import registry
-from src.core.recipe_base import DistroRecipe, ScrapeError
-from src.core.downloader import DownloadTask, free_for_download, probe_size, reserved_bytes
+from src.core.recipe_base import DistroRecipe, ScrapeError, is_older
+from src.core.downloader import DownloadTask, reserved_bytes
 from src.core.logger import log
-from src.ui.components import make_button, DriveMap, EmptyState
+from src.ui import questions
+from src.ui.components import make_button, DriveMap, EmptyState, StatusLine, open_link
 from src.ui.distro_card import DistroCard, human_size
 from src.ui.downloading_card import DownloadingCard
 from src.ui.adopt_dialog import AdoptDialog, ADOPT, EXCLUDE, UNDECIDED
+from src.ui.editions import catalog_name, offered
+from src.ui.image_listing import ImageListing
+from src.ui.notices import NoticeBoard
+from src.ui.section_header import SectionHeader
+from src.ui.transfers import Transfers
 from src.ui.unmanaged_row import UnmanagedRow
-
-
-def catalog_name(recipe: DistroRecipe, flavor_id: str) -> str:
-    """What the catalog calls an edition: "Debian Net Install".
-
-    A project with one edition is just its name - "Arch Linux", not "Arch
-    Linux Standard ISO": the catalog shows no selector for it, and the label
-    would only lengthen the row and the boot-menu entry.
-    """
-    flavors = recipe.get_flavors()
-    if len(flavors) == 1 and flavors[0].id == flavor_id:
-        return recipe.name
-    flavor = next((f for f in flavors if f.id == flavor_id), None)
-    name = flavor.name if flavor else flavor_id.title()
-    # Some catalog entries group a project's editions under a title of their
-    # own ("Fedora Spins"); their editions go by the project's name.
-    project = getattr(recipe, "edition_prefix", recipe.name)
-    # An edition named after its project already says which it is: "Ubuntu
-    # Desktop", "Kubuntu" and "Kali Purple", not "Ubuntu Ubuntu Desktop".
-    if (project.replace(" ", "").lower() in name.replace(" ", "").lower()
-            or name.split()[0].lower() == project.split()[0].lower()):
-        return name
-    return f"{project} {name}"
 
 
 class DashboardWorkerBridge(QObject):
@@ -68,50 +50,55 @@ class DashboardWorkerBridge(QObject):
     space_signal = Signal(str, object, object, object)
 
 
-@dataclass(frozen=True)
-class SpacePlan:
-    """An update that fits on the drive only once the ISO it replaces is gone."""
-    needed: int         # bytes the new release still has to write
-    free: int           # free bytes, less what other transfers will take
-    old_path: str       # the ISO on the drive now
-    old_size: int
-
-
-def _gb(n: int) -> str:
-    return f"{n / (1024 ** 3):.2f} GB"
-
-
 ADOPT_TEXT = "Adopt ISOs"
 CHECK_ALL_TEXT = "Check All Updates"
 CHECK_ALL_BUSY_TEXT = "Checking…"
+VENTOY_URL = "https://www.ventoy.net/"
+
+# The check for newer definitions starts with VEIM and can outlast the choice
+# of a drive; whether it asks for a newer VEIM is known only after it.
+NEEDS_APP_MS = 20_000
+# How long closing the window waits for stopped transfers to write out what
+# they have. One in a blocked read takes longer, and loses nothing by it.
+STOP_SECONDS = 3.0
 
 
-class DashboardView(QWidget):
+class DashboardView(Transfers, QWidget):
     """Library page: new downloads on top, installed ISOs below.
 
     A transfer that replaces an ISO already on the drive is shown on that ISO's
-    own row; only a distribution with no row yet gets one under DOWNLOADING.
+    own row; only a distribution with no row yet gets one under Downloads.
     """
 
     drive_changed = Signal()          # ask the shell to re-read drive stats
     browse_catalog = Signal()         # ask the shell to switch to the catalog
+    check_drive = Signal()            # ask the shell whether the drive is still there
 
     # Download lifecycle, addressed by (distro key, flavor id) rather than
     # the inventory's composite key, so any view can follow a transfer
     # without knowing how the inventory names things.
     download_started = Signal(str, str)                    # key, flavor_id
     download_progress = Signal(str, str, object)           # key, flavor, DownloadTask
-    download_ended = Signal(str, str, bool, str)           # key, flavor, ok, message
+    # key, flavor, ok, message. The message is empty when the user cancelled.
+    download_ended = Signal(str, str, bool, str)
 
     def __init__(self, drive_path: str, parent=None):
         super().__init__(parent)
         self.drive_path = drive_path
 
         self.inventory_mgr = InventoryManager(drive_path)
+        self.drive_info: Optional[DriveInfo] = None     # as last looked at
+        # The drive is not there, or being ejected: nothing on it is read or
+        # written, and what is on screen stays as it is.
+        self.away = not self.inventory_mgr.present()
+        self._closed = False        # this view is being left; see shutdown()
+        self._stopped: List[DownloadTask] = []      # by shutdown()
         self.cards: Dict[str, DistroCard] = {}
         self.download_cards: Dict[str, DownloadingCard] = {}
         # Images VEIM does not manage, by the path ventoy.json knows them by.
         self.unmanaged_rows: Dict[str, UnmanagedRow] = {}
+        # Those of them the catalog could update: distro key -> flavor id -> image.
+        self._copies: Dict[str, Dict[str, UnmanagedImage]] = {}
         self.active_tasks: Dict[str, Optional[DownloadTask]] = {}
         # Composite key -> (distro key, flavor id), so a progress or completion
         # event can be reported back in terms the catalog understands.
@@ -120,11 +107,24 @@ class DashboardView(QWidget):
         # it. A worker still resolving a recipe after its transfer was
         # cancelled holds a token that no longer matches, and is ignored.
         self._download_tokens: Dict[str, object] = {}
+        # Composite key -> the file its transfer set out to replace, "" for
+        # none. Settled when it starts: what turns up under the same key while
+        # it runs is not its to delete.
+        self._replaces: Dict[str, str] = {}
         # Rows a "Check All Updates" is still waiting on.
         self._pending_checks: set = set()
         # Updates whose old ISO was deleted up front to make room. If one of
         # these fails, there is no ISO left to show a row for.
         self._reclaimed: set = set()
+        # One question about space at a time: the answer to the first decides
+        # what the second has to ask. The others wait here.
+        self._asking_space = False
+        self._space_queue: list = []
+        # Whether what is downloaded is to be added to the user's image_list;
+        # None before that was asked. And what landed before the answer.
+        self._add_to_list: Optional[bool] = None
+        self._asking_list = False
+        self._unlisted: List[str] = []
 
         # Not a child of this view: a check or download thread can outlive it -
         # the user switches drives mid-check - and would then emit on a deleted
@@ -137,6 +137,8 @@ class DashboardView(QWidget):
         self.bridge.check_signal.connect(self._on_check_slot)
         self.bridge.error_signal.connect(self._on_error_slot)
         self.bridge.space_signal.connect(self._on_space_slot)
+        self.listing = ImageListing(self.inventory_mgr)
+        self.listing.changed.connect(self._refresh_rows)
 
         self._build_ui()
         self.refresh_installed_list()
@@ -146,8 +148,20 @@ class DashboardView(QWidget):
         # which is when a file the user dropped in there is new.
         self._tidying = False
         self._stays_reported: set = set()
-        QTimer.singleShot(0, self.tidy_managed)
+        self._tidy_soon = self._timer(0, self.tidy_managed)
+        self._tidy_soon.start()
+        # Once more when a file that was still arriving has had time to settle.
+        self._tidy_later = self._timer((SETTLE_SECONDS + 5) * 1000, self.tidy_managed)
+        self._ask_app_later = self._timer(NEEDS_APP_MS, self._refresh_notices)
+        self._ask_app_later.start()
         QGuiApplication.instance().applicationStateChanged.connect(self._on_app_state)
+
+    def _timer(self, msec: int, slot) -> QTimer:
+        timer = QTimer(self)
+        timer.setSingleShot(True)
+        timer.setInterval(msec)
+        timer.timeout.connect(slot)
+        return timer
 
     # ------------------------------------------------------------------ UI
 
@@ -160,18 +174,9 @@ class DashboardView(QWidget):
         # A nested layout inherits its parent's spacing, and the root is 0.
         header.setSpacing(10)
 
-        titles = QVBoxLayout()
-        titles.setSpacing(3)
-
         title = QLabel("Installed")
         title.setObjectName("pageTitle")
-        titles.addWidget(title)
-
-        self.subtitle = QLabel("")
-        self.subtitle.setObjectName("pageSubtitle")
-        titles.addWidget(self.subtitle)
-
-        header.addLayout(titles)
+        header.addWidget(title)
         header.addStretch()
 
         self.btn_adopt = make_button(ADOPT_TEXT, "ghost", self._open_adopt_dialog)
@@ -183,14 +188,23 @@ class DashboardView(QWidget):
 
         self.btn_add = make_button("Add Distribution", "primary", self.browse_catalog.emit)
         header.addWidget(self.btn_add)
-
         root.addLayout(header)
-        root.addSpacing(18)
+
+        # On a line of its own: beside the buttons there is no room for all
+        # it has to say.
+        self.subtitle = StatusLine()
+        self.subtitle.setObjectName("pageSubtitle")
+        root.addSpacing(3)
+        root.addWidget(self.subtitle)
+        root.addSpacing(16)
+
+        self.notices = NoticeBoard()
+        root.addWidget(self.notices)
 
         # What the drive holds, to scale. Shown once the drive has been read.
         self.drive_map = DriveMap()
         root.addWidget(self.drive_map)
-        root.addSpacing(14)
+        root.addSpacing(12)
 
         # --- scrolling body ---------------------------------------------
         self.scroll = QScrollArea()
@@ -203,48 +217,32 @@ class DashboardView(QWidget):
         body_layout.setContentsMargins(0, 0, 6, 0)
         body_layout.setSpacing(2)
 
-        self.lbl_downloads = QLabel("Downloading")
-        self.lbl_downloads.setObjectName("sectionLabel")
-        self.lbl_downloads.hide()
-        body_layout.addWidget(self.lbl_downloads)
+        def section(text: str) -> Tuple[SectionHeader, QVBoxLayout]:
+            heading, rows = SectionHeader(text), QVBoxLayout()
+            heading.hide()
+            rows.setSpacing(2)
+            body_layout.addWidget(heading)
+            body_layout.addLayout(rows)
+            return heading, rows
 
-        self.download_layout = QVBoxLayout()
-        self.download_layout.setSpacing(2)
-        body_layout.addLayout(self.download_layout)
-
-        self.lbl_installed = QLabel("On this drive")
-        self.lbl_installed.setObjectName("sectionLabel")
-        self.lbl_installed.hide()
-        body_layout.addSpacing(6)
-        body_layout.addWidget(self.lbl_installed)
-
-        self.installed_layout = QVBoxLayout()
-        self.installed_layout.setSpacing(2)
-        body_layout.addLayout(self.installed_layout)
-
+        self.lbl_downloads, self.download_layout = section("Downloads")
+        self.lbl_installed, self.installed_layout = section("On this drive")
         # Bootable files VEIM does not keep up to date. They are never checked
         # or updated, but they can still be named, adopted or deleted.
-        self.lbl_unmanaged = QLabel("Not managed by VEIM")
-        self.lbl_unmanaged.setObjectName("sectionLabel")
-        self.lbl_unmanaged.hide()
-        body_layout.addSpacing(6)
-        body_layout.addWidget(self.lbl_unmanaged)
+        self.lbl_unmanaged, self.unmanaged_layout = section("Not managed by VEIM")
 
-        self.unmanaged_layout = QVBoxLayout()
-        self.unmanaged_layout.setSpacing(2)
-        body_layout.addLayout(self.unmanaged_layout)
+        self.lbl_reading = QLabel("Reading the drive…")
+        self.lbl_reading.setObjectName("rowMeta")
+        self.lbl_reading.setContentsMargins(4, 0, 0, 0)
+        self.lbl_reading.hide()
+        body_layout.addWidget(self.lbl_reading)
 
         body_layout.addStretch()
         self.scroll.setWidget(body)
         root.addWidget(self.scroll, 1)
 
         # --- empty state --------------------------------------------------
-        self.empty_container = EmptyState(
-            "No distributions yet",
-            "This drive has no managed ISOs. Browse the catalog to add your first one.",
-            "Browse Catalog",
-            self.browse_catalog.emit,
-        )
+        self.empty_container = EmptyState("", "")
         self.empty_container.hide()
         root.addWidget(self.empty_container, 1)
 
@@ -259,28 +257,19 @@ class DashboardView(QWidget):
     def _adoptable(self, include_excluded: bool = False) -> List[UnmanagedImage]:
         """Candidates the catalog can actually update: a recognised name is not
         enough if the recipe no longer offers that flavor."""
-        out = []
-        for candidate in self.inventory_mgr.find_candidates(include_excluded):
-            recipe = registry().get_recipe(candidate.identity.key)
-            if recipe and any(f.id == candidate.identity.flavor_id for f in recipe.get_flavors()):
-                out.append(candidate)
-        return out
+        return [i for i in self.listing.images
+                if self._adoptable_image(i) and (include_excluded or not i.excluded)]
 
     def _open_adopt_dialog(self, *_):
         # Only what still needs, or has been given, an answer. An ISO that was
         # adopted is a row in the list now; showing it here again looked like
         # the adoption had not taken.
-        # Listing walks the whole drive: once, for both what to offer and
-        # how many others there are.
-        images = self.inventory_mgr.unmanaged_images()
-        candidates = sorted((i for i in images if self._adoptable_image(i)),
-                            key=lambda c: c.excluded)
+        candidates = sorted(self._adoptable(include_excluded=True), key=lambda c: c.excluded)
         if not candidates:
             return
         dialog = AdoptDialog(
             candidates, {c.ventoy_path: self._display_name(c) for c in candidates},
-            unrecognised=sum(1 for i in images if not self._adoptable_image(i)),
-            parent=self)
+            unrecognised=self._unrecognised(candidates), parent=self)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         self._apply_adoption(candidates, dialog.choices())
@@ -289,34 +278,80 @@ class DashboardView(QWidget):
         """Images in the boot menu with nothing to update from: neither listed in
         the adoption dialog nor adoptable from their own row."""
         listed = {c.ventoy_path for c in candidates}
-        return sum(1 for i in self.inventory_mgr.unmanaged_images()
-                   if i.ventoy_path not in listed
-                   and not self._adoptable_image(i))
+        return sum(1 for i in self.listing.images
+                   if i.ventoy_path not in listed and not self._adoptable_image(i))
+
+    def _adopt(self, image: UnmanagedImage) -> str:
+        """Adopt one image. "" or why it was left as it is."""
+        found, name = image.identity, self._display_name(image)
+        if (found.key, found.flavor_id) in self._busy_editions():
+            # The download would take it for the release it replaces.
+            return (f"{name} is being downloaded. Adopt {image.filename} when that has "
+                    "finished.")
+        error = self.inventory_mgr.adopt(image, name)
+        if not error:
+            self.listing.forget(image)
+        return error
 
     def _apply_adoption(self, candidates: List[UnmanagedImage], choices: Dict[str, str]):
+        if not self._drive_is_there():
+            return
         failed = []
         for candidate in candidates:
             if choices.get(candidate.ventoy_path, UNDECIDED) == ADOPT:
-                error = self.inventory_mgr.adopt(candidate, self._display_name(candidate))
-                if error:
-                    failed.append(error)
+                failed.append(self._adopt(candidate))
         # After the adoptions: being left alone goes by filename, and adopting
         # a same-named file from another folder would clear the answer.
         for candidate in candidates:
             choice = choices.get(candidate.ventoy_path, UNDECIDED)
             if choice != ADOPT and (choice == EXCLUDE) != candidate.excluded:
-                self.inventory_mgr.set_excluded(candidate.filename, choice == EXCLUDE)
+                failed.append(self.inventory_mgr.set_excluded(
+                    candidate.filename, choice == EXCLUDE))
 
         self.refresh_installed_list()
-        if failed:
-            QMessageBox.warning(self, "Could not adopt", "\n\n".join(failed))
+        # The same reason holds for all of them when it is about the drive.
+        self._say("Could not adopt", "\n\n".join(dict.fromkeys(f for f in failed if f)))
+
+    def _drive_is_there(self) -> bool:
+        """Asked before anything that writes. When it is gone, the shell puts
+        up its page about that."""
+        if not self.away and self.inventory_mgr.present():
+            return True
+        self.check_drive.emit()
+        return False
+
+    def _say(self, title: str, text: str):
+        """Tell why something the user just asked for did not happen. Nothing
+        to tell when `text` is "", and nothing to add once the drive is gone."""
+        if text and self._drive_is_there():
+            QMessageBox.warning(self, title, text)
+        elif not text:
+            self._note_problem()
+
+    def _note_problem(self):
+        """Put on the page what the last write to the drive could not do."""
+        manager = self.inventory_mgr
+        # These two are said in places of their own.
+        if not manager.unreadable and not self.away and manager.present():
+            self.notices.show_notice("problem", manager.last_error)
 
     def drive_stats(self):
         """(free_gb, total_gb) for the sidebar, or (0, 0) if unavailable."""
         info = DriveDetector.inspect_path(self.drive_path)
         if info:
+            before, self.drive_info = self.drive_info, info
+            if before is None or before.ventoy != info.ventoy:
+                self._refresh_notices()
             return info.free_gb, info.total_gb
         return 0.0, 0.0
+
+    def drive_name(self) -> str:
+        """The drive as the user knows it: "VENTOY (K:)"."""
+        path = self.drive_path.rstrip("\\/") or self.drive_path
+        label = self.drive_info.label if self.drive_info else ""
+        if not label or label.rstrip("\\/") in (path, os.path.basename(path)):
+            return os.path.basename(path) or path
+        return f"{label} ({path})"
 
     @staticmethod
     def reserved_gb() -> float:
@@ -327,19 +362,99 @@ class DashboardView(QWidget):
         """What the transfers in flight have written so far, in GB."""
         return sum(t.downloaded_bytes for t in self.active_tasks.values() if t) / (1024 ** 3)
 
+    # ------------------------------------------- the drive coming and going
+
+    def set_away(self, away: bool):
+        """The drive is gone, or back again."""
+        if away:
+            self.away = True
+            self.listing.close()
+            self._tidy_later.stop()
+            return
+        self.away = False
+        self.listing.reopen()
+        self.inventory_mgr.load()
+        for ck in self._reclaimed - set(self.active_tasks):
+            self._forget_reclaimed(ck)      # could not be written down without it
+        self.refresh_installed_list()
+        self._tidy_soon.start()
+
+    def let_go(self) -> threading.Event:
+        """Stop using the drive, so that it can be ejected. The event is set
+        once nothing here reads it any more; set_away(False) takes it back."""
+        quiet = self.listing.close()
+        self.set_away(True)
+        return quiet
+
+    def shutdown(self):
+        """Leave this drive for good: stop every transfer where it is, keeping
+        what it has, and listen to nothing any more."""
+        if self._closed:
+            return
+        self._closed = True
+        QGuiApplication.instance().applicationStateChanged.disconnect(self._on_app_state)
+        for timer in (self._tidy_soon, self._tidy_later, self._ask_app_later):
+            timer.stop()
+        self.listing.close()
+        self._stopped = [t for t in self.active_tasks.values() if t is not None]
+        for ck, task in self.active_tasks.items():
+            self._download_tokens.pop(ck, None)
+            if task is None:
+                continue
+            task.stop()
+            if not task.halted:
+                # Too late to stop: the image has its name already, and what
+                # reports that would reach nobody any more.
+                task.done.wait(STOP_SECONDS)
+                self._record(ck, task, self._replaces.get(ck))
+        self.active_tasks.clear()
+
+    def wait_until_stopped(self):
+        """After shutdown(), before the process ends: let the transfers write
+        out what they have, so that it need not be fetched again."""
+        deadline = time.monotonic() + STOP_SECONDS
+        for task in self._stopped:
+            task.done.wait(max(0.0, deadline - time.monotonic()))
+
+    def without_old_iso(self) -> List[str]:
+        """The running updates that have deleted the ISO they replace."""
+        items = self.inventory_mgr.items
+        return [items[ck].display_name for ck in self.active_tasks
+                if ck in self._reclaimed and ck in items]
+
     # ------------------------------------------------------------- listing
 
+    def refresh(self):
+        """Look at the drive again: F5, or coming back to the window."""
+        if self._closed:
+            return
+        was_away = self.away
+        self.check_drive.emit()
+        if self.away or was_away:
+            return              # coming back lists everything by itself
+        if not self.tidy_managed() and self.listing.request(0):
+            self._refresh_rows()
+
     def refresh_installed_list(self):
-        """Bring the rows in line with the inventory.
+        """List the drive again, and bring the rows in line with it."""
+        if not self.away:
+            self.listing.request()
+        self._refresh_rows()
+
+    def _refresh_rows(self):
+        """Bring the rows in line with the inventory and the last listing.
 
         Rows are kept, not rebuilt: a row holds the answer to its last check
         and any transfer running on it, and rebuilding the list whenever one
         download finished wiped both from every other row.
         """
+        if self._closed:
+            return
+        manager = self.inventory_mgr
         self._follow_catalog_names()
         # Keyed the way the inventory keys them, so two ISOs that guess to the
         # same distro and flavor still get a row - and a check result - each.
-        records = dict(self.inventory_mgr.items)
+        records = dict(manager.items)
 
         for ck in [k for k in self.cards if k not in records]:
             card = self.cards.pop(ck)
@@ -362,38 +477,50 @@ class DashboardView(QWidget):
                 )
                 card.on_hover = lambda over, ck=ck: self.drive_map.mark(ck if over else None)
                 self.cards[ck] = card
-            else:
-                card.set_item(it)
+            card.set_item(it, retired=offered(it.key, it.flavor_id) is None,
+                          menu_problem=self._menu_problem(f"/{MANAGED_DIRNAME}/{it.filename}"))
+            if card.retired:
+                self._pending_checks.discard(ck)
             if self.installed_layout.indexOf(card) != index:
                 self.installed_layout.removeWidget(card)
                 self.installed_layout.insertWidget(index, card)
 
         self.drive_map.set_isos(
-            (ck, it.key, it.display_name or it.key, it.size_bytes) for ck, it in records.items())
+            # One deleted to make room takes none any more.
+            (ck, it.key, it.display_name or it.key,
+             0 if it.filename in manager.awaiting else it.size_bytes)
+            for ck, it in records.items())
         images = self._refresh_unmanaged()
 
         has_downloads = bool(self.download_cards)
         self.lbl_downloads.setVisible(has_downloads)
         self.lbl_installed.setVisible(bool(records))
-
-        if not records and not has_downloads and not images:
-            self.empty_container.show()
-            self.scroll.hide()
-        else:
-            self.empty_container.hide()
-            self.scroll.show()
+        self._refresh_empty(bool(records or has_downloads or images or not self.listing.known))
 
         self._sync_check_all()
         self._refresh_subtitle()
-
         self._refresh_adoption(images)
+        self._refresh_notices()
 
         self.drive_changed.emit()
 
+    def _refresh_empty(self, anything: bool):
+        if self.inventory_mgr.unreadable:
+            self.empty_container.set_content(
+                "Nothing to show",
+                "Which ISOs VEIM manages on this drive is not known, and there are no others.")
+        else:
+            self.empty_container.set_content(
+                "No distributions yet",
+                "This drive has no managed ISOs. Browse the catalog to add your first one.",
+                "Browse Catalog", self.browse_catalog.emit)
+        self.empty_container.setVisible(not anything)
+        self.scroll.setVisible(anything)
+
     def _refresh_unmanaged(self) -> List[UnmanagedImage]:
-        """Bring the unmanaged rows in line with the drive, kept rather than
-        rebuilt for the same reason as the installed ones."""
-        images = self.inventory_mgr.unmanaged_images()
+        """Bring the unmanaged rows in line with the last listing, kept rather
+        than rebuilt for the same reason as the installed ones."""
+        images = self.listing.images
         by_path = {i.ventoy_path: i for i in images}
 
         for path in [p for p in self.unmanaged_rows if p not in by_path]:
@@ -402,8 +529,14 @@ class DashboardView(QWidget):
             row.hide()
             row.deleteLater()
 
+        self._copies = {}
         for index, (path, image) in enumerate(by_path.items()):
             adoptable = self._adoptable_image(image)
+            if adoptable and not image.excluded:
+                copies = self._copies.setdefault(image.identity.key, {})
+                other = copies.get(image.identity.flavor_id)
+                if other is None or is_older(other.identity.version, image.identity.version):
+                    copies[image.identity.flavor_id] = image
             row = self.unmanaged_rows.get(path)
             if row is None:
                 row = UnmanagedRow(
@@ -413,25 +546,38 @@ class DashboardView(QWidget):
                     on_delete=self._delete_image,
                 )
                 self.unmanaged_rows[path] = row
-            else:
-                row.set_image(image, adoptable)
+            row.set_image(image, adoptable, self._menu_problem(path),
+                          locked=self.inventory_mgr.unreadable)
             if self.unmanaged_layout.indexOf(row) != index:
                 self.unmanaged_layout.removeWidget(row)
                 self.unmanaged_layout.insertWidget(index, row)
 
-        self.lbl_unmanaged.setVisible(bool(images))
+        reading = not self.listing.known
+        self.lbl_reading.setVisible(reading)
+        # Without the list there is no telling which are and which are not.
+        self.lbl_unmanaged.label.setText(
+            "On this drive" if self.inventory_mgr.unreadable and not self.inventory_mgr.items
+            else "Not managed by VEIM")
+        self.lbl_unmanaged.setVisible(bool(images) or reading)
         self.drive_map.set_unmanaged(sum(i.size_bytes for i in images))
         return images
 
     @staticmethod
     def _adoptable_image(image: UnmanagedImage) -> bool:
         """Adopt is offered only where an update could follow: a recognised
-        name is not enough if the recipe no longer offers that flavor."""
-        if image.identity is None:
-            return False
-        recipe = registry().get_recipe(image.identity.key)
-        return bool(recipe) and any(f.id == image.identity.flavor_id
-                                    for f in recipe.get_flavors())
+        name is not enough if the recipe no longer offers that flavor. Nor for
+        what an update replaced and is about to delete."""
+        return (image.identity is not None and not image.to_delete
+                and offered(image.identity.key, image.identity.flavor_id) is not None)
+
+    def _folder_problem(self) -> str:
+        """Why the user's own settings keep Ventoy out of Managed_ISOs."""
+        return self.inventory_mgr.ventoy_config.folder_problem(f"/{MANAGED_DIRNAME}")
+
+    def _menu_problem(self, path: str) -> str:
+        """Why this one image is not in the boot menu. When that goes for all
+        of Managed_ISOs, the page says it once instead."""
+        return "" if self._folder_problem() else self.inventory_mgr.menu_problem(path)
 
     def _follow_catalog_names(self):
         """Give each row the name the catalog has for its edition now.
@@ -441,22 +587,24 @@ class DashboardView(QWidget):
         ("Netinst (Network Installer)" became "Net Install") would otherwise
         leave every drive that already had it on the old one.
         """
-        changed = False
-        for item in self.inventory_mgr.items.values():
-            recipe = registry().get_recipe(item.key)
-            if recipe is None or item.flavor_id not in {f.id for f in recipe.get_flavors()}:
+        manager = self.inventory_mgr
+        names = {}
+        for ck, item in manager.items.items():
+            recipe = offered(item.key, item.flavor_id)
+            if recipe is None:
                 continue        # an edition the catalog no longer has keeps its name
             name = catalog_name(recipe, item.flavor_id)
             if item.display_name != name:
-                item.display_name, changed = name, True
-        if changed:
-            self.inventory_mgr.save()
+                names[ck] = name
+        if names and not self.away and not manager.unreadable and manager.present():
+            manager.set_display_names(names)
+            self._note_problem()
 
     def _refresh_subtitle(self):
-        items = self.inventory_mgr.get_all_items()
-        count = len(items)
+        count = len(self.inventory_mgr.items)
         if not count:
-            self.subtitle.setText("Nothing installed yet")
+            self.subtitle.setText("The list of this drive could not be read"
+                                  if self.inventory_mgr.unreadable else "Nothing installed yet")
             return
 
         # How much they take is on the drive map.
@@ -464,27 +612,76 @@ class DashboardView(QWidget):
 
         # What the checks found, so the answer to "Check All Updates" can be
         # read in one place instead of by scrolling the list.
+        cards = [c for c in self.cards.values() if not c.retired]
         # An update already on its way is being taken, not waiting to be.
-        updates = sum(1 for c in self.cards.values()
-                      if c.update_available and not c.is_checking and not c.is_downloading)
-        if any(c.is_checking for c in self.cards.values()):
+        idle = [c for c in cards if not c.is_checking and not c.is_downloading]
+        updates = sum(1 for c in idle if c.update_available)
+        failed = sum(1 for c in idle if c.check_failed)
+        if any(c.is_checking for c in cards):
             pass        # an answer being re-asked is not one to summarise yet
-        elif updates:
-            bits.append(f"{updates} update{'s' if updates != 1 else ''} available")
-        elif self.cards and all(c.is_up_to_date for c in self.cards.values()):
+        elif updates or failed:
+            if updates:
+                bits.append(f"{updates} update{'s' if updates != 1 else ''} available")
+            if failed:
+                bits.append(f"{failed} could not be checked")
+        elif cards and all(c.is_up_to_date for c in cards):
             bits.append("all up to date")
-        self.subtitle.setText(", ".join(bits))
+        self.subtitle.setText("  ·  ".join(bits))
 
     def _refresh_adoption(self, images: List[UnmanagedImage]):
-        """The header button, counting what still waits for an answer.
-
-        `images` is the listing the rows were just built from: listing walks
-        the whole drive, once is enough.
-        """
-        # An ISO left alone is adopted after all from its own row.
-        waiting = sum(1 for i in images if not i.excluded and self._adoptable_image(i))
+        """The header button, counting what still waits for an answer."""
+        # An ISO left alone is adopted after all from its own row. Without a
+        # readable inventory nothing can be adopted.
+        waiting = 0 if self.inventory_mgr.unreadable else sum(
+            1 for i in images if not i.excluded and self._adoptable_image(i))
         self.btn_adopt.setVisible(bool(waiting))
         self.btn_adopt.setText(f"{ADOPT_TEXT} ({waiting})")
+
+    def _refresh_notices(self):
+        """What there is to know about the drive as a whole."""
+        if self._closed or self.away:
+            return
+        say = self.notices.show_notice
+        unreadable = self.inventory_mgr.unreadable
+        say("inventory", "VEIM's list of the ISOs on this drive could not be read, so "
+                         "nothing is changed here." if unreadable else "",
+            "Start a New List…", self._start_new_list, dismissable=False)
+        if unreadable:
+            say("problem", "")
+        proven = self.drive_info is not None and self.drive_info.ventoy is False
+        say("ventoy", "There is no Ventoy on this drive, so the ISOs on it will not boot."
+            if proven else "", "Get Ventoy", lambda: open_link(VENTOY_URL, self))
+        problem = self._folder_problem()
+        say("menu", f"{problem} What VEIM downloads will not be in the boot menu."
+            if problem else "")
+        version = definitions.needs_app()
+        say("app", f"Newer download recipes need VEIM {version}. Until it is installed, "
+                   "fixes to them do not arrive here." if version else "",
+            f"Get VEIM {version}", lambda: open_link(app_update.RELEASES_PAGE, self))
+
+    def _ask_new_list(self) -> bool:
+        return questions.ask(
+            self, "Start a new list", "Start a new list of the ISOs on this drive?",
+            "The ISOs stay on the drive. Which of them you chose to leave alone is "
+            "forgotten.\n\nOf those in Managed_ISOs, VEIM adopts the ones it recognises "
+            "again and moves the others to the drive root, where they still boot. The "
+            "unreadable list is kept there as veim_inventory.damaged.json.",
+            "Start a New List")
+
+    def _start_new_list(self):
+        if not self._drive_is_there():
+            return
+        # Whatever held the file may be done with it: then nothing is lost.
+        self.inventory_mgr.load()
+        if self.inventory_mgr.unreadable:
+            if not self._ask_new_list():
+                return
+            error = self.inventory_mgr.set_aside()
+            if error:
+                self._say("Could not start a new list", error)
+                return
+        self.refresh_installed_list()
+        self.tidy_managed()
 
     def _sync_check_all(self):
         """The header button is its own busy indicator, like each row's pill."""
@@ -493,359 +690,28 @@ class DashboardView(QWidget):
             # Hold the width so the shorter label does not shift the header.
             self.btn_check_all.setMinimumWidth(self.btn_check_all.width())
         self.btn_check_all.setText(CHECK_ALL_BUSY_TEXT if busy else CHECK_ALL_TEXT)
-        self.btn_check_all.setEnabled(not busy and bool(self.cards))
+        self.btn_check_all.setEnabled(
+            not busy and any(not c.retired for c in self.cards.values()))
+
+    # -- for the catalog ---------------------------------------------------
 
     def installed_flavors(self, key: str) -> set:
         """Flavor ids already installed for a distro (used by the catalog)."""
         return {i.flavor_id for i in self.inventory_mgr.get_all_items() if i.key == key}
 
-    # ------------------------------------------------------------ download
+    def copies_on_drive(self, key: str) -> Dict[str, str]:
+        """Flavor id -> path of a copy that could be adopted instead of
+        downloaded. Not one the user said to leave alone."""
+        if self.inventory_mgr.unreadable:
+            return {}
+        return {flavor: image.ventoy_path
+                for flavor, image in self._copies.get(key, {}).items()}
 
-    def _on_catalog_install_request(self, recipe: DistroRecipe, flavor_id: str,
-                                    ck: str = ""):
-        """Start a download. `ck` names the installed row it replaces.
-
-        The catalog knows only a distro and a flavor, which is the plain
-        composite key. A row passes its own key, because a second ISO of the
-        same distro and flavor is filed under a longer one - and its update
-        used to run on, and then overwrite, the first ISO's row instead.
-        """
-        flavor_name = next((f.name for f in recipe.get_flavors() if f.id == flavor_id),
-                           flavor_id.title())
-        dname = catalog_name(recipe, flavor_id)
-        ck = ck or self.inventory_mgr._composite_key(recipe.key, flavor_id)
-
-        if ck in self.active_tasks:
-            # Already running; the row is showing its progress already.
-            return
-        # A failed attempt stays on screen until dismissed. Asking again is a
-        # retry, and used to be swallowed because that row still held the key.
-        self._remove_download_card(ck)
-
-        self.download_targets[ck] = (recipe.key, flavor_id)
-        self.active_tasks[ck] = None
-        token = self._download_tokens[ck] = object()
-        self.download_started.emit(recipe.key, flavor_id)
-
-        row = self.cards.get(ck)
-        if row is not None:
-            # Replacing an ISO that has a row: the row is the progress display.
-            row.begin_download()
-            self._refresh_subtitle()
-        else:
-            # Named as its row will be once it lands: "Ubuntu Desktop", not
-            # "Ubuntu (Ubuntu Desktop)".
-            card = DownloadingCard(
-                key=recipe.key,
-                distro_name=dname,
-                flavor_name="",
-                on_cancel=lambda k=ck: self._cancel_download(k),
-            )
-            self.download_cards[ck] = card
-            self.download_layout.addWidget(card)
-
-            self.lbl_downloads.show()
-            self.empty_container.hide()
-            self.scroll.show()
-
-        threading.Thread(
-            target=self._worker_fetch_and_start_download,
-            args=(recipe, flavor_id, flavor_name, dname, ck, token),
-            daemon=True,
-        ).start()
-
-    def _space_plan(self, ck: str, task: DownloadTask):
-        """Worker thread: whether the transfer fits, before it starts.
-
-        None when it does, or when the size cannot be learned - the transfer
-        then checks itself once it knows. A SpacePlan when it fits only with
-        the ISO it replaces deleted first. A message when it fits either way not.
-        """
-        size = probe_size(task.url, session=task.session)
-        if size <= 0:
-            return None
-        already = os.path.getsize(task.part_path) if os.path.exists(task.part_path) else 0
-        needed = size - already
-        free = free_for_download(os.path.dirname(task.dest_path))
-        if needed <= free:
-            return None
-
-        item = self.inventory_mgr.items.get(ck)
-        old_path = os.path.join(self.inventory_mgr.managed_dir, item.filename) if item else ""
-        old_size = os.path.getsize(old_path) if old_path and os.path.exists(old_path) else 0
-        if old_size and needed <= free + old_size:
-            return SpacePlan(needed=needed, free=free, old_path=old_path, old_size=old_size)
-        return (f"Not enough space on drive! Required: {_gb(needed)}, "
-                f"Available: {_gb(max(free, 0))}")
-
-    def _report_setup_error(self, ck: str, token: object, message: str):
-        """Worker thread: a transfer cancelled meanwhile has nowhere to say it."""
-        if self._download_tokens.get(ck) is token:
-            self.bridge.error_signal.emit(ck, message)
-
-    def _worker_fetch_and_start_download(self, recipe: DistroRecipe, flavor_id: str,
-                                         flavor_name: str, dname: str, ck: str,
-                                         token: object = None):
-        try:
-            log.info(f"Fetching download info for {recipe.name} ({flavor_id})...")
-            info = recipe.fetch_download_info(flavor_id)
-            if not info.url:
-                self._report_setup_error(ck, token,
-                                         f"Could not resolve download URL for {recipe.name}")
-                return
-
-            dest_dir = os.path.join(self.drive_path, "Managed_ISOs")
-            os.makedirs(dest_dir, exist_ok=True)
-            fname = info.filename or f"{recipe.key}_{flavor_id}.iso"
-            dest_path = os.path.join(dest_dir, fname)
-
-            # Pass the published checksum through so the finished file is
-            # verified before it is promoted to a bootable .iso.
-            task = DownloadTask(url=info.url, dest_path=dest_path, sha256=info.sha256,
-                                archive=info.archive)
-            task._distro_meta = {
-                "key": recipe.key,
-                "flavor_id": flavor_id,
-                "display_name": dname,
-                "version": info.version,
-                "filename": fname,
-                "url": info.url,
-                "sha256": info.sha256,
-            }
-            plan = self._space_plan(ck, task)
-            if isinstance(plan, str):
-                self._report_setup_error(ck, token, plan)
-                return
-            # Started on the UI thread, which is the only one that knows whether
-            # this transfer was cancelled while the recipe was still resolving.
-            if plan is None:
-                self.bridge.ready_signal.emit(ck, token, task)
-            else:
-                self.bridge.space_signal.emit(ck, token, task, plan)
-
-        except ScrapeError as e:
-            # The recipe refused to guess. Surface why, so the user knows this is
-            # an upstream/mirror problem and not a silent stale download.
-            log.warning(f"Could not resolve a current download for {recipe.name}: {e.reason}")
-            self._report_setup_error(ck, token, f"Couldn't find a current release - {e.reason}")
-        except Exception as e:
-            log.exception(f"Download setup failed for {recipe.name}: {e}")
-            self._report_setup_error(ck, token, str(e))
-
-    # --------------------------------------- thread-safe slots (main loop)
-
-    def _updating_row(self, ck: str) -> Optional[DistroCard]:
-        """The installed row showing this transfer, if it is shown on one."""
-        row = self.cards.get(ck)
-        return row if row is not None and row.is_downloading else None
-
-    def _remove_download_card(self, ck: str):
-        dcard = self.download_cards.pop(ck, None)
-        if dcard:
-            self.download_layout.removeWidget(dcard)
-            dcard.hide()
-            dcard.deleteLater()
-        if not self.download_cards:
-            self.lbl_downloads.hide()
-
-    def _on_ready_slot(self, ck: str, token: object, task: DownloadTask):
-        if self._download_tokens.get(ck) is not token:
-            # Cancelled during "Starting…". Starting it anyway ran a whole
-            # download nobody could see or stop.
-            return
-        if any(other is not None and other.dest_path == task.dest_path
-               for other in self.active_tasks.values()):
-            # Two rows of one distro resolve to the same file. A second writer
-            # on its .part would corrupt both.
-            self._on_error_slot(ck, "This ISO is already being downloaded.")
-            return
-        self.active_tasks[ck] = task
-
-        def _completed(success: bool, msg: str):
-            # A cancelled transfer was already cleared away, and by now the
-            # same key may belong to a new attempt this must not be mistaken for.
-            if not task.is_cancelled:
-                self.bridge.complete_signal.emit(ck, success, msg)
-
-        task.start_async(
-            progress_callback=lambda t: self.bridge.progress_signal.emit(ck, t),
-            completion_callback=_completed,
-        )
-
-    def _on_space_slot(self, ck: str, token: object, task: DownloadTask, plan: SpacePlan):
-        if self._download_tokens.get(ck) is not token:
-            return          # cancelled while the size was being looked up
-        item = self.inventory_mgr.items.get(ck)
-        if item is None or not os.path.exists(plan.old_path):
-            # The old ISO went away meanwhile; the room is there after all.
-            self._on_ready_slot(ck, token, task)
-            return
-        if not self._ask_reclaim(item, plan):
-            self._on_error_slot(
-                ck, f"Not enough space for the new release beside the current one: "
-                    f"{_gb(plan.needed)} needed, {_gb(max(plan.free, 0))} free.")
-            return
-        try:
-            os.remove(plan.old_path)
-        except OSError as e:
-            self._on_error_slot(ck, f"Could not delete {item.filename}: {e}")
-            return
-        log.info(f"Deleted {item.filename} to make room for its update")
-        self._reclaimed.add(ck)
-        self._on_ready_slot(ck, token, task)
-
-    def _ask_reclaim(self, item: InventoryItem, plan: SpacePlan) -> bool:
-        """Delete the old ISO first, so the new one fits? Its terms are plain:
-        a failed download then leaves neither on the drive."""
-        box = QMessageBox(self)
-        box.setIcon(QMessageBox.Icon.Warning)
-        box.setWindowTitle("Low space on drive")
-        box.setText(f"Not enough space to download the new {item.display_name} "
-                    f"beside the current one.")
-        box.setInformativeText(
-            f"The update needs {_gb(plan.needed)} and the drive has {_gb(max(plan.free, 0))} "
-            f"free. Deleting {item.filename} ({_gb(plan.old_size)}) first would make room.\n\n"
-            "If the download then fails or is cancelled, neither the old ISO nor the "
-            "new one will be on the drive. A failed download keeps its partial file "
-            "and resumes when started again; a cancelled one is discarded.")
-        delete = box.addButton("Delete Old ISO and Download", QMessageBox.ButtonRole.DestructiveRole)
-        box.addButton(QMessageBox.StandardButton.Cancel)
-        box.setDefaultButton(QMessageBox.StandardButton.Cancel)
-        box.exec()
-        return box.clickedButton() is delete
-
-    def _forget_reclaimed(self, ck: str, failure: str = "") -> bool:
-        """After a transfer whose old ISO was deleted up front ended without a
-        new one: the row has no file behind it any more."""
-        if ck not in self._reclaimed:
-            return False
-        self._reclaimed.discard(ck)
-        item = self.inventory_mgr.items.get(ck)
-        self.inventory_mgr.remove_entry(ck, delete_file=False)
-        if failure and item is not None:
-            QMessageBox.warning(
-                self, "Download failed",
-                f"The new {item.display_name} could not be downloaded: {failure}\n\n"
-                f"The previous ISO had been deleted to make room, so {item.display_name} "
-                "is no longer on the drive. Download it again from the catalog; the "
-                "partial file is kept and the transfer resumes from where it stopped.")
-        return True
-
-    def _on_progress_slot(self, ck: str, task: DownloadTask):
-        if task.is_cancelled:
-            return
-        dcard = self.download_cards.get(ck)
-        if dcard:
-            dcard.update_progress(task)
-        row = self._updating_row(ck)
-        if row:
-            row.update_progress(task)
-
-        target = self.download_targets.get(ck)
-        if target:
-            # The transfer itself, so the catalog says exactly what the rows here do.
-            self.download_progress.emit(target[0], target[1], task)
-
-    def _on_error_slot(self, ck: str, err_msg: str):
-        # The transfer is over; leaving the key behind made a retry look like
-        # a download that was already running.
-        self.active_tasks.pop(ck, None)
-        self._download_tokens.pop(ck, None)
-
-        dcard = self.download_cards.get(ck)
-        if dcard:
-            dcard.show_error(err_msg)
-        row = self._updating_row(ck)
-        if row:
-            row.end_download(False, err_msg)
-            self._refresh_subtitle()
-
-        target = self.download_targets.pop(ck, None)
-        if target:
-            self.download_ended.emit(target[0], target[1], False, err_msg)
-        if self._forget_reclaimed(ck, err_msg):
-            self.refresh_installed_list()
-
-    def _on_check_slot(self, ck: str, version: str, url: str):
-        card = self.cards.get(ck)
-        if card:
-            card.set_status_result(version, url)
-        self._pending_checks.discard(ck)
-        self._sync_check_all()
-        self._refresh_subtitle()
-
-    def _on_complete_slot(self, ck: str, success: bool, msg: str):
-        task = self.active_tasks.pop(ck, None)
-        self._download_tokens.pop(ck, None)
-        dcard = self.download_cards.get(ck)
-        row = self._updating_row(ck)
-
-        if success:
-            if task and hasattr(task, "_distro_meta"):
-                meta = task._distro_meta
-                actual_size = os.path.getsize(task.dest_path) if os.path.exists(task.dest_path) else 0
-                self.inventory_mgr.add_or_update(
-                    key=meta["key"],
-                    flavor_id=meta["flavor_id"],
-                    display_name=meta["display_name"],
-                    version=meta["version"],
-                    filename=meta["filename"],
-                    size_bytes=actual_size,
-                    sha256=meta["sha256"],
-                    url=meta["url"],
-                    # The record this transfer set out to replace, which for a
-                    # second ISO of one distro is not the distro-and-flavor one.
-                    ck=ck if ck in self.inventory_mgr.items else "",
-                )
-            self._remove_download_card(ck)
-            self._reclaimed.discard(ck)
-            if row:
-                row.end_download(True, version=getattr(task, "_distro_meta", {}).get("version", ""))
-
-            # Report the outcome before refreshing: a row still marked as
-            # downloading would ignore the refresh and keep its progress bar.
-            target = self.download_targets.pop(ck, None)
-            if target:
-                self.download_ended.emit(target[0], target[1], True, msg)
-
-            self.refresh_installed_list()
-        else:
-            msg = msg or "Download interrupted"
-            if dcard:
-                dcard.show_error(msg)
-            if row:
-                row.end_download(False, msg)
-            target = self.download_targets.pop(ck, None)
-            if target:
-                self.download_ended.emit(target[0], target[1], False, msg)
-            if self._forget_reclaimed(ck, msg):
-                self.refresh_installed_list()
-
-    def cancel_by_flavor(self, key: str, flavor_id: str):
-        """Cancel a transfer addressed the way the catalog knows it."""
-        # Whichever rows are fetching this flavor: the catalog shows one
-        # progress bar for it, and its Cancel has to stop what that bar shows.
-        running = [ck for ck, target in self.download_targets.items()
-                   if target == (key, flavor_id)]
-        for ck in running or [self.inventory_mgr._composite_key(key, flavor_id)]:
-            self._cancel_download(ck)
-
-    def _cancel_download(self, ck: str):
-        task = self.active_tasks.pop(ck, None)
-        if task:
-            task.cancel()
-        self._download_tokens.pop(ck, None)
-
-        target = self.download_targets.pop(ck, None)
-        if target:
-            self.download_ended.emit(target[0], target[1], False, "Cancelled")
-        self._remove_download_card(ck)
-        row = self._updating_row(ck)
-        if row:
-            row.end_download(False)
-        # Cancelled on purpose, after being told what that would leave.
-        self._forget_reclaimed(ck)
-        self.refresh_installed_list()
+    def adopt_copy(self, recipe: DistroRecipe, flavor_id: str):
+        """Adopt what copies_on_drive() named for this edition."""
+        image = self._copies.get(recipe.key, {}).get(flavor_id)
+        if image is not None:
+            self._adopt_image(image)
 
     # ------------------------------------------------------------ actions
 
@@ -855,7 +721,7 @@ class DashboardView(QWidget):
     def _handle_single_check(self, item: InventoryItem, card: DistroCard):
         ck = self._key_of(card)
         self._refresh_subtitle()
-        recipe = registry().get_recipe(item.key)
+        recipe = offered(item.key, item.flavor_id)
         if not recipe:
             self._on_check_slot(ck, "Unknown", "")
             return
@@ -873,6 +739,16 @@ class DashboardView(QWidget):
 
         threading.Thread(target=_worker, daemon=True).start()
 
+    def _on_check_slot(self, ck: str, version: str, url: str):
+        if self._closed:
+            return
+        card = self.cards.get(ck)
+        if card:
+            card.set_status_result(version, url)
+        self._pending_checks.discard(ck)
+        self._sync_check_all()
+        self._refresh_subtitle()
+
     def _handle_check_all(self):
         """Check every row, going through the row so it shows that it is asking.
 
@@ -881,7 +757,7 @@ class DashboardView(QWidget):
         unless - an answer came back different.
         """
         for ck, card in list(self.cards.items()):
-            if card.is_downloading:
+            if card.is_downloading or card.retired:
                 continue
             # Registered first: a row with no recipe answers synchronously.
             self._pending_checks.add(ck)
@@ -889,7 +765,7 @@ class DashboardView(QWidget):
         self._sync_check_all()
 
     def _handle_single_download(self, item: InventoryItem, card: DistroCard):
-        recipe = registry().get_recipe(item.key)
+        recipe = offered(item.key, item.flavor_id)
         if recipe:
             self._on_catalog_install_request(recipe, item.flavor_id, ck=self._key_of(card))
 
@@ -897,97 +773,32 @@ class DashboardView(QWidget):
         self._cancel_download(self._key_of(card))
 
     def _ask_removal(self, item: InventoryItem) -> str:
-        """"delete", "release" or "" - what Remove should do with this ISO.
+        """"delete", "release" or "" - what Remove should do with this ISO."""
+        return questions.ask_removal(self, f"{item.display_name} ({item.version})", item.filename)
 
-        Deleting used to be the only way off the list, which is no way out for
-        an ISO that should stay on the drive but not be managed: a customised
-        image under an official name, or one adopted by mistake.
-        """
-        box = QMessageBox(self)
-        box.setIcon(QMessageBox.Icon.Question)
-        box.setWindowTitle("Remove from VEIM")
-        box.setText(f"Remove {item.display_name} ({item.version})?")
-        box.setInformativeText(
-            f"{item.filename}\n\n"
-            "Delete it from the drive, or keep the file and only stop managing it. "
-            "A kept file moves to the drive root and still boots; VEIM will not "
-            "check, update or offer it again.")
-        delete = box.addButton("Delete File", QMessageBox.ButtonRole.DestructiveRole)
-        release = box.addButton("Keep File, Stop Managing", QMessageBox.ButtonRole.AcceptRole)
-        box.addButton(QMessageBox.StandardButton.Cancel)
-        box.setDefaultButton(QMessageBox.StandardButton.Cancel)
-        box.exec()
-        clicked = box.clickedButton()
-        return "delete" if clicked is delete else "release" if clicked is release else ""
-
-    # ------------------------------------------------------- Managed_ISOs
-
-    def _on_app_state(self, state):
-        if state == Qt.ApplicationState.ApplicationActive:
-            self.tidy_managed()
-
-    def _adoption_name(self, image: UnmanagedImage) -> Optional[str]:
-        return self._display_name(image) if self._adoptable_image(image) else None
-
-    def tidy_managed(self):
-        """Adopt or move out whatever in Managed_ISOs VEIM does not manage,
-        and say what was done and why."""
-        if self._tidying:
-            return              # the report below is modal, and focus comes back after it
-        self._tidying = True
-        try:
-            # What a download is writing, or has written and not yet recorded,
-            # and the editions being downloaded: an image of one adopted now
-            # would be taken for the release the download replaces, and deleted.
-            busy = {os.path.basename(t.dest_path) for t in self.active_tasks.values() if t}
-            editions = {self.download_targets[ck] for ck in self.active_tasks
-                        if ck in self.download_targets}
-            before = dict(self.inventory_mgr.items)
-            done = self.inventory_mgr.tidy_managed(self._adoption_name, busy, editions)
-            if done or self.inventory_mgr.items.keys() != before.keys():
-                self.refresh_installed_list()
-            # A file that cannot be moved is retried every time, and said once.
-            fresh = [d for d in done if d.outcome != "stayed"
-                     or (d.name, d.detail) not in self._stays_reported]
-            self._stays_reported |= {(d.name, d.detail) for d in done if d.outcome == "stayed"}
-            if fresh:
-                # Only what is news: a file still stuck was reported the first time.
-                self._report_tidy(fresh)
-        finally:
-            self._tidying = False
-
-    def _report_tidy(self, done: List[Tidied]):
-        adopted = [d for d in done if d.outcome == "adopted"]
-        moved = [d for d in done if d.outcome == "moved"]
-        stayed = [d for d in done if d.outcome == "stayed"]
-        deleted = [d for d in done if d.outcome == "deleted"]
-        lines = [f"Adopted {d.name} as {d.detail}." for d in adopted]
-        lines += [f"Moved {d.name} to {d.detail}: {d.reason}." for d in moved]
-        lines += [f"Could not move {d.name} ({d.reason}): {d.detail}." for d in stayed]
-        lines += [f"Deleted {d.name}, which {d.detail} had replaced." for d in deleted]
-        bits = []
-        if adopted:
-            bits.append(f"{len(adopted)} adopted")
-        if moved:
-            bits.append(f"{len(moved)} moved to the drive root")
-        if stayed:
-            bits.append(f"{len(stayed)} could not be moved")
-        if deleted:
-            bits.append(f"{len(deleted)} left over from an update deleted")
-
-        box = QMessageBox(self)
-        box.setIcon(QMessageBox.Icon.Warning if stayed else QMessageBox.Icon.Information)
-        box.setWindowTitle("Managed_ISOs sorted out")
-        box.setText(f"Managed_ISOs had files VEIM did not manage: {', '.join(bits)}.")
-        shown = 12
-        box.setInformativeText(
-            "Managed_ISOs holds only what VEIM keeps up to date. Ventoy boots "
-            "everything else from wherever it is on the drive.\n\n"
-            + "\n".join(lines[:shown])
-            + (f"\n…and {len(lines) - shown} more, under Show Details." if len(lines) > shown else ""))
-        if len(lines) > shown:
-            box.setDetailedText("\n".join(lines))
-        box.exec()
+    def _handle_single_remove(self, item: InventoryItem, card: DistroCard):
+        answer = self._ask_removal(item)
+        if not answer or not self._drive_is_there():
+            return
+        manager, ck = self.inventory_mgr, self._key_of(card)
+        # By the row's own key: two ISOs can share a distro and flavor, and
+        # looking the record up by those removed the other one's file.
+        if answer == "delete":
+            error = manager.remove_entry(ck, delete_file=True)
+            self._refresh_rows()
+            self._say("Could not delete", error)
+            return
+        moved_to = manager.release(ck, exclude=True)
+        self.refresh_installed_list()
+        if moved_to:
+            self._note_problem()
+        elif ck in manager.items:
+            self._say("Could not stop managing it", manager.last_error)
+        else:
+            self._say(
+                "Could not move",
+                f"VEIM no longer manages {item.filename}, but it could not be moved "
+                "out of Managed_ISOs. VEIM will try again the next time it opens the drive.")
 
     def _ask_name(self, current: str) -> Optional[str]:
         """The boot-menu name typed, or None when the dialog was cancelled."""
@@ -1004,50 +815,77 @@ class DashboardView(QWidget):
 
     def _rename_image(self, image: UnmanagedImage):
         name = self._ask_name(image.alias or image.filename)
-        if name is None:
+        if name is None or not self._drive_is_there():
             return
         # With no name Ventoy shows the filename, so storing that changes nothing.
-        self.inventory_mgr.set_image_alias(image, "" if name.strip() == image.filename else name)
+        error = self.inventory_mgr.set_image_alias(
+            image, "" if name.strip() == image.filename else name)
         self.refresh_installed_list()
+        self._say("Could not change the menu name", error)
 
     def _adopt_image(self, image: UnmanagedImage):
-        error = self.inventory_mgr.adopt(image, self._display_name(image))
+        if not self._drive_is_there():
+            return
+        error = self._adopt(image)
         self.refresh_installed_list()
-        if error:
-            QMessageBox.warning(self, "Could not adopt", error)
+        self._say("Could not adopt", error)
 
     def _ask_delete(self, image: UnmanagedImage) -> bool:
-        box = QMessageBox(self)
-        box.setIcon(QMessageBox.Icon.Warning)
-        box.setWindowTitle("Delete from drive")
-        box.setText(f"Delete {image.filename} ({human_size(image.size_bytes)})?")
-        box.setInformativeText(f"{image.ventoy_path}\n\nThis cannot be undone.")
-        delete = box.addButton("Delete", QMessageBox.ButtonRole.DestructiveRole)
-        box.addButton(QMessageBox.StandardButton.Cancel)
-        box.setDefaultButton(QMessageBox.StandardButton.Cancel)
-        box.exec()
-        return box.clickedButton() is delete
+        return questions.ask(
+            self, "Delete from drive",
+            f"Delete {image.filename} ({human_size(image.size_bytes)})?",
+            f"{image.ventoy_path}\n\nThis cannot be undone.", "Delete")
 
     def _delete_image(self, image: UnmanagedImage):
-        if not self._ask_delete(image):
+        if not self._ask_delete(image) or not self._drive_is_there():
             return
         error = self.inventory_mgr.delete_image(image)
+        if not error:
+            self.listing.forget(image)
         self.refresh_installed_list()
-        if error:
-            QMessageBox.warning(self, "Could not delete", error)
+        self._say("Could not delete", error)
 
-    def _handle_single_remove(self, item: InventoryItem, card: DistroCard):
-        answer = self._ask_removal(item)
-        if answer == "release":
-            moved_to = self.inventory_mgr.release(self._key_of(card), exclude=True)
-            self.refresh_installed_list()
-            if not moved_to:
-                QMessageBox.warning(
-                    self, "Could not move",
-                    f"VEIM no longer manages {item.filename}, but it could not be moved "
-                    "out of Managed_ISOs. VEIM will try again the next time it opens the drive.")
-        elif answer == "delete":
-            # By the row's own key: two ISOs can share a distro and flavor, and
-            # looking the record up by those removed the other one's file.
-            self.inventory_mgr.remove_entry(self._key_of(card), delete_file=True)
-            self.refresh_installed_list()
+    # ------------------------------------------------------- Managed_ISOs
+
+    def _on_app_state(self, state):
+        if state == Qt.ApplicationState.ApplicationActive:
+            self.refresh()
+
+    def _adoption_name(self, image: UnmanagedImage) -> Optional[str]:
+        return self._display_name(image) if self._adoptable_image(image) else None
+
+    def tidy_managed(self) -> bool:
+        """Adopt or move out whatever in Managed_ISOs VEIM does not manage,
+        and say what was done and why. True when the drive was listed again
+        because something had changed."""
+        # The report below is modal, and focus comes back after it.
+        if self._tidying or self._closed or self.away or not self.inventory_mgr.present():
+            return False
+        self._tidying = True
+        try:
+            # What a download is writing, or has written and not yet recorded,
+            # and the editions being downloaded: an image of one adopted now
+            # would be taken for the release the download replaces, and deleted.
+            busy = {os.path.basename(t.dest_path) for t in self.active_tasks.values() if t}
+            manager = self.inventory_mgr
+            before = set(manager.items), manager.unreadable
+            done = manager.tidy_managed(self._adoption_name, busy, self._busy_editions())
+            self._note_problem()
+            changed = bool(done) or (set(manager.items), manager.unreadable) != before
+            if changed:
+                self.refresh_installed_list()
+            if manager.unsettled:
+                self._tidy_later.start()
+            # A file that cannot be moved is retried every time, and said once.
+            fresh = [d for d in done if d.outcome != "stayed"
+                     or (d.name, d.detail) not in self._stays_reported]
+            self._stays_reported |= {(d.name, d.detail) for d in done if d.outcome == "stayed"}
+            if fresh:
+                # Only what is news: a file still stuck was reported the first time.
+                self._report_tidy(fresh)
+            return changed
+        finally:
+            self._tidying = False
+
+    def _report_tidy(self, done: List[Tidied]):
+        questions.report_tidy(self, done)
