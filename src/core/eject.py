@@ -50,14 +50,20 @@ def can_eject(path: str) -> bool:
 def eject(path: str) -> str:
     """Eject the drive whose root is `path`. "" once it can be unplugged, else
     a sentence. Takes seconds, or longer while data is still being written."""
-    if not os.path.isdir(path):
-        return GONE
-    drive = _within(CHECK_SECONDS, lambda: _find(path), None)
-    if drive is None:
-        return CANNOT
-    _step_off(path)
-    # What follows has time limits of its own, except the one call on Windows.
-    answer = _within(EJECT_SECONDS * 3, drive, STILL_WRITING, on_error=REFUSED)
+    # Even looking at the path hangs when the drive has stopped answering.
+    def look():
+        return _find(path) or (CANNOT if os.path.isdir(path) else GONE)
+
+    drive = _within(CHECK_SECONDS, look, CANNOT, on_error=CANNOT)
+    if isinstance(drive, str):
+        return drive
+
+    def let_go() -> str:
+        _step_off(path)
+        return drive()
+
+    # The tools have time limits of their own, the call on Windows has not.
+    answer = _within(EJECT_SECONDS * 3, let_go, STILL_WRITING, on_error=REFUSED)
     log.info(f"Eject {path}: {answer or 'done'}")
     return answer
 

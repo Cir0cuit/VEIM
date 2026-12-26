@@ -8,6 +8,7 @@ import os
 import plistlib
 import subprocess
 import sys
+import threading
 import time
 
 import pytest
@@ -59,6 +60,34 @@ def test_a_call_that_hangs_is_left_behind(found, monkeypatch):
     monkeypatch.setattr(eject, "EJECT_SECONDS", 0.01)
     monkeypatch.setattr(eject, "_macos_eject", lambda disk: time.sleep(1) or "")
     assert eject.eject(found) == eject.STILL_WRITING
+
+
+@pytest.mark.parametrize("where, answer", [("isdir", eject.CANNOT), ("_step_off", eject.STILL_WRITING)])
+def test_a_drive_that_stopped_answering_does_not_hold_up_veim(found, monkeypatch, where, answer):
+    ended = threading.Event()
+
+    def hang(_):
+        ended.wait(3)
+        raise OSError("device error")   # goes no further, whenever that is
+
+    monkeypatch.setattr(eject, "CHECK_SECONDS", 0.05 if where == "isdir" else 5)
+    monkeypatch.setattr(eject, "EJECT_SECONDS", 0.02)
+    monkeypatch.setattr(eject, "_macos_eject", lambda disk: "")
+    monkeypatch.setattr(eject.os.path if where == "isdir" else eject, where, hang)
+    start = time.monotonic()
+    try:
+        assert eject.eject(found) == answer
+        assert time.monotonic() - start < 2
+    finally:
+        ended.set()
+
+
+def test_the_current_folder_is_left_before_ejecting(found, monkeypatch):
+    calls = []
+    monkeypatch.setattr(eject, "_step_off", calls.append)
+    monkeypatch.setattr(eject, "_macos_eject", lambda disk: calls.append(disk) or "")
+    assert eject.eject(found) == ""
+    assert calls == [found, "disk4"]
 
 
 def test_a_drive_veim_was_started_from_is_not_ejected(found, monkeypatch, tmp_path):
