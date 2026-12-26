@@ -23,7 +23,8 @@ from src.core.downloader import DownloadTask, reserved_bytes
 from src.ui import questions
 from src.ui.arranging import Arranging, SortButton
 from src.ui.components import (
-    DriveMap, EmptyState, MoreButton, StatusLine, SteadyFocus, make_button, open_link, take_away)
+    DriveMap, EmptyState, MoreButton, StatusLine, SteadyFocus, make_button, open_link, take_away,
+    with_key)
 from src.ui.checking import CHECK_ALL_TEXT, Checking
 from src.ui.distro_card import DistroCard
 from src.ui.downloading_card import DownloadingCard
@@ -235,6 +236,8 @@ class DashboardView(Transfers, MakingRoom, Unfinished, Checking, Verifying, Arra
         header.addWidget(self.btn_adopt)
 
         self.btn_check_all = make_button(CHECK_ALL_TEXT, "ghost", self._handle_check_all)
+        self.btn_check_all.setToolTip(
+            with_key("Look for newer releases of all ISOs on this drive", "Ctrl+R"))
         header.addWidget(self.btn_check_all)
 
         self.btn_add = make_button("Add Distribution", "primary", self.browse_catalog.emit)
@@ -289,7 +292,7 @@ class DashboardView(Transfers, MakingRoom, Unfinished, Checking, Verifying, Arra
         self.lbl_installed, self.installed_layout = section("On this drive")
         self.filter = SearchField()
         self.filter.setAccessibleName("Filter the list")
-        self.filter.setToolTip("Show only the ISOs whose name has this in it")
+        self.filter.setToolTip(with_key("Show only the ISOs whose name has this in it", "Ctrl+F"))
         self.filter.setPlaceholderText("Filter…")
         self.filter.setFixedWidth(150)
         self.filter.setClearButtonEnabled(True)
@@ -301,6 +304,8 @@ class DashboardView(Transfers, MakingRoom, Unfinished, Checking, Verifying, Arra
         self.lbl_installed.add_action(self.btn_sort)
         self.btn_update_all = make_button("", "primary", self._handle_update_all)
         self._update_focus = SteadyFocus(self.btn_sort)
+        self.btn_update_all.setToolTip(
+            with_key("Download the updates found, a few at a time", "Ctrl+U"))
         self.btn_update_all.hide()
         self.lbl_installed.add_action(self.btn_update_all)
         # Bootable files VEIM does not keep up to date. They are never checked

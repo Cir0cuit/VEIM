@@ -15,7 +15,7 @@ from PySide6.QtCore import (
     QEvent, QMetaMethod, QObject, Qt, QSize, QRect, QRectF, QPoint, QPointF, Signal
 )
 from PySide6.QtGui import (
-    QBrush, QColor, QCursor, QFont, QFontMetrics, QIcon, QPainter, QPainterPath, QPalette,
+    QBrush, QColor, QCursor, QFont, QFontMetrics, QIcon, QKeySequence, QPainter, QPainterPath, QPalette,
     QPen, QPixmap
 )
 
@@ -954,6 +954,11 @@ class MoreButton(Button):
         for x in (-5.5, 0, 5.5):
             p.drawEllipse(middle + QPointF(x, 0), 1.7, 1.7)
         p.end()
+
+
+def with_key(text: str, keys: str) -> str:
+    """A tooltip that names the key as this system writes it: "… (Ctrl+R)"."""
+    return f"{text} ({QKeySequence(keys).toString(QKeySequence.SequenceFormat.NativeText)})"
 
 
 def pop_up(menu: QMenu, at: QPoint):

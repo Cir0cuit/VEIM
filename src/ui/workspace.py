@@ -9,7 +9,7 @@ from typing import Callable
 
 from PySide6.QtCore import QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
-from PySide6.QtWidgets import QWidget, QHBoxLayout, QStackedWidget
+from PySide6.QtWidgets import QWidget, QHBoxLayout, QPushButton, QStackedWidget
 
 from src.ui import questions
 from src.ui.components import EmptyState
@@ -69,7 +69,13 @@ class Workspace(QWidget):
         self.library.browse_catalog.connect(lambda: self.go_to("catalog"))
         self.library.drive_changed.connect(self._sync_drive)
         self.library.check_drive.connect(self.refresh_drive)
-        QShortcut(QKeySequence("F5"), self, self.library.refresh_by_hand)
+        for keys, slot in (("F5", self.library.refresh_by_hand),
+                           ("Ctrl+F", self._search),
+                           ("Ctrl+1", lambda: self._go_by_key("library")),
+                           ("Ctrl+2", lambda: self._go_by_key("catalog")),
+                           ("Ctrl+U", lambda: self._press(self.library.btn_update_all)),
+                           ("Ctrl+R", lambda: self._press(self.library.btn_check_all))):
+            QShortcut(QKeySequence(keys), self, slot)
 
         # Transfers report back to the catalog so a row shows its own progress.
         self.library.download_started.connect(self.catalog.on_download_started)
@@ -117,6 +123,29 @@ class Workspace(QWidget):
         self._page = self.catalog if page == "catalog" else self.library
         self.sidebar.select(page)
         self._show_page()
+
+    def _go_by_key(self, page: str):
+        if not self.library.away:
+            self.go_to(page)
+
+    def _press(self, button: QPushButton):
+        """Do what a button of the library does, from either page: it is shown
+        there what comes of it."""
+        if self.library.away or button.isHidden() or not button.isEnabled():
+            return
+        if self._page is not self.library:
+            self.go_to("library")
+        button.click()
+
+    def _search(self):
+        """In the list that is on screen. A drive with nothing on it has none
+        worth searching, so there it is the catalog's."""
+        if self.library.away or self._page is self.library and self.library.focus_filter():
+            return
+        if self._page is not self.catalog:
+            self.go_to("catalog")
+        self.catalog.search.setFocus()
+        self.catalog.search.selectAll()
 
     def _show_page(self):
         self.stack.setCurrentWidget(self.gone if self.library.away else self._page)

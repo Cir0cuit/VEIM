@@ -22,7 +22,7 @@ from src.core.recipe_base import DistroRecipe, FlavorInfo
 from src.core.definitions import registry
 from src.ui.components import (
     Row, FlowLayout, FlavorCombo, StatusLine, make_button, EmptyState, restyle,
-    set_button_kind, show_progress)
+    set_button_kind, show_progress, with_key)
 from src.ui.editions import catalog_name
 from src.ui.explain import explain_lookup
 from src.ui.search import Query, SearchField, scroll_list
@@ -522,6 +522,7 @@ class CatalogView(QWidget):
         self.search = SearchField()
         self.search.setAccessibleName("Search the catalog")
         self.search.setPlaceholderText("Search distributions…")
+        self.search.setToolTip(with_key("Search the catalog", "Ctrl+F"))
         self.search.setFixedWidth(280)
         self.search.setMinimumHeight(36)
         self.search.textChanged.connect(self._on_query)

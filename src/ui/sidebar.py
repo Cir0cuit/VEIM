@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import Qt, Signal
 
 from src import __version__
-from src.ui.components import CapacityBar, ElidingLabel, make_button
+from src.ui.components import CapacityBar, ElidingLabel, make_button, with_key
 from src.ui.download_summary import DownloadSummary
 from src.ui.options_menu import OptionsButton
 from src.ui.theme import ThemeButton
@@ -66,13 +66,16 @@ class Sidebar(QWidget):
         self._group.setExclusive(True)
         self._buttons = {}
 
-        for key, text in (("library", "Installed"), ("catalog", "Browse Catalog")):
+        for key, text, about, keys in (
+                ("library", "Installed", "What is on this drive", "Ctrl+1"),
+                ("catalog", "Browse Catalog", "What can be downloaded", "Ctrl+2")):
             btn = QPushButton(text)
             btn.setObjectName("navItem")
             btn.setCheckable(True)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.setFocusPolicy(Qt.FocusPolicy.TabFocus)
             btn.setMinimumHeight(38)
+            btn.setToolTip(with_key(about, keys))
             btn.clicked.connect(lambda _=False, k=key: self.navigated.emit(k))
             self._group.addButton(btn)
             self._buttons[key] = btn
