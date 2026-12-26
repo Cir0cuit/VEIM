@@ -6,6 +6,7 @@ leftover directory reports the root filesystem's capacity through
 shutil.disk_usage(), so the picker filled up with phantom drives all claiming
 the system disk's free space.
 """
+import ctypes
 import json
 import os
 from types import SimpleNamespace
@@ -15,7 +16,11 @@ import pytest
 from src.core import disk_layout
 from src.core import drive as drive_mod
 from src.core.disk_layout import DiskFacts
-from src.core.drive import DriveDetector
+from src.core.drive import DriveDetector, DriveInfo
+from src.core.ventoy_config import OLD_DEFAULT_THEME
+
+# As it was before the suite's own fixture replaced it.
+get_windows_drives = DriveDetector._get_windows_drives
 
 # Mount points are a Linux artefact and so are the paths below: these tests
 # feed POSIX paths through os.path.realpath(), which on Windows turns /mnt/usb
@@ -259,9 +264,45 @@ def test_what_veim_puts_on_a_drive_does_not_make_it_a_ventoy_drive(managed_dir, 
     assert info.ventoy is None and not info.is_ventoy
 
 
+OLD_DEFAULTS = {"control": [{"VTOY_DEFAULT_SEARCH_ROOT": "/Managed_ISOs"}],
+                "menu_alias": [], "theme": OLD_DEFAULT_THEME}
+
+
+@pytest.mark.parametrize("content", [
+    "", OLD_DEFAULTS, {"menu_alias": []}, "{ a comma too many,}"])
+def test_looking_at_a_drive_writes_nothing_to_the_log(drive_root, caplog, content):
+    """It is looked at every other second while something downloads."""
+    _write_ventoy_json(drive_root, content)
+    with caplog.at_level("DEBUG", logger="VEIM"):
+        DriveDetector.inspect_path(drive_root)
+
+    assert caplog.messages == []
+
+
+def test_what_an_older_veim_wrote_does_not_count_either(drive_root):
+    """VEIM up to 1.1.2 named a search root and a theme it never put there."""
+    _write_ventoy_json(drive_root, OLD_DEFAULTS)
+    assert not DriveDetector.inspect_path(drive_root).is_ventoy
+
+    _write_ventoy_json(drive_root, {"control": [{"VTOY_DEFAULT_SEARCH_ROOT": "/Linux"}]})
+    assert DriveDetector.inspect_path(drive_root).is_ventoy
+
+
+def test_a_theme_that_is_on_the_drive_is_somebodys(drive_root, facts):
+    facts(removable=False)
+    _write_ventoy_json(drive_root, OLD_DEFAULTS)
+    os.makedirs(os.path.join(drive_root, "ventoy", "theme"))
+    assert not DriveDetector.inspect_path(drive_root).is_ventoy
+
+    with open(os.path.join(drive_root, "ventoy", "theme", "theme.txt"), "w"):
+        pass
+    assert DriveDetector.inspect_path(drive_root).is_ventoy
+
+
 @pytest.mark.parametrize("settings", [
     {"menu_alias": [], "password": [{"bootpwd": "txt#1"}]},
     "{ somebody's settings, with a comma too many",
+    "[]",
 ])
 def test_settings_of_the_users_own_show_that_ventoy_is_there(drive_root, facts, settings):
     facts(removable=False)
@@ -293,6 +334,24 @@ def test_the_disk_the_system_runs_from_is_marked(drive_root, facts, monkeypatch)
     assert not DriveDetector.inspect_path(drive_root).is_system, "a live system's own stick"
     facts()
     assert not DriveDetector.inspect_path(drive_root).is_system, "nothing known, nothing claimed"
+
+
+def test_the_system_disk_is_offered_last_on_windows(monkeypatch):
+    """Also when it has a library, from a time VEIM was tried out on it."""
+    def info(letter, **known):
+        return DriveInfo(path=letter, label="", filesystem="", total_gb=50, free_gb=1, used_gb=1,
+                         free_pct=1, **{"is_ventoy": False, "is_removable": False,
+                                        "has_managed_folder": False, **known})
+    drives = {"C:\\": info("C:\\", is_system=True, has_managed_folder=True),
+              "D:\\": info("D:\\"),
+              "E:\\": info("E:\\", is_removable=True),
+              "F:\\": info("F:\\", has_managed_folder=True),
+              "G:\\": info("G:\\", is_ventoy=True)}
+    kernel32 = SimpleNamespace(GetLogicalDrives=lambda: 0b1111100, GetDriveTypeW=lambda root: 3)
+    monkeypatch.setattr(ctypes, "windll", SimpleNamespace(kernel32=kernel32), raising=False)
+    monkeypatch.setattr(DriveDetector, "inspect_path", staticmethod(drives.get))
+
+    assert [d.path[0] for d in get_windows_drives()] == ["G", "F", "E", "D", "C"]
 
 
 # ------------------------------------------------- which folder is the library

@@ -7,6 +7,7 @@ directory itself lives on -- so an unused /mnt/usb would otherwise be listed as
 a drive advertising the root filesystem's free space. Only paths the kernel
 says are mount points are offered.
 """
+import json
 import os
 import re
 import shutil
@@ -17,7 +18,7 @@ from typing import FrozenSet, Iterator, List, Optional, Set, Tuple
 from PySide6.QtCore import QStorageInfo
 from src.core import disk_layout
 from src.core.logger import log
-from src.core.ventoy_config import VentoyConfig
+from src.core.ventoy_config import OLD_DEFAULT_THEME
 
 MANAGED_FOLDER = "Managed_ISOs"
 
@@ -105,6 +106,29 @@ def _system_disks() -> FrozenSet[str]:
     return found
 
 
+def _set_up_by_somebody(config_file: Path) -> bool:
+    """Whether a ventoy.json holds more than what VEIM writes into one.
+
+    Read here rather than through VentoyConfig, which reads it to change it
+    and logs what it finds: this is asked every few seconds.
+    """
+    try:
+        content = config_file.read_text(encoding="utf-8-sig")
+        data = json.loads(content) if content.strip() else {}
+    except (OSError, ValueError, RecursionError):
+        return True
+    if not isinstance(data, dict):
+        return True
+    ours = {"menu_alias"}
+    # VEIM up to 1.1.2 wrote these two as well.
+    if data.get("control") == [{"VTOY_DEFAULT_SEARCH_ROOT": "/Managed_ISOs"}]:
+        ours.add("control")
+    if (data.get("theme") == OLD_DEFAULT_THEME
+            and not (config_file.parent / "theme" / "theme.txt").exists()):
+        ours.add("theme")
+    return bool(set(data) - ours)
+
+
 def _looks_like_ventoy(folder: Path, volume_label: str, removable: Optional[bool]) -> bool:
     """The guess for a drive whose partition table cannot be read.
 
@@ -123,8 +147,7 @@ def _looks_like_ventoy(folder: Path, volume_label: str, removable: Optional[bool
     except OSError:
         return False
     if "ventoy.json" in contents:
-        config = VentoyConfig(str(folder))
-        if config.unreadable or set(config.data) - {"menu_alias"}:
+        if _set_up_by_somebody(ventoy / "ventoy.json"):
             return True
         contents.discard("ventoy.json")
         if not contents:
