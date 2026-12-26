@@ -13,6 +13,7 @@ from PySide6.QtCore import Qt, Signal
 from src import __version__
 from src.ui.components import CapacityBar, ElidingLabel, make_button
 from src.ui.download_summary import DownloadSummary
+from src.ui.options_menu import OptionsButton
 from src.ui.theme import ThemeButton
 
 SIDEBAR_WIDTH = 232
@@ -130,8 +131,11 @@ class Sidebar(QWidget):
         root.addSpacing(10)
         theme_row = QHBoxLayout()
         theme_row.setContentsMargins(0, 0, 0, 0)
+        theme_row.setSpacing(8)
         self.theme_btn = ThemeButton()
         theme_row.addWidget(self.theme_btn)
+        self.options = OptionsButton()
+        theme_row.addWidget(self.options)
         theme_row.addStretch()
         root.addLayout(theme_row)
 

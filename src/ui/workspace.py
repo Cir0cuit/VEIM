@@ -84,6 +84,7 @@ class Workspace(QWidget):
         self.library.queue.progressed.connect(self._show_progress)
         self._window_progress = WindowProgress(self, self.library.queue)
         self.library.verifier.busy_changed.connect(self._window_progress.set_reading)
+        self.sidebar.options.parallel_changed.connect(self.library.queue.advance)
         self._poll = QTimer(self)
         self._poll.timeout.connect(self.refresh_drive)
 
