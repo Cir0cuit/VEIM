@@ -12,6 +12,7 @@ from PySide6.QtCore import QObject, QTimer, Signal
 
 from src.core import settings
 from src.core.downloader import DownloadTask
+from src.ui.components import is_stalled
 
 # How many run at once. More share the same link and the same stick, and hours
 # pass before the first of them can be booted.
@@ -254,7 +255,7 @@ class DownloadQueue(QObject):
 
     def _estimate(self) -> Optional[float]:
         tasks = [e.task for e in self._in(RUNNING) if e.task is not None]
-        speed = sum(t.speed_mbps for t in tasks) * 1024 ** 2
+        speed = sum(t.speed_mbps for t in tasks if not is_stalled(t)) * 1024 ** 2
         if speed <= 0:
             return None
         sizes = self._sizes + [t.total_bytes for t in tasks if t.total_bytes > 0]

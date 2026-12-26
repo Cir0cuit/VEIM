@@ -51,6 +51,15 @@ PHASE_TEXT = {
 }
 
 
+# How long a mirror sends nothing before a row says so. A transfer reports only
+# what arrives, and the last speed stood there for as long as the silence did.
+STALLED_SECONDS = 5
+
+
+def is_stalled(task: DownloadTask) -> bool:
+    return getattr(task, "stalled_seconds", 0) > STALLED_SECONDS
+
+
 def show_progress(bar: QProgressBar, meta: QLabel, task: DownloadTask,
                   lead: str = "Downloading"):
     """Put a transfer on a row: fill the bar and state the numbers in `meta`.
@@ -96,9 +105,10 @@ def show_progress(bar: QProgressBar, meta: QLabel, task: DownloadTask,
         bar.setRange(0, 0)
         size = f"{done:.0f} MB"
         bits = [lead, "N/A%", speed, size]
-    if task.note:
+    note = task.note or ("Waiting for the mirror…" if is_stalled(task) else "")
+    if note:
         # Between attempts: what is being waited for, not a speed of 0.
-        bits = [task.note, size]
+        bits = [note, size]
     meta.setText("  ·  ".join(b for b in bits if b))
 
 

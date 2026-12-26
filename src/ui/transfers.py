@@ -17,6 +17,7 @@ from src.core.inventory import MANAGED_DIRNAME
 from src.core.logger import log
 from src.core.recipe_base import DistroRecipe, ScrapeError, is_older
 from src.ui import download_queue, questions
+from src.ui.components import is_stalled
 from src.ui.distro_card import DistroCard
 from src.ui.download_queue import DownloadQueue
 from src.ui.downloading_card import DownloadingCard
@@ -89,9 +90,16 @@ class Transfers:
     def _new_queue(self) -> DownloadQueue:
         queue = DownloadQueue(ready=self._drive_is_there, parent=self)
         queue.turns_changed.connect(self._show_turns)
+        queue.progressed.connect(self._show_stalls)
         queue.finished.connect(self._on_round_finished)
         queue.only_aside.connect(lambda: self._ask_in_turn(self._settle_aside))
         return queue
+
+    def _show_stalls(self):
+        """A transfer whose mirror has gone silent says nothing itself."""
+        for ck, task in self.active_tasks.items():
+            if task is not None and is_stalled(task):
+                self._on_progress_slot(ck, task)
 
     def _on_round_finished(self, done: int, failed: int):
         # Each was flushed before it was reported. That leaves the inventory,

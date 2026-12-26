@@ -61,6 +61,28 @@ def test_the_title_and_the_taskbar_follow(installed, outside, awake):
     assert awake[-1] is False
 
 
+def test_a_silent_mirror_is_said(installed, monkeypatch):
+    """Regression: the last speed stood on the row for as long as nothing came."""
+    lib = installed.library
+    card, task = run_update(installed)
+    moved_on(task, 40, 100)
+    lib._on_progress_slot(ARCH, task)
+    assert "10.0 MB/s" in card.meta.text() and lib.queue._estimate() == pytest.approx(6)
+
+    silence = 4
+    monkeypatch.setattr(type(task), "stalled_seconds", property(lambda self: silence))
+    lib.queue._tick.timeout.emit()
+    assert "10.0 MB/s" in card.meta.text()
+    silence = 6
+    lib.queue._tick.timeout.emit()
+    assert card.meta.text() == "Waiting for the mirror…  ·  40 / 100 MB"
+    assert installed.catalog.rows["arch"]._downloading["standard"] is task
+    assert lib.queue._estimate() is None, "estimated from a speed that is no more"
+    silence = 0
+    lib._on_progress_slot(ARCH, task)
+    assert "10.0 MB/s" in card.meta.text()
+
+
 def test_a_paused_download_lets_the_computer_sleep(installed, awake):
     card, _ = run_update(installed)
     card.btn_pause.click()
