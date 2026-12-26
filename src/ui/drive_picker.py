@@ -14,13 +14,13 @@ from typing import Callable, Dict, List, Optional
 
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame, QScrollArea,
-    QFileDialog, QSizePolicy
+    QFileDialog, QSizePolicy, QMessageBox
 )
 from PySide6.QtCore import QObject, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QCursor, QGuiApplication
 
 from src import __version__
-from src.core import settings
+from src.core import definitions, settings
 from src.core.drive import DriveInfo, DriveDetector
 from src.core.logger import log
 from src.ui.components import (
@@ -78,9 +78,26 @@ def is_last_used(drive: DriveInfo) -> bool:
             and last.get("label") == drive.label)
 
 
+def _load_definitions() -> str:
+    """Load the definitions, waiting for a check that may still bring some.
+    Returns why there are none, or "". Blocks: not for the UI thread."""
+    while True:
+        # Asked before get(), so that what a check ending meanwhile brought
+        # is still looked at.
+        checking = definitions.checking()
+        try:
+            definitions.get()
+            return ""
+        except Exception as e:
+            if not checking:
+                log.error(f"No drive can be opened: {e}")
+                return str(e)
+
+
 class _Bridge(QObject):
     """Carries what a worker thread found back onto the UI thread."""
     listed = Signal(object, object)     # which look, List[DriveInfo]
+    loaded = Signal(str)                # why there are no definitions, "" if there are
 
 
 class FittedLabel(ElidingLabel):
@@ -202,6 +219,10 @@ class DriveCard(QFrame):
         self.btn.set_subject(f"{_short(drive.path)} {label}".strip())
         outer.addWidget(self.btn, 0, Qt.AlignmentFlag.AlignVCenter)
 
+    def set_opening(self, opening: bool):
+        # Not disabled as well: that would send the focus elsewhere.
+        self.btn.setText("Opening…" if opening else "Select")
+
     def _choose(self):
         self.on_select(self.drive.path)
 
@@ -236,12 +257,15 @@ class DrivePickerView(QWidget):
         self._signature = ""
         self._look: Optional[object] = None     # the look at the drives now running
         self._look_again = False
+        self._opening = ""                      # the drive chosen and not open yet
+        self._loading = False
         self._was_away = False
 
-        # Not a child of this view, which a thread waiting for a drive
-        # can outlive.
+        # Not a child of this view, which a thread waiting for a drive or for
+        # the definitions can outlive.
         self._bridge = _Bridge()
         self._bridge.listed.connect(self._on_listed)
+        self._bridge.loaded.connect(self._on_loaded)
 
         self._build_ui()
         self.message.say(message)
@@ -434,7 +458,7 @@ class DrivePickerView(QWidget):
         """Put these drives in the list, keeping each card that is still right,
         so that nothing flickers and a press on one is not lost."""
         known = {d.path for d in self._drives or []}
-        if (self._drives is not None
+        if (self._drives is not None and not self._opening and self.message.btn.isHidden()
                 and any(d.path not in known for d in drives)):
             self.message.say("")        # it was about a drive that left
         self._drives = drives
@@ -447,7 +471,8 @@ class DrivePickerView(QWidget):
         for drive, last in zip(drives, last_used):
             card = kept.get(drive.path)
             if card is None or card.drive != drive or card.last_used != last:
-                card = DriveCard(drive, self.on_drive_selected, last)
+                card = DriveCard(drive, self._open, last)
+                card.set_opening(self._is_opening(drive))
             else:
                 del kept[drive.path]
             cards.append(card)
@@ -509,7 +534,115 @@ class DrivePickerView(QWidget):
     def _get_ventoy(self):
         open_link(VENTOY_URL, self)
 
+    # -- opening one -----------------------------------------------------
+
     def _browse(self):
         path = QFileDialog.getExistingDirectory(self, "Select Ventoy drive or folder")
+        if not path:
+            return
+        path = DriveDetector.library_root(path)
+        drive = DriveDetector.enclosing_library(path)
+        if drive:
+            path = self._drive_or_folder(drive, path)
         if path:
+            self._open(path)
+
+    def _drive_or_folder(self, drive: str, folder: str) -> str:
+        """Which of the two to open, "" for neither."""
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setWindowTitle("Open the whole drive?")
+        box.setText(f"{folder} is a folder on the drive {_short(drive)}.")
+        box.setInformativeText(
+            "VEIM works on the whole drive. A folder opened by itself gets a list of its "
+            "own, and Ventoy does not see the menu names set in it.")
+        whole = box.addButton(f"Open {_short(drive)}", QMessageBox.ButtonRole.AcceptRole)
+        only = box.addButton("Open Folder", QMessageBox.ButtonRole.ActionRole)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.setDefaultButton(whole)
+        box.exec()
+        return {whole: drive, only: folder}.get(box.clickedButton(), "")
+
+    def _open(self, path: str):
+        """Open a drive or folder, once it is there, wanted and possible."""
+        if self._opening and _same_path(path, self._opening):
+            return
+        self._set_opening("")
+        self.message.say("")
+        if not os.path.isdir(path):
+            self._say_gone(path)
+            return
+        if not self._without_ventoy(path):
+            return
+        if definitions.loaded() is not None:
+            self._finish(path)
+            return
+        # Loading takes a moment, and a check for newer ones may still run.
+        self._set_opening(path)
+        if not any(self._is_opening(card.drive) for card in self.cards):
+            self.message.say(f"Opening {_short(path)}…")
+        if not self._loading:
+            self._loading = True
+            bridge = self._bridge
+            threading.Thread(target=lambda: bridge.loaded.emit(_load_definitions()),
+                             name="definitions-loading", daemon=True).start()
+
+    def _on_loaded(self, problem: str):
+        self._loading = False
+        path = self._opening
+        if not path:
+            return
+        if problem:
+            self._set_opening("")
+            self.message.say(problem, "Try Again", lambda: self._try_again(path), error=True)
+        elif not os.path.isdir(path):
+            self._set_opening("")
+            self._say_gone(path)
+        else:
+            self._finish(path)
+
+    def _try_again(self, path: str):
+        definitions.retry()
+        self._open(path)
+
+    def _finish(self, path: str):
+        try:
             self.on_drive_selected(path)
+        finally:
+            self._set_opening("")
+
+    def _say_gone(self, path: str):
+        self.message.say(f"{_short(path)} is no longer connected.", error=True)
+        self.refresh()
+
+    def _is_opening(self, drive: DriveInfo) -> bool:
+        return bool(self._opening) and _same_path(drive.path, self._opening)
+
+    def _set_opening(self, path: str):
+        self._opening = path
+        for card in self.cards:
+            card.set_opening(self._is_opening(card.drive))
+
+    def _without_ventoy(self, path: str) -> bool:
+        """Whether to open `path`: asked when it is a drive that is proven to
+        have no Ventoy. Not again for the one used last, where it has been
+        answered, nor for a folder, which is not meant to boot."""
+        if not os.path.ismount(path):
+            return True
+        drive = DriveDetector.inspect_path(path)
+        if drive is None or drive.ventoy is not False or is_last_used(drive):
+            return True
+        label = _label_beside(drive)
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle("No Ventoy on this drive")
+        box.setText(f"Ventoy is not installed on {_short(drive.path)}"
+                    + (f" ({label})." if label else "."))
+        box.setInformativeText(
+            "ISOs stored on it will not boot. Install Ventoy before you add any: "
+            "that normally erases the drive.")
+        anyway = box.addButton("Open Anyway", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.setDefaultButton(QMessageBox.StandardButton.Cancel)
+        box.exec()
+        return box.clickedButton() is anyway

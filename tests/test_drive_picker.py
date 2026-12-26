@@ -7,12 +7,12 @@ import pytest
 pytest.importorskip("PySide6")
 
 from PySide6.QtCore import QPoint, Qt
-from PySide6.QtWidgets import QPushButton
+from PySide6.QtWidgets import QMessageBox, QPushButton
 
 from src.core import definitions, settings
 from src.core.drive import DriveDetector, DriveInfo
 from src.ui import drive_picker
-from src.ui.drive_picker import DrivePickerView, is_last_used
+from src.ui.drive_picker import DrivePickerView, is_last_used, remember_drive
 
 
 def make_drive(path, label="", ventoy=True, **facts):
@@ -66,11 +66,39 @@ def show(qtbot, computer, opened):
 
 
 @pytest.fixture
+def answers(monkeypatch):
+    """The questions asked. Each is answered with the button named in
+    answers.say, or as Return would when that is empty."""
+    class Answers(list):
+        say = ""
+
+    asked = Answers()
+
+    def _exec(box):
+        asked.append(box)
+        button = next((b for b in box.buttons() if b.text() == asked.say), box.defaultButton())
+        monkeypatch.setattr(box, "clickedButton", lambda: button, raising=False)
+    monkeypatch.setattr(QMessageBox, "exec", _exec)
+    return asked
+
+
+@pytest.fixture
 def stick(tmp_path):
     """A folder that is there to be opened, as path and label."""
     folder = tmp_path / "KINGSTON"
     folder.mkdir()
     return str(folder)
+
+
+@pytest.fixture
+def as_drive(monkeypatch):
+    """Have a folder answer as the root of this drive."""
+    def _as_drive(drive):
+        monkeypatch.setattr(os.path, "ismount", lambda p: str(p) == drive.path)
+        monkeypatch.setattr(DriveDetector, "inspect_path", staticmethod(
+            lambda p: drive if str(p) == drive.path else None))
+        return drive
+    return _as_drive
 
 
 def paths(picker):
@@ -314,6 +342,182 @@ def test_a_card_opens_only_when_let_go_inside_it(show, qtbot, opened, stick):
     assert opened == [], "never pressed"
     qtbot.mouseClick(card, left, pos=inside)
     assert opened == [stick]
+
+
+def test_a_drive_without_ventoy_asks_with_cancel_as_the_default(show, opened, answers, stick,
+                                                                as_drive):
+    definitions.get()
+    drive = as_drive(make_drive(stick, "STICK", ventoy=False))
+    card = show(drive).cards[0]
+    card.btn.click()
+    assert len(answers) == 1 and opened == []
+    assert answers[0].defaultButton() is answers[0].button(QMessageBox.StandardButton.Cancel)
+    assert "Ventoy is not installed on" in answers[0].text()
+
+    answers.say = "Open Anyway"
+    card.btn.click()
+    assert opened == [stick]
+
+    # Answered: the drive opened last is not asked about again.
+    remember_drive(stick)
+    card.btn.click()
+    assert len(answers) == 2 and opened == [stick, stick]
+
+
+@pytest.mark.parametrize("ventoy", [True, None])
+def test_only_a_drive_proven_to_have_no_ventoy_asks(show, opened, answers, stick, as_drive, ventoy):
+    definitions.get()
+    show(as_drive(make_drive(stick, ventoy=ventoy))).cards[0].btn.click()
+    assert answers == [] and opened == [stick]
+
+
+def test_a_drive_that_is_gone_is_not_opened(show, opened, computer, stick):
+    picker = show(make_drive(stick))
+    os.rmdir(stick)
+    computer.drives = []
+    picker.cards[0].btn.click()
+    assert opened == []
+    assert picker.message.text().endswith("is no longer connected.")
+    assert picker.cards == []
+
+
+@pytest.fixture
+def browse(monkeypatch):
+    def _browse(picker, folder):
+        monkeypatch.setattr(drive_picker.QFileDialog, "getExistingDirectory",
+                            lambda *a, **kw: str(folder).replace("\\", "/") if folder else "")
+        picker._browse()
+    return _browse
+
+
+def test_browsing_to_managed_isos_opens_the_folder_holding_it(show, opened, browse, stick):
+    definitions.get()
+    managed = os.path.join(stick, "Managed_ISOs")
+    os.mkdir(managed)
+    picker = show()
+    browse(picker, "")
+    assert opened == []
+    browse(picker, managed)
+    assert opened == [stick]
+
+
+@pytest.mark.parametrize("say, expected", [("", "drive"), ("Open Folder", "folder"),
+                                           ("Cancel", None)])
+def test_browsing_into_a_ventoy_drive_offers_the_drive(show, opened, browse, answers, stick,
+                                                       monkeypatch, say, expected):
+    definitions.get()
+    folder = os.path.join(stick, "linux")
+    os.mkdir(folder)
+    monkeypatch.setattr(DriveDetector, "enclosing_library", staticmethod(
+        lambda p: stick if p == folder else ""))
+    answers.say = say
+    if say == "Cancel":
+        # Whatever the platform calls the button.
+        monkeypatch.setattr(QMessageBox, "exec", lambda box: monkeypatch.setattr(
+            box, "clickedButton", lambda: box.button(QMessageBox.StandardButton.Cancel),
+            raising=False))
+    browse(show(), folder)
+    assert opened == {"drive": [stick], "folder": [folder], None: []}[expected]
+
+
+# --------------------------------------------- while the definitions still load
+
+class Loading:
+    """Definitions that arrive when the test says so."""
+
+    def __init__(self, monkeypatch):
+        self.go = threading.Event()
+        self.problem = ""
+        self.have = None
+        self.retries = 0
+        monkeypatch.setattr(definitions, "loaded", lambda: self.have)
+        monkeypatch.setattr(definitions, "checking", lambda: False)
+        monkeypatch.setattr(definitions, "get", self.get)
+        monkeypatch.setattr(definitions, "retry", self.retry)
+
+    def get(self):
+        assert threading.current_thread() is not threading.main_thread()
+        self.go.wait(10)
+        if self.problem:
+            raise RuntimeError(self.problem)
+        self.have = object()
+
+    def retry(self):
+        self.retries += 1
+        self.problem = ""
+
+
+@pytest.fixture
+def loading(monkeypatch):
+    loading = Loading(monkeypatch)
+    yield loading
+    loading.go.set()
+
+
+def test_the_card_says_opening_while_definitions_load(show, opened, loading, stick, qtbot,
+                                                      tmp_path):
+    other = str(tmp_path)
+    picker = show(make_drive(stick), make_drive(other))
+    first, second = picker.cards
+    first.btn.click()
+    first.btn.click()
+    assert first.btn.text() == "Opening…" and opened == []
+
+    # Another choice takes its place.
+    second.btn.click()
+    assert (first.btn.text(), second.btn.text()) == ("Select", "Opening…")
+    # A list brought up to date meanwhile still says so.
+    picker._show([make_drive(other, "NEW")], [False])
+    assert picker.cards[0].btn.text() == "Opening…"
+
+    loading.go.set()
+    qtbot.waitUntil(lambda: opened == [other])
+    assert picker.cards[0].btn.text() == "Select"
+
+
+def test_a_folder_without_a_card_says_opening_as_well(show, loading, stick):
+    picker = show()
+    picker._open(stick)
+    assert picker.message.text() == f"Opening {stick}…"
+
+
+def test_no_definitions_gives_the_reason_and_another_try(show, opened, loading, stick, qtbot):
+    loading.problem = "No usable definitions; reinstall VEIM"
+    loading.go.set()
+    picker = show(make_drive(stick))
+    picker.cards[0].btn.click()
+    qtbot.waitUntil(lambda: picker.message.text() == loading.problem)
+    assert opened == [] and picker.cards[0].btn.text() == "Select"
+    # It still holds when a drive is plugged in.
+    picker._show([make_drive(stick), make_drive("/b")], [False, False])
+    assert picker.message.text() == loading.problem
+
+    picker.message.btn.click()
+    assert loading.retries == 1
+    qtbot.waitUntil(lambda: opened == [stick])
+
+
+def test_a_drive_pulled_while_definitions_load_is_not_opened(show, opened, loading, stick, qtbot):
+    picker = show(make_drive(stick))
+    picker.cards[0].btn.click()
+    os.rmdir(stick)
+    loading.go.set()
+    qtbot.waitUntil(lambda: picker.message.text().endswith("is no longer connected."))
+    assert opened == []
+
+
+def test_a_check_still_running_is_waited_for(monkeypatch):
+    """get() gives up on it after three seconds, a slow link needs longer."""
+    states = iter([True, True, False])
+    asked = []
+
+    def get():
+        asked.append(1)
+        raise RuntimeError("none yet")
+    monkeypatch.setattr(definitions, "checking", lambda: next(states))
+    monkeypatch.setattr(definitions, "get", get)
+    assert drive_picker._load_definitions() == "none yet"
+    assert len(asked) == 3
 
 
 # ----------------------------------------------------------------- the window
