@@ -556,6 +556,10 @@ class Transfers:
         self._paused.pop(ck, None)      # when the pause came too late
         self._reclaimed.discard(ck)
         self._discard_outdated(task)
+        meta = getattr(task, "_distro_meta", None)
+        if meta:
+            # As good an answer as a check's.
+            self._remember(meta["key"], meta["flavor_id"], meta["version"])
         row = self._updating_row(ck)
         self._remove_download_card(ck)
         if row:

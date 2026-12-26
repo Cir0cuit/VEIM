@@ -14,27 +14,29 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import Qt, Signal, QObject, QTimer
 from PySide6.QtGui import QGuiApplication
 
-from src.core import app_update, definitions
+from src.core import app_update, check_memory, definitions
 from src.core.inventory import (
     MANAGED_DIRNAME, SETTLE_SECONDS, InventoryManager, InventoryItem, Tidied, UnmanagedImage)
 from src.core.drive import DriveDetector, DriveInfo
 from src.core.definitions import registry
-from src.core.recipe_base import DistroRecipe, ScrapeError, is_older
+from src.core.recipe_base import DistroRecipe, is_older
 from src.core.downloader import DownloadTask, reserved_bytes
-from src.core.logger import log
 from src.ui import questions
 from src.ui.components import make_button, DriveMap, EmptyState, StatusLine, open_link
+from src.ui.checking import CHECK_ALL_TEXT, Checking
 from src.ui.distro_card import DistroCard, human_size
 from src.ui.downloading_card import DownloadingCard
 from src.ui.adopt_dialog import AdoptDialog, ADOPT, EXCLUDE, UNDECIDED
 from src.ui.editions import catalog_name, offered
 from src.ui.image_listing import ImageListing
+from src.ui.library_summary import summary
 from src.ui.making_room import MakingRoom
 from src.ui.notices import NoticeBoard
 from src.ui.section_header import SectionHeader
 from src.ui.transfers import Transfers
 from src.ui.unfinished import Leftovers, Unfinished
 from src.ui.unmanaged_row import UnmanagedRow
+from src.ui.update_checks import UpdateChecks
 
 
 class DashboardWorkerBridge(QObject):
@@ -45,7 +47,6 @@ class DashboardWorkerBridge(QObject):
     ready_signal = Signal(str, object, object)    # composite_key, token, DownloadTask
     progress_signal = Signal(str, object)         # composite_key, DownloadTask
     complete_signal = Signal(str, bool, str, object)      # composite_key, success, msg, task
-    check_signal = Signal(str, str, str)          # composite_key, version, url
     error_signal = Signal(str, str)               # composite_key, error_msg
     # composite_key, token, DownloadTask, and a SpacePlan or NoRoom: the new
     # release does not fit beside the old one.
@@ -53,8 +54,6 @@ class DashboardWorkerBridge(QObject):
 
 
 ADOPT_TEXT = "Adopt ISOs"
-CHECK_ALL_TEXT = "Check All Updates"
-CHECK_ALL_BUSY_TEXT = "Checking…"
 VENTOY_URL = "https://www.ventoy.net/"
 
 # The check for newer definitions starts with VEIM and can outlast the choice
@@ -67,7 +66,7 @@ STOP_SECONDS = 3.0
 CANCEL_SECONDS = 25.0
 
 
-class DashboardView(Transfers, MakingRoom, Unfinished, QWidget):
+class DashboardView(Transfers, MakingRoom, Unfinished, Checking, QWidget):
     """Library page: new downloads on top, installed ISOs below.
 
     A transfer that replaces an ISO already on the drive is shown on that ISO's
@@ -128,8 +127,11 @@ class DashboardView(Transfers, MakingRoom, Unfinished, QWidget):
         # none. Settled when it starts: what turns up under the same key while
         # it runs is not its to delete.
         self._replaces: Dict[str, str] = {}
-        # Rows a "Check All Updates" is still waiting on.
+        # Rows a "Check All Updates" is still waiting on, and how many it asked.
         self._pending_checks: set = set()
+        self._checks_asked = 0
+        self._offline = False       # the last check found no connection
+        self._found = check_memory.recall()
         # Updates whose old ISO was deleted up front to make room. If one of
         # these fails, there is no ISO left to show a row for.
         self._reclaimed: set = set()
@@ -162,9 +164,11 @@ class DashboardView(Transfers, MakingRoom, Unfinished, QWidget):
         self.bridge.ready_signal.connect(self._on_ready_slot)
         self.bridge.progress_signal.connect(self._on_progress_slot)
         self.bridge.complete_signal.connect(self._on_complete_slot)
-        self.bridge.check_signal.connect(self._on_check_slot)
         self.bridge.error_signal.connect(self._on_error_slot)
         self.bridge.space_signal.connect(self._on_space_slot)
+        # As the bridge.
+        self.checks = UpdateChecks()
+        self.checks.answered.connect(self._on_answer)
         self.listing = ImageListing(self.inventory_mgr)
         self.listing.changed.connect(self._refresh_rows)
 
@@ -178,6 +182,13 @@ class DashboardView(Transfers, MakingRoom, Unfinished, QWidget):
         self._stays_reported: set = set()
         self._tidy_soon = self._timer(0, self.tidy_managed)
         self._tidy_soon.start()
+        # After that, which can bring in more to look for.
+        self._check_soon = self._timer(0, self._check_on_open)
+        self._check_soon.start()
+        # The subtitle says how long ago that was.
+        self._age_later = self._timer(60_000, self._refresh_subtitle)
+        self._age_later.setSingleShot(False)
+        self._age_later.start()
         # Once more when a file that was still arriving has had time to settle.
         self._tidy_later = self._timer((SETTLE_SECONDS + 5) * 1000, self.tidy_managed)
         self._ask_app_later = self._timer(NEEDS_APP_MS, self._refresh_notices)
@@ -437,8 +448,10 @@ class DashboardView(Transfers, MakingRoom, Unfinished, QWidget):
         self._paused.clear()
         self.queue.close()
         QGuiApplication.instance().applicationStateChanged.disconnect(self._on_app_state)
-        for timer in (self._tidy_soon, self._tidy_later, self._ask_app_later):
+        for timer in (self._tidy_soon, self._tidy_later, self._ask_app_later, self._check_soon,
+                      self._age_later):
             timer.stop()
+        self.checks.close()
         self.listing.close()
         for task in self._threads:
             task.stop()
@@ -520,6 +533,7 @@ class DashboardView(Transfers, MakingRoom, Unfinished, QWidget):
                 )
                 card.on_hover = lambda over, ck=ck: self.drive_map.mark(ck if over else None)
                 self.cards[ck] = card
+                self._recall(card)
             card.set_item(it, retired=offered(it.key, it.flavor_id) is None,
                           menu_problem=self._menu_problem(f"/{MANAGED_DIRNAME}/{it.filename}"))
             if card.retired:
@@ -663,27 +677,9 @@ class DashboardView(Transfers, MakingRoom, Unfinished, QWidget):
                                   if self.inventory_mgr.unreadable else "Nothing installed yet")
             return
 
-        # How much they take is on the drive map.
-        bits = [f"{count} distribution{'s' if count != 1 else ''}"]
-
-        # What the checks found, so the answer to "Check All Updates" can be
-        # read in one place instead of by scrolling the list.
-        cards = [c for c in self.cards.values() if not c.retired]
-        # An update already on its way is being taken, not waiting to be.
-        idle = [c for c in cards
-                if not (c.is_checking or c.is_downloading or c.is_paused)]
-        updates = sum(1 for c in idle if c.wants_update)
-        failed = sum(1 for c in idle if c.check_failed)
-        if any(c.is_checking for c in cards):
-            pass        # an answer being re-asked is not one to summarise yet
-        elif updates or failed:
-            if updates:
-                bits.append(f"{updates} update{'s' if updates != 1 else ''} available")
-            if failed:
-                bits.append(f"{failed} could not be checked")
-        elif cards and all(c.is_up_to_date for c in cards):
-            bits.append("all up to date")
-        self.subtitle.setText("  ·  ".join(bits))
+        self.subtitle.setText(summary(
+            self.cards.values(), count, asked=self._checks_asked,
+            pending=len(self._pending_checks), offline=self._offline))
 
     def _refresh_adoption(self, images: List[UnmanagedImage]):
         """The header button, counting what still waits for an answer."""
@@ -740,16 +736,6 @@ class DashboardView(Transfers, MakingRoom, Unfinished, QWidget):
         self.refresh_installed_list()
         self.tidy_managed()
 
-    def _sync_check_all(self):
-        """The header button is its own busy indicator, like each row's pill."""
-        busy = bool(self._pending_checks)
-        if busy and self.btn_check_all.isVisible():
-            # Hold the width so the shorter label does not shift the header.
-            self.btn_check_all.setMinimumWidth(self.btn_check_all.width())
-        self.btn_check_all.setText(CHECK_ALL_BUSY_TEXT if busy else CHECK_ALL_TEXT)
-        self.btn_check_all.setEnabled(
-            not busy and any(not c.retired for c in self.cards.values()))
-
     # -- for the catalog ---------------------------------------------------
 
     def installed_flavors(self, key: str) -> set:
@@ -774,53 +760,6 @@ class DashboardView(Transfers, MakingRoom, Unfinished, QWidget):
 
     def _key_of(self, card: DistroCard) -> str:
         return next((ck for ck, c in self.cards.items() if c is card), "")
-
-    def _handle_single_check(self, item: InventoryItem, card: DistroCard):
-        ck = self._key_of(card)
-        self._next_action()
-        self._refresh_subtitle()
-        recipe = offered(item.key, item.flavor_id)
-        if not recipe:
-            self._on_check_slot(ck, "Unknown", "")
-            return
-
-        def _worker():
-            try:
-                info = recipe.fetch_download_info(item.flavor_id)
-                self.bridge.check_signal.emit(ck, info.version, info.url)
-            except ScrapeError as e:
-                log.warning(f"Update check for {item.key} found no current release: {e.reason}")
-                self.bridge.check_signal.emit(ck, "Unavailable", "")
-            except Exception as e:
-                log.warning(f"Update check failed for {item.key}: {e}")
-                self.bridge.check_signal.emit(ck, "Failed", "")
-
-        threading.Thread(target=_worker, daemon=True).start()
-
-    def _on_check_slot(self, ck: str, version: str, url: str):
-        if self._closed:
-            return
-        card = self.cards.get(ck)
-        if card:
-            card.set_status_result(version, url)
-        self._pending_checks.discard(ck)
-        self._sync_check_all()
-        self._refresh_subtitle()
-
-    def _handle_check_all(self):
-        """Check every row, going through the row so it shows that it is asking.
-
-        This used to call the check directly. The rows kept whatever they said
-        last time, so a second press changed nothing on screen until - and
-        unless - an answer came back different.
-        """
-        for ck, card in list(self.cards.items()):
-            if card.is_downloading or card.is_paused or card.retired:
-                continue
-            # Registered first: a row with no recipe answers synchronously.
-            self._pending_checks.add(ck)
-            card.start_check()      # a row already checking just keeps waiting
-        self._sync_check_all()
 
     def _handle_single_download(self, item: InventoryItem, card: DistroCard):
         recipe = offered(item.key, item.flavor_id)

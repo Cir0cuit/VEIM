@@ -42,17 +42,23 @@ def asked(monkeypatch):
 
 @pytest.fixture
 def open_workspace(qapp, tmp_path, monkeypatch, told, asked):
-    """Opens the drive. Its downloads never leave the machine: the worker
-    that would look the release up is not run."""
+    """Opens the drive. Nothing leaves the machine: the worker that would look
+    a release up for a download is not run, and what the update checks would
+    ask for goes to `checks_asked`."""
     from src.ui.dashboard import DashboardView
     from src.ui.workspace import Workspace
+    from src.ui.update_checks import UpdateChecks
     monkeypatch.setattr(DashboardView, "_worker_fetch_and_start_download", lambda *a, **kw: None)
+    asked_for = []
+    monkeypatch.setattr(UpdateChecks, "request",
+                        lambda self, ck, recipe, flavor_id: asked_for.append(ck))
     opened = []
 
     def open_it(path=tmp_path):
         left = []
         ws = Workspace(str(path), on_change_drive=lambda message="": left.append(message))
         ws.left = left
+        ws.checks_asked = asked_for
         ws.resize(1180, 760)
         ws.show()
         qapp.processEvents()

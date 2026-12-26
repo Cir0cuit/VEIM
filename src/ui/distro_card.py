@@ -3,6 +3,7 @@
 Was a ~110px card with bare-text actions; now a compact row whose buttons match
 the rest of the app.
 """
+import time
 from typing import Callable, Optional
 
 from PySide6.QtWidgets import QProgressBar
@@ -53,7 +54,10 @@ class DistroCard(Row):
         # to outline this ISO's block.
         self.on_hover: Optional[Callable[[bool], None]] = None
 
-        self._latest_ver = ""       # the last check's answer, "" before any
+        self._latest_ver = ""       # the last check that had an answer, "" before any
+        self.checked_at = 0.0       # and when that was
+        self._failure = ""          # what the last check had instead of one
+        self._reason = ""           # and why
         self._checking = False
         self._downloading = False
         self._waiting = False       # its turn has not come
@@ -135,12 +139,11 @@ class DistroCard(Row):
 
     @property
     def check_failed(self) -> bool:
-        return not self._retired and self._latest_ver in self.CHECK_FAILURES
+        return not self._retired and bool(self._failure)
 
     @property
     def _answered(self) -> bool:
-        return (bool(self._latest_ver) and not self._retired
-                and self._latest_ver not in self.CHECK_FAILURES)
+        return bool(self._latest_ver) and not self._retired
 
     @property
     def is_ahead(self) -> bool:
@@ -181,10 +184,24 @@ class DistroCard(Row):
 
     # -- state ------------------------------------------------------------
 
-    def set_status_result(self, latest_ver: str, download_url: str):
+    def set_status_result(self, latest_ver: str, reason: str = ""):
+        """What a check came back with: a version, or one of CHECK_FAILURES and
+        the reason. A failure takes nothing away from an earlier answer."""
         self._checking = False
-        self._latest_ver = str(latest_ver)
+        if latest_ver in self.CHECK_FAILURES:
+            self._failure, self._reason = latest_ver, reason
+        else:
+            self._failure = self._reason = ""
+            self._latest_ver = str(latest_ver)
+            self.checked_at = time.time()
         self._render()
+
+    def recall(self, latest_ver: str, checked_at: float):
+        """An answer from before this row was there. One that is older than the
+        ISO by now says nothing about it."""
+        if not is_older(latest_ver, self.item.version):
+            self._latest_ver, self.checked_at = latest_ver, checked_at
+            self._render()
 
     def set_waiting(self, text: str):
         """An update that has been asked for and is not running yet."""
@@ -233,6 +250,8 @@ class DistroCard(Row):
             # What was just fetched is, by definition, the latest there is; the
             # old answer described the file that has now been replaced.
             self._latest_ver = str(version)
+            self.checked_at = time.time()
+            self._failure = self._reason = ""
             self._outcome = ("Updated", "ok")
         elif msg:
             self._outcome = ("Download failed", "warn")
@@ -256,9 +275,10 @@ class DistroCard(Row):
             self.update_available or bool(self._error) and not self._retired))
 
         update = f"Update to {self._latest_ver}" if self.update_available else ""
-        if self._paused or self._error:
+        if self._paused or self._error or self.check_failed:
             # The rest of the line needs the room a long version would take.
-            self.btn_update.setText("Resume" if self._paused else "Try Again")
+            self.btn_update.setText("Resume" if self._paused
+                                    else "Try Again" if self._error else "Update")
             self.btn_update.setToolTip(update)
         else:
             self.btn_update.setText(update)
@@ -273,6 +293,7 @@ class DistroCard(Row):
         # download, whose reason stands on the row: the two together took the
         # room its buttons need in a small window.
         self.status.setVisible(tone == "warn" and not self._error)
+        self.status.setToolTip(self._reason if tone == "warn" else "")
 
         if busy:
             # Whatever shows the transfer owns the meta line.
@@ -289,7 +310,11 @@ class DistroCard(Row):
         if self._error:
             self.meta.setText(self._error)
         else:
-            bits = [f"Version {self.item.version}", human_size(self.item.size_bytes)]
+            bits = [f"Version {self.item.version}"]
+            if tone == "warn" and self.update_available:
+                bits.append(f"{self._latest_ver} is available")
+            # A reason comes before what the drive map shows as well.
+            bits.append((tone == "warn" and self._reason) or human_size(self.item.size_bytes))
             if tone in ("ok", "neutral"):
                 bits.append(text)
             if self._menu_problem:
@@ -313,10 +338,10 @@ class DistroCard(Row):
             return self._outcome
         if self._retired:
             return "No longer in the catalog", "neutral"
+        if self._failure:
+            return self.CHECK_FAILURES[self._failure], "warn"
         if not self._latest_ver:
             return "", "neutral"
-        if self._latest_ver in self.CHECK_FAILURES:
-            return self.CHECK_FAILURES[self._latest_ver], "warn"
         if self.update_available:
             return f"Update to {self._latest_ver}", "accent"
         if self.is_ahead:

@@ -63,6 +63,16 @@ def quiet_drive(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def online(monkeypatch):
+    """Nobody is asked whether there is a connection."""
+    try:
+        from src.core import connection
+    except ImportError:
+        return
+    monkeypatch.setattr(connection, "is_online", lambda: True)
+
+
+@pytest.fixture(autouse=True)
 def awake(monkeypatch):
     """The computer the suite runs on may go to sleep. What it was asked is
     in the list."""

@@ -1824,7 +1824,8 @@ def test_a_check_that_outlives_its_drive_view_reports_to_no_one(themed, qapp, tm
     from src.ui.dashboard import DashboardView
     from PySide6.QtCore import QCoreApplication, QEvent
     view = DashboardView(str(tmp_path))
-    bridge = view.bridge
+    from src.ui.update_checks import Answer
+    checks = view.checks
     view.deleteLater()
     # processEvents() leaves deferred deletes alone; this is the drive switch.
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
@@ -1833,7 +1834,7 @@ def test_a_check_that_outlives_its_drive_view_reports_to_no_one(themed, qapp, tm
 
     def worker():
         try:
-            bridge.check_signal.emit("arch::standard", "Unavailable", "")
+            checks.answered.emit("arch::standard", Answer("Unavailable"))
         except Exception as e:          # noqa: BLE001 - the regression is any exception
             errors.append(e)
 
