@@ -5,7 +5,7 @@ Browsing 34 distributions is a primary activity rather than an interruption, so
 it is now a page you navigate to and back from without losing your place.
 """
 import os
-from typing import Callable
+from typing import Callable, List
 
 from PySide6.QtCore import QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
@@ -17,6 +17,7 @@ from src.ui.sidebar import Sidebar
 from src.ui.dashboard import DashboardView
 from src.ui.catalog_view import CatalogView
 from src.ui.drive_eject import Ejector
+from src.ui.drop_target import DropPage, files_in, take_as_copy
 from src.ui.window_progress import WindowProgress
 
 # How often the sidebar re-reads the drive. A download takes space by the
@@ -61,6 +62,8 @@ class Workspace(QWidget):
         self.stack.addWidget(self.catalog)
         self.stack.addWidget(self.gone)
         self._page = self.library       # the one shown while the drive is there
+        self._drop_page = DropPage(self.stack)
+        self.setAcceptDrops(True)
 
         # Wiring
         self.sidebar.navigated.connect(self.go_to)
@@ -173,6 +176,34 @@ class Workspace(QWidget):
         """Stop a transfer from the row that started it."""
         self.library.cancel_by_flavor(recipe.key, flavor_id)
 
+    # -- files dragged onto the window -------------------------------------
+
+    def dragEnterEvent(self, event):
+        if not self.library.away and take_as_copy(event):
+            self._drop_page.offer(len(files_in(event.mimeData())), self.library.drive_name())
+
+    def dragMoveEvent(self, event):
+        if not self.library.away:
+            take_as_copy(event)
+
+    def dragLeaveEvent(self, event):
+        self._drop_page.hide()
+
+    def dropEvent(self, event):
+        self._drop_page.hide()
+        if self.library.away or not take_as_copy(event):
+            return
+        paths = files_in(event.mimeData())
+        # After it: the program they come from waits for the end of this, and
+        # there may be something to say about them.
+        QTimer.singleShot(0, self, lambda: self._bring_in(paths))
+
+    def _bring_in(self, paths: List[str]):
+        if self.library.away or self._left:
+            return
+        self.go_to("library")       # where it is shown how far they are
+        self.library.add_files(paths)
+
     # -- the drive ---------------------------------------------------------
 
     def _sync_drive(self):
@@ -238,21 +269,10 @@ class Workspace(QWidget):
         return True
 
     def _ask_leave(self, running: int, yes: str) -> bool:
-        if running == 1:
-            text = "1 download is running."
-            detail = "It stops, and resumes from where it stopped when you start it again."
-        else:
-            text = f"{running} downloads are running."
-            detail = "They stop, and resume from where they stopped when you start them again."
-        waiting = len(self.library.active_tasks) - running
-        if waiting:
-            detail += f" {waiting} more {'is' if waiting == 1 else 'are'} waiting and will not start."
-        names = self.library.without_old_iso()
-        if names:
-            it = "it is" if len(names) == 1 else "they are"
-            detail += (f"\n\nThe old ISO of {' and of '.join(names)} was deleted to make room, "
-                       f"so {it} not on the drive until the download is finished.")
-        return questions.ask(self, "Downloads are running", text, detail, yes, "Keep Downloading")
+        library, copies = self.library, len(self.library.running_copies())
+        return questions.ask_leave(self, running - copies, copies,
+                                   len(library.active_tasks) - running,
+                                   library.without_old_iso(), yes)
 
     def _change_drive(self):
         if self.leave("Stop and Change Drive"):

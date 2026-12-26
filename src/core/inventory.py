@@ -726,6 +726,12 @@ class InventoryManager:
             inside = False              # "/D:/x" is another drive to Windows
         return base if inside else drive_root
 
+    def menu_root(self) -> str:
+        """The folder Ventoy starts looking in: the drive root, unless the
+        user's own ventoy.json names another that is there."""
+        base = self._search_base(self.ventoy_root, self.ventoy_config)
+        return base if os.path.isdir(base) else self.ventoy_root
+
     def managed_in_menu(self) -> bool:
         """Whether Ventoy lists the top of Managed_ISOs, given the user's own
         search root and depth. VEIM sets neither, so normally it does."""

@@ -20,7 +20,7 @@ from PySide6.QtGui import (
 )
 
 from src.core import browser
-from src.core.downloader import DownloadTask
+from src.core.downloader import CopyTask, DownloadTask
 from src.ui.theme import theme_manager
 
 
@@ -75,6 +75,8 @@ def show_progress(bar: QProgressBar, meta: QLabel, task: DownloadTask,
     out, which takes minutes on a slow stick. The bar then follows that phase:
     left on the last percentage it looked hung.
     """
+    if isinstance(task, CopyTask):
+        lead = "Copying"            # also where nothing else needs saying
     phase = getattr(task, "phase", "")
     if phase:
         text = task.note or PHASE_TEXT.get(phase, "Finishing")

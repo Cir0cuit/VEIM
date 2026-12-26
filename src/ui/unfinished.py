@@ -52,12 +52,23 @@ class Leftover:
         return self.key, self.flavor_id
 
 
+def find_copies(folder: str) -> List[Leftover]:
+    """What a VEIM that was killed while it copied a file into `folder` left."""
+    if not os.path.isdir(folder):
+        return []
+    return [Leftover(partial, partial.key, partial.flavor_id,
+                     partial.display_name or partial.filename)
+            for partial in find_partials(folder) if partial.is_copy]
+
+
 def find_leftovers(folder: str) -> List[Leftover]:
     """What is there to go on with, or to discard."""
     found: List[Leftover] = []
     if not os.path.isdir(folder):
         return found            # nothing was ever downloaded to this drive
     for partial in find_partials(folder):
+        if partial.is_copy:
+            continue            # see find_copies()
         key, flavor_id = partial.key, partial.flavor_id
         if not key:
             # From a VEIM that wrote nothing down beside it - or a browser's,
@@ -88,7 +99,8 @@ class LeftoverRow(Row):
             self.icon.setText("ISO")
         partial = leftover.partial
         self.title.setText(leftover.name)
-        bits = [how_far("Interrupted", partial.size_bytes, partial.total_bytes)]
+        bits = [how_far("Copy interrupted" if partial.is_copy else "Interrupted",
+                        partial.size_bytes, partial.total_bytes)]
         if partial.version:
             bits.append(f"Version {partial.version}")
         self.meta.hint = partial.filename
@@ -105,7 +117,8 @@ class LeftoverRow(Row):
         self.btn_resume = make_button("Resume", "tonal", lambda: on_resume(leftover))
         self.btn_resume.setToolTip("Go on from where it stopped, or fetch the newer release "
                                    "if there is one")
-        self.btn_resume.setVisible(offered(leftover.key, leftover.flavor_id) is not None)
+        self.btn_resume.setVisible(not partial.is_copy
+                                   and offered(leftover.key, leftover.flavor_id) is not None)
         self.add_action(self.btn_resume)
         self.btn_discard = make_button("Discard", "danger", lambda: on_discard(leftover))
         self.btn_discard.setToolTip("Delete what has arrived so far from the drive")
@@ -181,8 +194,11 @@ class Unfinished:
         """List the partial files no transfer of this window accounts for."""
         if not self.away:
             paths, busy = self._spoken_for(), self._busy_editions()
+            manager = self.inventory_mgr
             self.leftovers.show([
-                found for found in find_leftovers(self.inventory_mgr.managed_dir)
+                found for found in [*find_leftovers(manager.managed_dir),
+                                    *find_copies(manager.managed_dir),
+                                    *find_copies(manager.menu_root())]
                 if found.partial.path not in paths and found.edition not in busy])
         self._sync_downloads_heading()
 

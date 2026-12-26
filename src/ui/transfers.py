@@ -23,6 +23,7 @@ from src.ui.download_queue import DownloadQueue
 from src.ui.downloading_card import DownloadingCard
 from src.ui.editions import catalog_name, offered
 from src.ui.explain import explain_lookup
+from src.ui.library_summary import landed
 from src.ui.unfinished import amount
 
 ASIDE_TEXT = "Waiting for the others, needs the space of the old ISO"
@@ -105,11 +106,9 @@ class Transfers:
     def _on_round_finished(self, done: int, failed: int):
         # Each was flushed before it was reported. That leaves the inventory,
         # without which the drive does not know what it holds.
+        copies, self._copies_landed = self._copies_landed, 0
         if done and not self.inventory_mgr.unrecorded:
-            self._landed_text = (f"{done} download{'s' if done != 1 else ''} finished and "
-                                 "written to the drive")
-            if failed:
-                self._landed_text += f"  ·  {failed} failed"
+            self._landed_text = landed(done - copies, copies, failed)
         self._refresh_subtitle()
 
     def _show_turns(self):
@@ -351,12 +350,15 @@ class Transfers:
             on_pause=lambda: self._pause_download(ck),
             on_start=lambda: self._on_catalog_install_request(recipe, flavor_id, ck=ck),
         )
+        self._show_download_card(ck, card, place)
+        return card
+
+    def _show_download_card(self, ck: str, card: DownloadingCard, place: int = -1):
         self.download_cards[ck] = card
         self.download_layout.insertWidget(place, card)
         self._sync_downloads_heading()
         self.empty_container.hide()
         self.scroll.show()
-        return card
 
     def _move_to_downloads(self, ck: str):
         """The ISO this update was to replace is gone from the drive, and its
@@ -469,8 +471,9 @@ class Transfers:
         if self._closed:
             return
         target, task = self.download_targets.pop(ck, None), self.active_tasks.get(ck)
+        # A copy leaves nothing: what is there is a download's.
+        kept = None if ck in self._incoming else self._kept(target, task)
         self._let_go_of(ck)
-        kept = self._kept(target, task)
         told = err_msg
         if kept is not None:
             self._kept_paths[ck] = kept.path
@@ -486,6 +489,8 @@ class Transfers:
 
         if target:
             self.download_ended.emit(target[0], target[1], False, err_msg)
+        else:
+            self.drive_changed.emit()       # the catalog has nothing to hear
         self._forget_reclaimed(ck, told)
         if self.inventory_mgr.unreadable:
             self._refresh_rows()
@@ -500,12 +505,15 @@ class Transfers:
         self._replaces.pop(ck, None)
         self._aside.pop(ck, None)
         self._agreed.discard(ck)
+        self._incoming.pop(ck, None)
 
     def _record(self, ck: str, task: Optional[DownloadTask], replaces: Optional[str]) -> str:
         """Put an image that has arrived into the inventory. Returns why it is
         not in there, "" when it is; what else went wrong is on the page."""
         meta = getattr(task, "_distro_meta", None)
         if not meta:
+            if self.is_copy(task):
+                self._list_in_menu(self._path_on_drive(task))
             return ""
         manager = self.inventory_mgr
         size = os.path.getsize(task.dest_path) if os.path.exists(task.dest_path) else 0
@@ -527,8 +535,13 @@ class Transfers:
         if not any(i.filename == meta["filename"] for i in manager.items.values()):
             return problem or "It could not be added to VEIM's list."
         self._note_problem()
-        self._list_in_menu(f"/{MANAGED_DIRNAME}/{meta['filename']}")
+        self._list_in_menu(self._path_on_drive(task))
         return ""
+
+    def _path_on_drive(self, task: DownloadTask) -> str:
+        """Where its image goes, as Ventoy and ventoy.json know it."""
+        path = os.path.relpath(task.dest_path, self.inventory_mgr.ventoy_root)
+        return "/" + path.replace(os.sep, "/")
 
     def _record_late(self, ck: str, task: DownloadTask):
         """_record() for a view that is closed, on whichever thread is left to
@@ -572,7 +585,9 @@ class Transfers:
         self._reclaimed.discard(ck)
         self._discard_outdated(task)
         meta = getattr(task, "_distro_meta", None)
-        if meta:
+        if self.is_copy(task):
+            self._copy_landed(task)
+        elif meta:
             # As good an answer as a check's.
             self._remember(meta["key"], meta["flavor_id"], meta["version"])
         row = self._updating_row(ck)
@@ -586,8 +601,9 @@ class Transfers:
         if target:
             self.download_ended.emit(target[0], target[1], True, msg)
 
-        if self.inventory_mgr.last_error:
-            self.refresh_installed_list()       # an old ISO may still be there
+        if self.inventory_mgr.last_error or not meta:
+            # An old ISO may still be there, or there is one VEIM does not manage.
+            self.refresh_installed_list()
         else:
             self._refresh_rows()
         self.queue.end(ck, download_queue.DONE)
@@ -633,9 +649,8 @@ class Transfers:
         """With an image_list in ventoy.json, Ventoy shows nothing that is not
         in it. Asked with the first new download on such a drive, once it runs:
         the user is still here, and nothing waits for the answer."""
-        path = f"/{MANAGED_DIRNAME}/{os.path.basename(task.dest_path)}"
         if (self._replaces.get(ck) or self._add_to_list is not None
-                or self._folder_problem() or not self.inventory_mgr.unlisted(path)):
+                or not self._can_be_listed(self._path_on_drive(task))):
             return              # an update goes where the ISO it replaces was
         self._ask_in_turn(self._settle_list)
 
@@ -651,15 +666,15 @@ class Transfers:
 
     def _ask_list(self) -> bool:
         return questions.ask(
-            self, "Boot menu", "Add what you download to the boot menu?",
+            self, "Boot menu", "Add new ISOs to the boot menu?",
             "ventoy.json on this drive has an image_list, and Ventoy shows only the images "
-            "in it. VEIM can add each new download to that list. Otherwise it is on the "
-            "drive, but not in the boot menu.",
+            "in it. VEIM can add each ISO it puts on the drive to that list. Otherwise it is "
+            "on the drive, but not in the boot menu.",
             "Add to Boot Menu", "Leave It Out", QMessageBox.Icon.Question)
 
     def _list_in_menu(self, path: str):
         """Do for an image that has landed what was answered."""
-        if self._folder_problem() or not self.inventory_mgr.unlisted(path):
+        if not self._can_be_listed(path):
             return
         if self._add_to_list:
             self.inventory_mgr.show_in_menu(path)

@@ -19,10 +19,15 @@ class DownloadingCard(Row):
     def __init__(self, key: str, distro_name: str, flavor_name: str,
                  on_cancel: Optional[Callable] = None,
                  on_pause: Optional[Callable] = None,
-                 on_start: Optional[Callable] = None, parent=None):
+                 on_start: Optional[Callable] = None, kind: str = "", parent=None):
+        """`kind` stands in for the logo where there is none. Without an
+        `on_pause` there is no going on later, and no button for it."""
         super().__init__(parent)
 
         self.icon.set_distro(key)
+        if kind and not key:
+            self.icon.setText(kind)
+        self._can_pause = on_pause is not None
 
         self.title.setText(f"{distro_name} ({flavor_name})" if flavor_name else distro_name)
 
@@ -65,7 +70,7 @@ class DownloadingCard(Row):
 
     def begin_transfer(self):
         """The release is known, and is being fetched."""
-        self._offer(pause=True)
+        self._offer(pause=self._can_pause)
 
     def update_progress(self, task: DownloadTask):
         show_progress(self.progress, self.meta, task, lead="")

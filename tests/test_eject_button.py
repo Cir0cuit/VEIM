@@ -32,7 +32,7 @@ def test_eject_is_offered_only_where_it_works(installed):
 def test_eject_waits_for_the_downloads(ejectable):
     button = ejectable.sidebar.btn_eject
     run_update(ejectable)
-    assert not button.isEnabled() and "downloads are running" in button.toolTip()
+    assert not button.isEnabled() and "being written to it" in button.toolTip()
     ejectable.library._cancel_download(ARCH)
     assert button.isEnabled()
 

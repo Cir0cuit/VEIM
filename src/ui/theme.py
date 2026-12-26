@@ -876,6 +876,16 @@ def _component_stylesheet(c: ThemeColors) -> str:
     }}
 
     /* ---------- Empty state ---------- */
+    QWidget#dropPage {{
+        background-color: {c.bg_main};
+    }}
+    QWidget#dropPage QFrame#emptyState {{
+        background-color: {c.accent_soft};
+        border-color: {c.accent_fg};
+    }}
+    QWidget#dropPage QLabel#emptyBody {{
+        color: {c.text_secondary};
+    }}
     QFrame#emptyState {{
         background-color: transparent;
         border: 1.5px dashed {c.border};

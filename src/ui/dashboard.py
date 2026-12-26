@@ -25,6 +25,7 @@ from src.ui.arranging import Arranging, SortButton
 from src.ui.components import (
     DriveMap, EmptyState, MoreButton, StatusLine, SteadyFocus, make_button, open_link, take_away,
     with_key)
+from src.ui.bringing_in import BringingIn
 from src.ui.checking import CHECK_ALL_TEXT, Checking
 from src.ui.distro_card import DistroCard
 from src.ui.downloading_card import DownloadingCard
@@ -71,8 +72,8 @@ STOP_SECONDS = 3.0
 CANCEL_SECONDS = 25.0
 
 
-class DashboardView(Transfers, MakingRoom, Unfinished, Checking, Verifying, Arranging,
-                    RowActions, QWidget):
+class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Verifying,
+                    Arranging, RowActions, QWidget):
     """Library page: new downloads on top, installed ISOs below.
 
     A transfer that replaces an ISO already on the drive is shown on that ISO's
@@ -159,6 +160,9 @@ class DashboardView(Transfers, MakingRoom, Unfinished, Checking, Verifying, Arra
         # rows that were dismissed.
         self._kept_paths: Dict[str, str] = {}
         self._dismissed: set = set()
+        # The files being copied onto the drive or in line for it, by the key
+        # they have in active_tasks.
+        self._incoming = self._new_incoming()
         # What opens a window of its own accord does so one at a time: the
         # answer to the first question about space decides what the second has
         # to ask. The others wait here.
@@ -339,6 +343,9 @@ class DashboardView(Transfers, MakingRoom, Unfinished, Checking, Verifying, Arra
         menu = QMenu(self)
         # The key is only named here: Workspace listens for it.
         menu.addAction("Refresh\tF5", self.refresh_by_hand)
+        menu.addSeparator()
+        known = not self.inventory_mgr.unreadable
+        menu.addAction("Add File…", self._add_file_dialog).setEnabled(known)
         menu.addSeparator()
         if self.verifier.is_busy:
             menu.addAction("Stop Verifying", self._stop_all_verifying)
@@ -631,7 +638,7 @@ class DashboardView(Transfers, MakingRoom, Unfinished, Checking, Verifying, Arra
         else:
             self.empty_container.set_content(
                 "No distributions yet",
-                "This drive has no managed ISOs. Browse the catalog to add your first one.",
+                "Browse the catalog to add your first one, or drop ISOs from this computer here.",
                 "Browse Catalog", self.browse_catalog.emit)
         self.empty_container.setVisible(not anything)
         self.scroll.setVisible(anything)

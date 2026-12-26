@@ -165,7 +165,7 @@ class Sidebar(QWidget):
         self.btn_eject.setVisible(offered)
         self.btn_eject.setEnabled(not busy)
         self.btn_eject.setToolTip(
-            "Not while downloads are running" if busy
+            "Not while something is being written to it" if busy
             else "Let go of the drive, so that it can be unplugged")
 
     def set_ejecting(self, ejecting: bool, problem: str = ""):

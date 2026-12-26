@@ -1,0 +1,217 @@
+"""Images from this computer, dropped on the window or picked: onto the drive.
+
+Each is copied in its turn among the downloads and shown like one. What the
+catalog recognises goes to Managed_ISOs and into the list; anything else goes
+where Ventoy starts looking, and is the user's to name.
+"""
+import os
+from dataclasses import dataclass
+from typing import Dict, List, Optional, Union
+
+from PySide6.QtWidgets import QFileDialog
+
+from src.core.definitions import identify
+from src.core.downloader import CopyTask, DownloadTask, too_large_for
+from src.core.inventory import UNREADABLE
+from src.core.recipe_base import DistroRecipe, IsoIdentity
+from src.core.ventoy_config import BOOTABLE_EXTS, is_bootable
+from src.ui import questions
+from src.ui.downloading_card import DownloadingCard
+from src.ui.editions import catalog_name, offered
+
+KINDS = " ".join(BOOTABLE_EXTS)
+FILE_FILTER = f"Bootable images ({' '.join('*' + ext for ext in BOOTABLE_EXTS)})"
+
+
+@dataclass(frozen=True)
+class Incoming:
+    """One file to be copied, and what it is to become."""
+    source: str
+    dest_path: str
+    size: int
+    identity: Optional[IsoIdentity] = None      # None when VEIM is not to manage it
+    name: str = ""                              # its edition's, or the filename
+
+    @property
+    def filename(self) -> str:
+        return os.path.basename(self.dest_path)
+
+    def task(self) -> CopyTask:
+        found = self.identity
+        about = {"display_name": self.name}
+        if found is not None:
+            about.update(key=found.key, flavor_id=found.flavor_id, version=found.version)
+        task = CopyTask(self.source, self.dest_path, about=about)
+        if found is not None:
+            # No address and no published checksum: nobody has said what this
+            # file should be. What it is, the task finds out.
+            task._distro_meta = {**about, "filename": self.filename, "url": "", "sha256": ""}
+        return task
+
+
+def is_on(drive: str, path: str) -> bool:
+    """Whether `path` is somewhere on the drive, or in the folder opened as one."""
+    root, real = os.path.realpath(drive), os.path.realpath(path)
+    try:
+        if os.path.commonpath([os.path.normcase(root), os.path.normcase(real)]) \
+                == os.path.normcase(root):
+            return True
+    except ValueError:
+        pass                    # on another letter
+    try:
+        # The same drive can be there under a second letter or mount point.
+        return os.path.ismount(root) and os.stat(root).st_dev == os.stat(real).st_dev
+    except OSError:
+        return False
+
+
+class BringingIn:
+    """The part of DashboardView that copies files onto the drive. Apart only
+    to be read apart, as Transfers is."""
+
+    _picked_from = ""           # the folder the last file was picked from
+
+    def _add_file_dialog(self):
+        paths = self._ask_files()
+        if paths:
+            self._picked_from = os.path.dirname(paths[0])
+            self.add_files(paths)
+
+    def _ask_files(self) -> List[str]:
+        start = self._picked_from or os.path.join(os.path.expanduser("~"), "Downloads")
+        paths, _ = QFileDialog.getOpenFileNames(self, "Add File", start, FILE_FILTER)
+        return paths
+
+    def add_files(self, paths: List[str]):
+        """Copy these onto the drive, and say which of them cannot be."""
+        if self._closed or not self._drive_is_there():
+            return
+        self._next_action()
+        self.inventory_mgr.load()
+        if self.inventory_mgr.unreadable:
+            self._refresh_rows()
+            self._say("Could not add it", UNREADABLE)
+            return
+        refused = []
+        for path in paths:
+            incoming = self._incoming_from(path)
+            if isinstance(incoming, str):
+                refused.append(incoming)
+            else:
+                self._enqueue_copy(incoming)
+        self._refresh_rows()
+        if refused:
+            self._say("Not copied to the drive", questions.in_full(refused))
+
+    def _incoming_from(self, path: str) -> Union[Incoming, str]:
+        """What is to become of a file, or why nothing is."""
+        name = os.path.basename(os.path.normpath(path))
+        if os.path.isdir(path):
+            return f"{name} is a folder. Add the images in it instead."
+        if not is_bootable(name):
+            return f"{name} is not an image Ventoy boots ({KINDS})."
+        if is_on(self.drive_path, path):
+            return f"{name} is on this drive already."
+        try:
+            size = os.path.getsize(path)
+        except OSError as e:
+            return f"Could not read {name}: {e.strerror or e}."
+        if not size:
+            return f"{name} is empty."
+
+        identity = identify(name)
+        recipe = offered(identity.key, identity.flavor_id) if identity else None
+        manager = self.inventory_mgr
+        if recipe is None or self._folder_problem():
+            # Not into Managed_ISOs either where Ventoy does not look.
+            incoming = Incoming(path, os.path.join(manager.menu_root(), name), size, None, name)
+        else:
+            incoming = Incoming(path, os.path.join(manager.managed_dir, name), size, identity,
+                                catalog_name(recipe, identity.flavor_id))
+        return self._in_the_way(incoming) or incoming
+
+    def _in_the_way(self, incoming: Incoming) -> str:
+        """Why it cannot be copied now, "" when it can."""
+        name, dest = incoming.filename, os.path.normcase(incoming.dest_path)
+        if any(os.path.normcase(other.dest_path) == dest for other in self._incoming.values()):
+            return f"{name} is being copied already."
+        if incoming.identity is not None:
+            found = incoming.identity
+            if (found.key, found.flavor_id) in self._unfinished_editions():
+                return (f"{incoming.name} is being downloaded. Cancel that first, or add {name} "
+                        "when it has finished.")
+        if os.path.lexists(incoming.dest_path):
+            return f"The drive has a file named {name} already, which was not replaced."
+        return ""
+
+    def _unfinished_editions(self) -> set:
+        """What is being downloaded, paused downloads included: those still
+        have an ISO to replace, and may have deleted it."""
+        paused = [task.about for task in self._paused.values()]
+        return self._busy_editions() | {(a.get("key"), a.get("flavor_id")) for a in paused}
+
+    # -- in its turn -------------------------------------------------------------
+
+    def _enqueue_copy(self, incoming: Incoming):
+        # Never the key of a record: an ISO that is there already stays, and
+        # what arrives gets a row of its own.
+        ck = f"copy::{os.path.normcase(incoming.dest_path)}"
+        place = self._remove_download_card(ck)      # of an attempt that failed
+        self._incoming[ck] = incoming
+        self.active_tasks[ck] = None
+        token = self._download_tokens[ck] = object()
+        self._add_copy_card(ck, incoming, place)
+        self.queue.add(ck, lambda: self._begin_copy(ck, token), expected=incoming.size)
+
+    def _add_copy_card(self, ck: str, incoming: Incoming, place: int):
+        card = DownloadingCard(
+            key=incoming.identity.key if incoming.identity else "",
+            distro_name=incoming.name, flavor_name="",
+            on_cancel=lambda: self._cancel_download(ck),
+            on_start=lambda: self._copy_again(incoming),
+            kind=os.path.splitext(incoming.filename)[1][1:].upper())
+        self._show_download_card(ck, card, place)
+
+    def _copy_again(self, incoming: Incoming):
+        """Try Again on one that failed."""
+        if not self._drive_is_there():
+            return
+        self._next_action()
+        problem = self._in_the_way(incoming)
+        if problem:
+            self._say("Not copied to the drive", problem)
+            return
+        self._enqueue_copy(incoming)
+        self._refresh_rows()
+
+    def _begin_copy(self, ck: str, token: object):
+        incoming = self._incoming[ck]
+        self.download_cards[ck].begin_download()
+        # Others have had their turn since it was asked for.
+        problem = (f"The drive has a file named {incoming.filename} already, which was not "
+                   "replaced." if os.path.lexists(incoming.dest_path)
+                   else too_large_for(self.drive_path, incoming.size)
+                   or self._plan_again(ck, incoming.size))
+        task = incoming.task()
+        if problem:
+            self._on_error_slot(ck, str(problem))
+        elif self._may_start(ck, token, task):
+            self._start(ck, task, incoming.size)
+
+    @staticmethod
+    def is_copy(task: Optional[DownloadTask]) -> bool:
+        return isinstance(task, CopyTask)
+
+    def running_copies(self) -> List[str]:
+        return [ck for ck in self.running_downloads() if ck in self._incoming]
+
+    def _copy_landed(self, task: CopyTask):
+        """What a download of the same file had left gave way to it."""
+        self._copies_landed += 1
+        for ck in [ck for ck, path in self._kept_paths.items() if path == task.part_path]:
+            del self._kept_paths[ck]
+            self._remove_download_card(ck)
+
+    def _new_incoming(self) -> Dict[str, Incoming]:
+        self._copies_landed = 0     # of this round
+        return {}

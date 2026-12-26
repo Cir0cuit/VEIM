@@ -69,6 +69,11 @@ class SearchField(QLineEdit):
 
     scroll_by = Signal(int, bool)       # direction, whether by a page
 
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        # Files dragged across it are for the window, not to be typed in here.
+        self.setAcceptDrops(False)
+
     MOVES = {Qt.Key.Key_Down: (1, False), Qt.Key.Key_Up: (-1, False),
              Qt.Key.Key_PageDown: (1, True), Qt.Key.Key_PageUp: (-1, True)}
 

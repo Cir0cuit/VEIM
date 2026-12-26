@@ -6,8 +6,8 @@ from typing import Iterable, List
 from src.ui.distro_card import DistroCard
 
 
-def _n(count: int, what: str) -> str:
-    return f"{count} {what}{'s' if count != 1 else ''}"
+def _n(count: int, what: str, many: str = "") -> str:
+    return f"{count} {what if count == 1 else many or what + 's'}"
 
 
 def ago(seconds: float) -> str:
@@ -16,6 +16,16 @@ def ago(seconds: float) -> str:
         if seconds >= size:
             return f"{_n(int(seconds // size), what)} ago"
     return ""
+
+
+def landed(downloads: int, copies: int, failed: int) -> str:
+    """What a round of them has brought, said once all of it is on the drive."""
+    if not downloads:
+        text = f"{_n(copies, 'file')} copied to the drive"
+    else:
+        what = [_n(downloads, "download")] + ([_n(copies, "copy", "copies")] if copies else [])
+        text = f"{' and '.join(what)} finished and written to the drive"
+    return f"{text}  ·  {failed} failed" if failed else text
 
 
 def summary(cards: Iterable[DistroCard], count: int, asked: int = 0, pending: int = 0,
