@@ -1,4 +1,4 @@
-"""Opening a link from inside a bundled application.
+"""Opening a link, or the folder a file is in, from inside a bundled application.
 
 webbrowser.open() hands the URL to a helper - xdg-open on Linux, which is a
 shell script that runs the desktop's own binaries. Those children inherit this
@@ -16,8 +16,10 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import webbrowser
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Union
+from urllib.parse import quote
 
 from src.core.logger import log
 
@@ -102,6 +104,25 @@ def _opener(env: Dict[str, str]) -> Optional[List[str]]:
     return None
 
 
+def _launch(command: Union[str, List[str]], env: Dict[str, str]) -> bool:
+    """Start a program and leave it to itself. True when it started."""
+    try:
+        subprocess.Popen(
+            command,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            # Outlive VEIM: closing the app should not close the browser.
+            start_new_session=True,
+        )
+    except OSError as e:
+        log.warning(f"Could not start {command}: {e}")
+        return False
+    log.debug(f"Started {command}")
+    return True
+
+
 def open_url(url: str) -> bool:
     """Open a URL in the user's browser. True when a helper was launched.
 
@@ -113,21 +134,8 @@ def open_url(url: str) -> bool:
     env = system_environment()
     command = _opener(env)
 
-    if command:
-        try:
-            subprocess.Popen(
-                command + [url],
-                env=env,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                # Outlive VEIM: closing the app should not close the browser.
-                start_new_session=True,
-            )
-            log.debug(f"Opened {url} with {command[0]}")
-            return True
-        except OSError as e:
-            log.warning(f"{command[0]} could not open {url}: {e}")
+    if command and _launch(command + [url], env):
+        return True
 
     try:
         if webbrowser.open(url):
@@ -137,3 +145,62 @@ def open_url(url: str) -> bool:
 
     log.error(f"Nothing on this system would open {url}")
     return False
+
+
+# -- the file manager ----------------------------------------------------------
+
+FILE_MANAGER_SECONDS = 5
+
+
+def _file_manager_calls(path: str) -> List[List[str]]:
+    """Ways to ask a Linux file manager to show a file, by the interface all
+    the large desktops share."""
+    # A comma would end the first of dbus-send's list; quote() encodes it.
+    uri = "file://" + quote(path)
+    name, interface = "org.freedesktop.FileManager1", "/org/freedesktop/FileManager1"
+    return [
+        ["gdbus", "call", "--session", "--dest", name, "--object-path", interface,
+         "--method", f"{name}.ShowItems", f"['{uri}']", ""],
+        ["dbus-send", "--session", "--print-reply", f"--dest={name}", "--type=method_call",
+         interface, f"{name}.ShowItems", f"array:string:{uri}", "string:"],
+    ]
+
+
+def _show_on_linux(path: str, folder: str, env: Dict[str, str]) -> bool:
+    """On a thread: starting a file manager that is not running takes a while."""
+    for command in _file_manager_calls(path) if path != folder else []:
+        try:
+            answer = subprocess.run(
+                command, env=env, timeout=FILE_MANAGER_SECONDS, stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if answer.returncode == 0:
+            return True
+    opener = _opener(env)
+    return bool(opener) and _launch(opener + [folder], env)
+
+
+def show_in_folder(path: str) -> bool:
+    """Show a file, selected, in the file manager; a folder is opened. False
+    when that is known not to work."""
+    path = os.path.abspath(path)
+    if not os.path.exists(path):
+        path = os.path.dirname(path)
+        if not os.path.isdir(path):
+            return False
+    is_folder = os.path.isdir(path)
+    env = system_environment()
+    if sys.platform == "win32":
+        explorer = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "explorer.exe")
+        # One string: Explorer has rules of its own about quotes, and takes
+        # what a list would become for a file of another name.
+        what = f'"{path}"' if is_folder else f'/select,"{path}"'
+        return _launch(f'"{explorer}" {what}', env)
+    if sys.platform == "darwin":
+        return _launch(["open", path] if is_folder else ["open", "-R", path], env)
+    if _opener(env) is None:
+        return False
+    folder = path if is_folder else os.path.dirname(path)
+    threading.Thread(target=_show_on_linux, args=(path, folder, env), daemon=True).start()
+    return True

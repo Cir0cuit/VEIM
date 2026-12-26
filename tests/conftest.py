@@ -73,6 +73,15 @@ def online(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def shown(monkeypatch):
+    """No file manager opens. What one was asked to show is in the list."""
+    from src.core import browser
+    asked = []
+    monkeypatch.setattr(browser, "show_in_folder", lambda path: asked.append(path) or True)
+    return asked
+
+
+@pytest.fixture(autouse=True)
 def awake(monkeypatch):
     """The computer the suite runs on may go to sleep. What it was asked is
     in the list."""
