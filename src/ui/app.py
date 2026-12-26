@@ -1,3 +1,6 @@
+import time
+from typing import Optional
+
 from PySide6.QtCore import QSize
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QMainWindow
@@ -5,6 +8,10 @@ from src.ui.theme import theme_manager, generate_stylesheet, ThemeColors
 from src.ui.drive_picker import DrivePickerView, remember_drive
 from src.ui.workspace import Workspace
 from src.ui.update_prompt import UpdateNotifier
+
+# How long after the system has said that the session ends VEIM believes it.
+SESSION_END_SECONDS = 60
+
 
 class VEIMMainWindow(QMainWindow):
     """Root window: the drive picker, then the workspace."""
@@ -30,6 +37,10 @@ class VEIMMainWindow(QMainWindow):
         theme_manager.follow_system()
         self.apply_theme(theme_manager.current)
         theme_manager.add_listener(self.apply_theme)
+
+        # When the system last said that the session is ending.
+        self._session_ended: Optional[float] = None
+        QGuiApplication.instance().commitDataRequest.connect(self._on_session_ending)
 
         self.show_drive_picker()
 
@@ -60,3 +71,26 @@ class VEIMMainWindow(QMainWindow):
     def apply_theme(self, colors: ThemeColors):
         qss = generate_stylesheet(colors)
         self.setStyleSheet(qss)
+
+    # -- closing ------------------------------------------------------------
+
+    def _on_session_ending(self, _manager):
+        self._session_ended = time.monotonic()
+
+    def _session_is_ending(self) -> bool:
+        """The user is logging off or shutting down, and a question would hold
+        that up. Not for long: another program can call it off."""
+        said = self._session_ended
+        return (QGuiApplication.instance().isSavingSession()
+                or said is not None and time.monotonic() - said < SESSION_END_SECONDS)
+
+    def closeEvent(self, event):
+        workspace = self.centralWidget()
+        if isinstance(workspace, Workspace):
+            if not workspace.leave("Quit", ask=not self._session_is_ending()):
+                event.ignore()
+                return
+            # Not in front of a window that no longer answers.
+            self.hide()
+            workspace.library.wait_until_stopped()
+        super().closeEvent(event)
