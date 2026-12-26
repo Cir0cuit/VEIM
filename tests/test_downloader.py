@@ -12,6 +12,7 @@ import time
 
 import pytest
 import requests
+import urllib3
 
 from src.core import downloader
 from src.core.downloader import DownloadTask, ChecksumError, sha256_of
@@ -1230,7 +1231,8 @@ def test_which_answers_are_worth_asking_again(tmp_path, quick_retries, status, r
     (429, "The mirror is busy (HTTP 429), retrying in 1 s (1 of 4)"),
     (requests.exceptions.ReadTimeout("slow"),
      "The mirror stopped responding, retrying in 1 s (1 of 4)"),
-    (requests.exceptions.ConnectionError("refused"),
+    (requests.exceptions.ConnectionError(urllib3.exceptions.MaxRetryError(
+        None, "/x.iso", urllib3.exceptions.NewConnectionError(None, "refused"))),
      "Could not reach the mirror, retrying in 1 s (1 of 4)"),
     ("drop:4096", "Connection lost, retrying in 1 s (1 of 4)"),
 ], ids=["404", "503", "429", "timeout", "unreachable", "dropped"])

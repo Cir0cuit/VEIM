@@ -118,6 +118,39 @@ def test_a_timeout_wrapped_by_requests_is_still_a_timeout():
         requests.exceptions.ConnectionError(inner), URL)
 
 
+def unreachable(inner):
+    """What requests raises when no connection comes about."""
+    return requests.exceptions.ConnectionError(
+        urllib3.exceptions.MaxRetryError(None, URL, inner))
+
+
+NO_CONNECTION = [
+    urllib3.exceptions.NewConnectionError(None, "Failed to establish a new connection: refused"),
+    # What a failed lookup raises. urllib3 1.26 has no class of its own for it.
+    getattr(urllib3.exceptions, "NameResolutionError",
+            lambda host, conn, e: urllib3.exceptions.NewConnectionError(conn, str(e)))(
+                "mirror.example", None, socket.gaierror(11001, "getaddrinfo failed")),
+]
+
+
+@pytest.mark.parametrize("inner", NO_CONNECTION, ids=["refused", "lookup"])
+def test_no_connection_is_not_a_mirror_that_stopped_responding(inner):
+    """urllib3 derives both from its timeout error."""
+    exc = unreachable(inner)
+    message = describe_failure(exc, URL)
+    assert message == "Could not reach the mirror (cdimage.debian.org). Check your connection."
+    message = describe_failure(scrape_error(exc))
+    assert message == "Could not reach elementary.io (no connection). Check your connection."
+
+
+def test_a_connection_that_timed_out_did():
+    inner = urllib3.exceptions.NewConnectionError(None, "Failed to establish a new connection")
+    inner.__cause__ = TimeoutError("the other side did not answer")
+    assert "stopped responding" in describe_failure(unreachable(inner), URL)
+    inner = urllib3.exceptions.ConnectTimeoutError(None, "Connection to mirror timed out.")
+    assert "stopped responding" in describe_failure(unreachable(inner), URL)
+
+
 # ------------------------------------------- what a recipe could not find out
 
 NO_ROUTE = ("HTTPSConnectionPool(host='elementary.io', port=443): Max retries exceeded with "

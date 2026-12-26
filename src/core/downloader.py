@@ -257,8 +257,13 @@ def _is_certificate_error(exc: BaseException) -> bool:
 
 
 def _is_timeout(exc: BaseException) -> bool:
+    """Whether something answered too slowly, as opposed to not at all."""
     kinds = (requests.exceptions.Timeout, urllib3.exceptions.TimeoutError, TimeoutError)
-    return any(isinstance(e, kinds) or "timed out" in str(e) for e in _chain(exc))
+    # urllib3 derives a failed lookup and a refused connection from its
+    # timeout. When a timeout was behind one, that is further down the chain.
+    other = urllib3.exceptions.NewConnectionError
+    return any((isinstance(e, kinds) and not isinstance(e, other)) or "timed out" in str(e)
+               for e in _chain(exc))
 
 
 def is_offline_error(exc: BaseException) -> bool:
