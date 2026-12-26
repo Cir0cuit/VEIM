@@ -8,11 +8,14 @@ from typing import Callable, Optional
 from PySide6.QtWidgets import (
     QWidget, QFrame, QLabel, QPushButton, QComboBox, QListView, QHBoxLayout,
     QVBoxLayout, QMessageBox, QSizePolicy, QLayout, QProgressBar,
-    QToolTip,
+    QToolTip, QDialog, QStyle, QStyleOptionComboBox, QStylePainter,
 )
-from PySide6.QtCore import QEvent, QObject, Qt, QSize, QRect, QRectF, QPoint, QPointF
+from PySide6.QtCore import (
+    QEvent, QMetaMethod, QObject, Qt, QSize, QRect, QRectF, QPoint, QPointF, Signal
+)
 from PySide6.QtGui import (
-    QBrush, QColor, QCursor, QFont, QFontMetrics, QPainter, QPainterPath, QPen, QPixmap
+    QBrush, QColor, QCursor, QFont, QFontMetrics, QIcon, QPainter, QPainterPath, QPalette,
+    QPen, QPixmap
 )
 
 from src.core import browser
@@ -40,6 +43,14 @@ def fmt_eta(seconds: int) -> str:
     return f"{hours}h {mins:02d}m"
 
 
+# What a row says during a phase that names itself only by its code.
+PHASE_TEXT = {
+    "verifying": "Verifying",
+    "unpacking": "Unpacking",
+    "flushing": "Finishing writing to the drive",
+}
+
+
 def show_progress(bar: QProgressBar, meta: QLabel, task: DownloadTask,
                   lead: str = "Downloading"):
     """Put a transfer on a row: fill the bar and state the numbers in `meta`.
@@ -49,7 +60,26 @@ def show_progress(bar: QProgressBar, meta: QLabel, task: DownloadTask,
     "Starting…" is left to the row before the first report. What cannot be
     known is said to be unknown: "N/A%" when the server sent no size, rather
     than no percentage at all, which read as if nothing were downloading.
+
+    Once every byte is here the file is still checked, unpacked or written
+    out, which takes minutes on a slow stick. The bar then follows that phase:
+    left on the last percentage it looked hung.
     """
+    phase = getattr(task, "phase", "")
+    if phase:
+        text = task.note or PHASE_TEXT.get(phase, "Finishing")
+        fraction = getattr(task, "phase_fraction", None)
+        if fraction is None:
+            bar.setRange(0, 0)
+        else:
+            pct = int(max(0.0, min(1.0, fraction)) * 100)
+            bar.setRange(0, 100)
+            bar.setValue(pct)
+            if "%" not in text:
+                text = f"{text}  ·  {pct}%"
+        meta.setText(text)
+        return
+
     done = task.downloaded_bytes / (1024 ** 2)
     speed = f"{task.speed_mbps:.1f} MB/s" if task.speed_mbps > 0 else ""
     if task.total_bytes > 0:
@@ -93,6 +123,26 @@ class _NoSelectionOnHover(QObject):
                 and event.buttons() == Qt.MouseButton.NoButton)
 
 
+def _check_icon(colour: str, size: int) -> QIcon:
+    """A check mark in `colour`, in every state an item can be drawn in."""
+    icon = QIcon()
+    for ratio in (1, 2, 3):
+        pixmap = QPixmap(size * ratio, size * ratio)
+        pixmap.setDevicePixelRatio(ratio)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pixmap)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(QPen(QColor(colour), size / 7, Qt.PenStyle.SolidLine,
+                      Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        p.drawPolyline([QPointF(size * x, size * y)
+                        for x, y in ((0.16, 0.54), (0.40, 0.78), (0.84, 0.26))])
+        p.end()
+        # Selected too: an icon without that state is tinted by the style.
+        icon.addPixmap(pixmap, QIcon.Mode.Normal)
+        icon.addPixmap(pixmap, QIcon.Mode.Selected)
+    return icon
+
+
 class FlavorCombo(QComboBox):
     """Combo box whose dropdown shows every option at once, in a single box.
 
@@ -118,8 +168,13 @@ class FlavorCombo(QComboBox):
     eight-theme palette are mutually exclusive for the same widget.
     """
 
+    MARK = 14       # size of the check mark on an installed edition
+
     def __init__(self, parent=None):
         super().__init__(parent)
+        # First: changeEvent() reads these, and styling below calls it.
+        self._installed: set = set()
+        self._mark_colour = ""
         view = QListView()
         view.setFrameShape(QFrame.Shape.NoFrame)
         view.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -144,6 +199,51 @@ class FlavorCombo(QComboBox):
         self._hover_filter = _NoSelectionOnHover(self)
         view.viewport().installEventFilter(self._hover_filter)
         self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.setIconSize(QSize(self.MARK, self.MARK))
+
+    def wheelEvent(self, event):
+        # Left to the list the combo sits in. Scrolling past a selector used
+        # to change its edition, which the next Download then fetched.
+        event.ignore()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        # The mark is a picture in the theme's colour, so a new theme needs
+        # a new one.
+        if (event.type() == QEvent.Type.StyleChange and self._installed
+                and theme_manager.current.success_fg != self._mark_colour):
+            self._draw_marks()
+
+    def set_installed(self, flavor_ids):
+        """Give the items with these ids as their data a check mark."""
+        installed = set(flavor_ids)
+        if installed != self._installed:
+            self._installed = installed
+            self._draw_marks()
+
+    def _draw_marks(self):
+        self._mark_colour = theme_manager.current.success_fg
+        mark = _check_icon(self._mark_colour, self.MARK)
+        # An empty picture beside the others, so that the names line up.
+        blank = QIcon()
+        if self._installed:
+            pixmap = QPixmap(self.MARK, self.MARK)
+            pixmap.fill(Qt.GlobalColor.transparent)
+            blank = QIcon(pixmap)
+        for i in range(self.count()):
+            self.setItemIcon(i, mark if self.itemData(i) in self._installed else blank)
+
+    def paintEvent(self, event):
+        # As QComboBox paints itself, less the current item's picture: that
+        # belongs to the list, and closed it would mostly be an empty gap.
+        p = QStylePainter(self)
+        p.setPen(self.palette().color(QPalette.ColorRole.Text))
+        option = QStyleOptionComboBox()
+        self.initStyleOption(option)
+        option.currentIcon = QIcon()
+        p.drawComplexControl(QStyle.ComplexControl.CC_ComboBox, option)
+        p.drawControl(QStyle.ControlElement.CE_ComboBoxLabel, option)
+        p.end()
 
     def showPopup(self):
         # Every entry is shown; a dropdown that scrolls hides options behind
@@ -262,6 +362,8 @@ class ElidingLabel(QLabel):
     guessing both.
     """
 
+    changed = Signal()
+
     def __init__(self, text: str = "", mode=Qt.TextElideMode.ElideMiddle, parent=None):
         super().__init__(parent)
         self._full = ""
@@ -273,7 +375,10 @@ class ElidingLabel(QLabel):
     def setFullText(self, text: str):
         self._full = text or ""
         self.setToolTip(self._full)
+        # What is read aloud is the whole text, not what there was room for.
+        self.setAccessibleName(self._full)
         self._relayout()
+        self.changed.emit()
 
     def fullText(self) -> str:
         return self._full
@@ -292,6 +397,43 @@ class ElidingLabel(QLabel):
             super().setText(self._full)
             return
         super().setText(self.fontMetrics().elidedText(self._full, self._mode, width))
+
+
+class StatusLine(ElidingLabel):
+    """A row's muted line: one elided line, or a wrapped paragraph.
+
+    Progress changes twice a second and stays on one line. A reason for a
+    failure is read once and must be readable whole, so setWordWrap(True)
+    shows all of it. Neither asks for a width: one long message used to make
+    the list wider than its page, with every row's buttons out of reach.
+
+    text() is the whole text. The tooltip repeats it only where it is cut;
+    otherwise it is `hint`.
+    """
+
+    def __init__(self, text: str = "", parent=None):
+        self.hint = ""
+        super().__init__(text, Qt.TextElideMode.ElideRight, parent)
+
+    def setElideMode(self, mode: Qt.TextElideMode):
+        """Where a line too long is cut: a path keeps both its ends."""
+        self._mode = mode
+        self._relayout()
+
+    def text(self) -> str:
+        return self._full
+
+    def setWordWrap(self, on: bool):
+        super().setWordWrap(on)
+        self._relayout()
+
+    def _relayout(self):
+        if self.wordWrap():
+            QLabel.setText(self, self._full)
+        else:
+            super()._relayout()
+        cut = QLabel.text(self) != self._full
+        self.setToolTip(self._full if cut else self.hint)
 
 
 class IconChip(QLabel):
@@ -395,6 +537,10 @@ class CapacityBar(QWidget):
         committed = self._ratio + self._reserved_ratio
         restyle(self._fill, "capacityFillWarn" if committed > 0.9 else "capacityFill")
         self._reserved.setVisible(self._reserved_ratio > 0)
+        spoken = f"{self._ratio:.0%} of the drive used"
+        if self._reserved_ratio > 0:
+            spoken += f", {self._reserved_ratio:.0%} reserved for downloads"
+        self.setAccessibleName(spoken)
         self._relayout()
 
     def resizeEvent(self, event):
@@ -425,8 +571,11 @@ class DriveMap(QWidget):
     need), then free space.
 
     Each ISO's block takes the hue of its logo. Pointing at a block names it,
-    and pointing at a row outlines that row's block.
+    and pointing at a row outlines that row's block. `clicked` carries the
+    ident of the ISO whose block was pressed.
     """
+
+    clicked = Signal(str)
 
     BAR = 24
     GAP = 2
@@ -447,6 +596,8 @@ class DriveMap(QWidget):
         self._blocks: list = []         # (QRectF, tooltip) as last painted
         self._hovered = -1              # block under the pointer
         self._marked = None             # ident of the ISO whose row is under it
+        self._pressed = -1              # block the mouse button went down on
+        self.setAccessibleName("Drive map")
         self.hide()
 
     # -- data -------------------------------------------------------------
@@ -454,12 +605,12 @@ class DriveMap(QWidget):
     def set_isos(self, isos):
         """(ident, distro key, name, size in bytes) for each managed ISO."""
         self._isos = list(isos)
-        self.update()
+        self._changed()
 
     def set_unmanaged(self, size_bytes: int):
         """Bytes of bootable images VEIM does not manage."""
         self._unmanaged = size_bytes / (1024 ** 3)
-        self.update()
+        self._changed()
 
     def set_drive(self, total_gb: float, free_gb: float, reserved_gb: float = 0.0,
                   written_gb: float = 0.0):
@@ -469,6 +620,13 @@ class DriveMap(QWidget):
         self._reserved = max(0.0, min(reserved_gb, free_gb))
         self._written = max(0.0, written_gb)
         self.setVisible(total_gb > 0)
+        self._changed()
+
+    def _changed(self):
+        """Repaint, and say in words what the picture and its legend show."""
+        labels = [label for _, label in self._legend(self.parts())]
+        free, of = self._free_text()
+        self.setAccessibleDescription(", ".join([*labels, free + of]))
         self.update()
 
     def mark(self, ident):
@@ -572,11 +730,8 @@ class DriveMap(QWidget):
         p.fillRect(rect, tint)
         p.fillRect(rect, QBrush(QColor(c.accent_fg), Qt.BrushStyle.BDiagPattern))
 
-    def _paint_legend(self, p: QPainter, c, parts):
-        metrics = self.fontMetrics()
-        baseline = self.BAR + self.LEGEND_GAP + metrics.ascent()
-        mid = self.BAR + self.LEGEND_GAP + metrics.height() / 2
-
+    def _legend(self, parts) -> list:
+        """(swatch colours, label) for each kind of block there is."""
         count = len(self._isos)
         items = []
         if count:
@@ -592,10 +747,20 @@ class DriveMap(QWidget):
         in_flight = self._written + self._reserved
         if in_flight > 0:
             items.append(([None], f"Downloads {_gb_text(in_flight)}"))
+        return items
 
-        # How much room is left is the question the map is here to answer.
-        free_text = f"{_gb_text(self._free - self._reserved)} free"
-        of_text = f" of {self._total:.0f} GB"
+    def _free_text(self) -> tuple:
+        """How much room is left, the question the map is here to answer."""
+        return (f"{_gb_text(self._free - self._reserved)} free",
+                f" of {self._total:.0f} GB")
+
+    def _paint_legend(self, p: QPainter, c, parts):
+        metrics = self.fontMetrics()
+        baseline = self.BAR + self.LEGEND_GAP + metrics.ascent()
+        mid = self.BAR + self.LEGEND_GAP + metrics.height() / 2
+
+        items = self._legend(parts)
+        free_text, of_text = self._free_text()
         bold = QFont(self.font())
         bold.setWeight(QFont.Weight.DemiBold)
         of_x = self.width() - metrics.horizontalAdvance(of_text)
@@ -633,14 +798,34 @@ class DriveMap(QWidget):
                            colour)
         p.restore()
 
-    # -- hover ------------------------------------------------------------
+    # -- pointer ----------------------------------------------------------
+
+    def _block_at(self, pos: QPointF) -> int:
+        return next((i for i, (rect, _) in enumerate(self._blocks)
+                     if rect.adjusted(0, 0, self.GAP, 0).contains(pos)), -1)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._pressed = self._block_at(event.position())
+
+    def mouseReleaseEvent(self, event):
+        if event.button() != Qt.MouseButton.LeftButton:
+            return
+        pressed, self._pressed = self._pressed, -1
+        # The ISOs come first among the blocks, in the order they were given.
+        if 0 <= pressed < len(self._isos) and self._block_at(event.position()) == pressed:
+            self.clicked.emit(self._isos[pressed][0])
 
     def mouseMoveEvent(self, event):
-        pos = event.position()
-        hovered = next((i for i, (rect, _) in enumerate(self._blocks)
-                        if rect.adjusted(0, 0, self.GAP, 0).contains(pos)), -1)
+        hovered = self._block_at(event.position())
         if hovered != self._hovered:
             self._hovered = hovered
+            # A hand only where a click does something.
+            if (0 <= hovered < len(self._isos)
+                    and self.isSignalConnected(QMetaMethod.fromSignal(self.clicked))):
+                self.setCursor(Qt.CursorShape.PointingHandCursor)
+            else:
+                self.unsetCursor()
             self.update()
         if hovered >= 0:
             QToolTip.showText(event.globalPosition().toPoint(), self._blocks[hovered][1], self)
@@ -659,13 +844,47 @@ BUTTON_OBJECT_NAMES = {
 }
 
 
+class Button(QPushButton):
+    """A push button that says what it acts on, and that Return presses.
+
+    A list repeats "Download" once per row, which is all a screen reader heard.
+    `subject` follows the label in the accessible name, also after the label
+    has changed ("Cancel Debian Net Install").
+    """
+
+    def __init__(self, text: str = "", parent=None):
+        super().__init__(text, parent)
+        self._subject = ""
+
+    def setText(self, text: str):
+        super().setText(text)
+        self._name()
+
+    def set_subject(self, subject: str):
+        self._subject = subject
+        self._name()
+
+    def _name(self):
+        self.setAccessibleName(f"{self.text().rstrip('…')} {self._subject}"
+                               if self._subject else "")
+
+    def keyPressEvent(self, event):
+        # Space alone pressed a button outside a dialog. In one, Return
+        # belongs to the dialog's default button.
+        if (event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+                and not isinstance(self.window(), QDialog)):
+            self.click()
+            return
+        super().keyPressEvent(event)
+
+
 def make_button(text: str, kind: str = "ghost", on_click: Optional[Callable] = None,
                 parent=None) -> QPushButton:
     """Create a themed button.
 
     kind: "primary" | "tonal" | "ghost" | "quiet" | "danger" | "subtle-danger"
     """
-    btn = QPushButton(text, parent)
+    btn = Button(text, parent)
     btn.setObjectName(BUTTON_OBJECT_NAMES.get(kind, "ghostBtn"))
     btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
     btn.setMinimumHeight(34)
@@ -728,26 +947,37 @@ class EmptyState(QFrame):
         layout.setSpacing(10)
         layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
-        lbl_title = QLabel(title)
-        lbl_title.setObjectName("emptyTitle")
-        lbl_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        layout.addWidget(lbl_title)
+        self.title = QLabel()
+        self.title.setObjectName("emptyTitle")
+        self.title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(self.title)
 
-        lbl_body = QLabel(body)
-        lbl_body.setObjectName("emptyBody")
-        lbl_body.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        lbl_body.setWordWrap(True)
-        layout.addWidget(lbl_body)
+        self.body = QLabel()
+        self.body.setObjectName("emptyBody")
+        self.body.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.body.setWordWrap(True)
+        layout.addWidget(self.body)
 
-        if action_text:
-            layout.addSpacing(8)
-            btn = make_button(action_text, "primary", on_action)
-            btn.setMinimumWidth(230)
-            holder = QHBoxLayout()
-            holder.addStretch()
-            holder.addWidget(btn)
-            holder.addStretch()
-            layout.addLayout(holder)
+        self._on_action: Optional[Callable] = None
+        self.btn = make_button("", "primary", lambda: self._on_action and self._on_action())
+        self.btn.setMinimumWidth(230)
+        # Takes no room, its margin included, while the button is hidden.
+        holder = QHBoxLayout()
+        holder.setContentsMargins(0, 8, 0, 0)
+        holder.addStretch()
+        holder.addWidget(self.btn)
+        holder.addStretch()
+        layout.addLayout(holder)
+
+        self.set_content(title, body, action_text, on_action)
+
+    def set_content(self, title: str, body: str, action_text: str = "",
+                    on_action: Optional[Callable] = None):
+        self.title.setText(title)
+        self.body.setText(body)
+        self.btn.setText(action_text)
+        self.btn.setVisible(bool(action_text))
+        self._on_action = on_action
 
 
 class Row(QFrame):
@@ -758,8 +988,12 @@ class Row(QFrame):
 
     The title elides rather than claiming its full width: a long filename
     as a title made that row - and with it the whole list - wider than the
-    page, and every row's buttons ran off its right edge. `elide_meta` does
-    the same for the line below, for rows that never wrap it.
+    page, and every row's buttons ran off its right edge. The line below
+    elides too; with `elide_meta` that is all it can do, otherwise a row may
+    have it wrap a message.
+
+    What a row's controls act on is part of their accessible names, taken from
+    subject().
     """
 
     def __init__(self, parent=None, elide_meta: bool = False):
@@ -782,7 +1016,8 @@ class Row(QFrame):
         self.title.setObjectName("rowTitle")
         self.text_col.addWidget(self.title)
 
-        self.meta = ElidingLabel(mode=Qt.TextElideMode.ElideRight) if elide_meta else QLabel()
+        self.meta = (ElidingLabel(mode=Qt.TextElideMode.ElideRight) if elide_meta
+                     else StatusLine())
         self.meta.setObjectName("rowMeta")
         self.text_col.addWidget(self.meta)
 
@@ -792,5 +1027,27 @@ class Row(QFrame):
         self.actions.setSpacing(8)
         self.layout_main.addLayout(self.actions, 0)
 
+        self.title.changed.connect(self.name_controls)
+
     def add_action(self, widget: QWidget):
         self.actions.addWidget(widget, 0, Qt.AlignmentFlag.AlignVCenter)
+
+    # -- accessible names -------------------------------------------------
+
+    def subject(self) -> str:
+        """What this row is about, as its controls should call it."""
+        return self.title.fullText()
+
+    def name_controls(self):
+        subject = self.subject()
+        for btn in self.findChildren(Button):
+            btn.set_subject(subject)
+        for combo in self.findChildren(QComboBox):
+            combo.setAccessibleName(f"Edition of {self.title.fullText()}")
+        for bar in self.findChildren(QProgressBar):
+            bar.setAccessibleName(f"Progress of {subject}")
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        # Controls added after the title was set.
+        self.name_controls()
