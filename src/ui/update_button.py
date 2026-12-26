@@ -10,13 +10,13 @@ one, and then reports what came back. "No updates found" and "Check failed"
 are different answers on purpose, which is why this uses check_now() rather
 than the automatic check().
 """
-import threading
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QCursor
 from PySide6.QtWidgets import QPushButton
 
 from src.core import app_update
+from src.ui import workers
 from src.ui.components import open_link, set_button_kind
 
 CHECK_TEXT = "Check for VEIM Updates"
@@ -90,7 +90,7 @@ class UpdateCheckButton(QPushButton):
                 # the widget out from under this thread.
                 pass
 
-        threading.Thread(target=_worker, daemon=True).start()
+        workers.start(self._bridge, _worker)
 
     # -- results ----------------------------------------------------------
 

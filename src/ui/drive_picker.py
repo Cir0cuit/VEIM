@@ -23,6 +23,7 @@ from src import __version__
 from src.core import definitions, inventory, settings
 from src.core.drive import DriveInfo, DriveDetector
 from src.core.logger import log
+from src.ui import workers
 from src.ui.components import (
     CapacityBar, ElidingLabel, EmptyState, Pill, make_button, open_link, restyle
 )
@@ -483,7 +484,7 @@ class DrivePickerView(QWidget):
             done.set()
             bridge.listed.emit(look, found)
 
-        threading.Thread(target=_worker, name="drive-listing", daemon=True).start()
+        workers.start(bridge, _worker, name="drive-listing")
         if done.wait(LISTING_WAIT):
             self._on_listed(look, found)
             return
@@ -650,8 +651,8 @@ class DrivePickerView(QWidget):
         if not self._loading:
             self._loading = True
             bridge = self._bridge
-            threading.Thread(target=lambda: bridge.loaded.emit(_load_definitions()),
-                             name="definitions-loading", daemon=True).start()
+            workers.start(bridge, lambda: bridge.loaded.emit(_load_definitions()),
+                          name="definitions-loading")
 
     def _on_loaded(self, problem: str):
         self._loading = False

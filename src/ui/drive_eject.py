@@ -8,6 +8,7 @@ from PySide6.QtCore import QObject, Signal
 
 from src.core import eject
 from src.core.logger import log
+from src.ui import workers
 
 # How long VEIM's own threads are waited for. One that reads from a silent
 # mirror, for a download that was cancelled, notices that after 20 seconds.
@@ -38,7 +39,7 @@ class Ejector(QObject):
                 answer = False
             self.offered.emit(answer)
 
-        threading.Thread(target=_worker, daemon=True).start()
+        workers.start(self, _worker)
 
     def start(self, quiet: Iterable[threading.Event] = ()):
         """Eject it, once every event in `quiet` says that a thread of VEIM has
@@ -55,4 +56,4 @@ class Ejector(QObject):
                 answer = eject.CANNOT
             self.ended.emit(answer)
 
-        threading.Thread(target=_worker, daemon=True).start()
+        workers.start(self, _worker)

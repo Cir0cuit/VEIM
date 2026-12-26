@@ -4,7 +4,6 @@ What these pin down is the wording contract: "no updates found" has to mean
 GitHub answered and had nothing newer, never that the check failed, and the
 button must stay distinguishable from the one that checks the ISOs on a drive.
 """
-import threading
 
 import pytest
 
@@ -218,12 +217,5 @@ def test_it_is_not_the_distribution_update_check(button, qtbot, tmp_path):
 
 def _run_worker_inline(monkeypatch):
     """Run the checking thread's body immediately, so tests do not race it."""
-
-    class _Immediate:
-        def __init__(self, target, daemon=False):
-            self._target = target
-
-        def start(self):
-            self._target()
-
-    monkeypatch.setattr(threading, "Thread", _Immediate)
+    from src.ui import workers
+    monkeypatch.setattr(workers, "start", lambda owner, target, *args, **kw: target(*args))

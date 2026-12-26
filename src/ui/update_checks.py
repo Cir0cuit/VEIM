@@ -13,6 +13,7 @@ from src.core import connection
 from src.core.downloader import is_offline_error
 from src.core.logger import log
 from src.core.recipe_base import DistroRecipe, ScrapeError
+from src.ui import workers
 from src.ui.explain import explain_lookup
 
 WORKERS = 8
@@ -75,7 +76,7 @@ class UpdateChecks(QObject):
             if self._workers >= WORKERS:
                 return
             self._workers += 1
-        threading.Thread(target=self._work, daemon=True).start()
+        workers.start(self, self._work)
 
     def close(self):
         """Ask nothing more. What is being asked now ends by itself."""

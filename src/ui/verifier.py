@@ -17,6 +17,7 @@ from src.core.logger import log
 from src.core.readback import ReadBack, Stopped, Unreadable
 from src.core.recipe_base import DistroRecipe
 from src.core.ventoy_config import reason_of
+from src.ui import workers
 
 REPORT_SECONDS = 0.2
 
@@ -127,7 +128,7 @@ class Verifier(QObject):
         reading = self._reading = ReadBack(job.path)
         # One that was broken off keeps its file open until the drive answers.
         self._readings = [r for r in self._readings if not r.idle.is_set()] + [reading]
-        threading.Thread(target=self._work, args=(job, reading), daemon=True).start()
+        workers.start(self, self._work, job, reading)
 
     def _after(self):
         self._job = self._reading = None

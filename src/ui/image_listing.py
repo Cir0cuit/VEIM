@@ -13,6 +13,7 @@ from PySide6.QtCore import QObject, Signal
 
 from src.core.inventory import InventoryManager, UnmanagedImage
 from src.core.logger import log
+from src.ui import workers
 
 # How long whoever asks for a listing waits for it. A normal stick answers
 # within it, and its rows are then there from the first moment.
@@ -32,7 +33,8 @@ class ImageListing(QObject):
     """The last listing, and the one under way. Never more than one runs: a
     slow drive is not made faster by being walked twice.
 
-    Has no parent, and lives as long as the thread that may still report to it.
+    Has no parent, and lives as long as the thread that may still report to
+    it; see workers.py.
     """
 
     changed = Signal()          # a listing that was not waited for has come in
@@ -88,7 +90,7 @@ class ImageListing(QObject):
             scan.done.set()
             self._ended.emit(scan)
 
-        threading.Thread(target=_worker, daemon=True).start()
+        workers.start(self, _worker)
         if scan.done.wait(WAIT_SECONDS if wait is None else wait):
             return self._accept(scan)
         return False

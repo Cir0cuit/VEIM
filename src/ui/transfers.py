@@ -5,7 +5,6 @@ back through a signal; everything that decides or deletes happens on the UI
 thread, which is the only one that knows what the user has said meanwhile.
 """
 import os
-import threading
 from dataclasses import dataclass
 from typing import Callable, List, Optional, Set, Tuple, Union
 
@@ -17,7 +16,7 @@ from src.core.definitions import registry
 from src.core.inventory import MANAGED_DIRNAME
 from src.core.logger import log
 from src.core.recipe_base import DistroRecipe, ScrapeError, is_older
-from src.ui import download_queue, questions
+from src.ui import download_queue, questions, workers
 from src.ui.components import is_stalled, take_away
 from src.ui.distro_card import DistroCard
 from src.ui.download_queue import DownloadQueue
@@ -219,11 +218,8 @@ class Transfers:
         self.download_waiting.emit(recipe.key, flavor_id, "")
         flavor_name = next((f.name for f in recipe.get_flavors() if f.id == flavor_id),
                            flavor_id.title())
-        threading.Thread(
-            target=self._worker_fetch_and_start_download,
-            args=(recipe, flavor_id, flavor_name, catalog_name(recipe, flavor_id), ck, token),
-            daemon=True,
-        ).start()
+        workers.start(self.bridge, self._worker_fetch_and_start_download, recipe, flavor_id,
+                      flavor_name, catalog_name(recipe, flavor_id), ck, token)
 
     # ------------------------------------------------------ worker threads
 
@@ -449,6 +445,7 @@ class Transfers:
             elif success:
                 self._record_late(ck, task)
 
+        workers.keep(self.bridge, task.done.is_set)
         task.start_async(
             progress_callback=lambda t: self.bridge.progress_signal.emit(ck, t),
             completion_callback=_completed,
