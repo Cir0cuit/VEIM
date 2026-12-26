@@ -1,15 +1,19 @@
 import contextlib
+import errno
 import os
+import re
 import time
 import hashlib
 import threading
 import zipfile
 import requests
 import shutil
+import urllib3
 from collections import deque
-from typing import Callable, Optional
+from typing import Callable, Iterator, Optional
 from urllib.parse import urlparse
 from src.core.logger import log
+from src.core.recipe_base import ScrapeError
 from src.core.ventoy_config import is_bootable
 
 # Speed is averaged over this window; a single chunk-to-chunk sample measures
@@ -90,17 +94,153 @@ def free_for_download(dest_dir: str) -> int:
 
 
 class DownloadError(Exception):
-    pass
+    """A transfer ended, and the message says why in words for the user."""
+
 
 class InsufficientSpaceError(DownloadError):
     pass
 
+
+class FileTooLargeError(DownloadError):
+    """The drive's filesystem cannot hold a file of this size."""
+
+
 class ChecksumError(DownloadError):
-    """The finished file did not match the checksum upstream published."""
+    """The finished file did not match the checksum it should have."""
 
 
 class ArchiveError(DownloadError):
     """The download was an archive we could not turn into a bootable ISO."""
+
+
+class NotAnImageError(DownloadError):
+    """The server sent something else than the image."""
+
+
+class DriveError(DownloadError):
+    """The drive refused a read or a write."""
+
+
+class PathInUseError(DownloadError):
+    """Another transfer is writing the same image."""
+
+
+class _TransferCutShort(DownloadError):
+    """Fewer bytes than announced arrived. Retried like any lost connection."""
+
+
+class _Halted(Exception):
+    """cancel() or stop() was called."""
+
+
+# What an error's text looks like when a library, not a person, wrote it.
+_RAW_TEXT = re.compile(r"HTTPS?Connection|\bMax retries exceeded|\burllib3|object at 0x|"
+                       r"\('Connection |\bRemoteDisconnected|\[Errno |\[WinError |\[SSL|"
+                       r"\bSSLError|\b\d{3} (?:Client|Server) Error|NameResolution|"
+                       r"\bRead timed out|\bExpecting value: line")
+_OFFLINE_TEXT = re.compile(r"NewConnectionError|NameResolution|Failed to resolve|getaddrinfo|"
+                           r"timed out|Connection aborted|Connection refused|Connection reset|"
+                           r"RemoteDisconnected|unreachable|[Nn]o route to host|"
+                           r"ConnectTimeout|ReadTimeout|Connection broken")
+_CERTIFICATE_TEXT = re.compile(r"CERTIFICATE_VERIFY_FAILED|certificate verify failed|"
+                               r"SSLCertVerificationError")
+_STATUS_TEXT = re.compile(r"\b(\d{3}) (?:Client|Server) Error|too many (\d{3}) error responses")
+
+# Windows' ways to say that a drive is no longer there, and POSIX's.
+_GONE_WINERRORS = {21, 433, 1006, 1167}
+_GONE_ERRNOS = {errno.ENODEV, errno.ENXIO}
+
+
+def _chain(exc: BaseException) -> Iterator[BaseException]:
+    """`exc` and every exception it wraps. requests and urllib3 pass the inner
+    one as an argument or a `reason` more often than as the cause."""
+    seen, queue = set(), [exc]
+    while queue:
+        e = queue.pop(0)
+        if id(e) in seen:
+            continue
+        seen.add(id(e))
+        yield e
+        inner = [e.__cause__, e.__context__, getattr(e, "reason", None), *e.args]
+        queue += [i for i in inner if isinstance(i, BaseException)]
+
+
+def _is_certificate_error(exc: BaseException) -> bool:
+    return any(_CERTIFICATE_TEXT.search(f"{type(e).__name__} {e}") for e in _chain(exc))
+
+
+def _is_timeout(exc: BaseException) -> bool:
+    kinds = (requests.exceptions.Timeout, urllib3.exceptions.TimeoutError, TimeoutError)
+    return any(isinstance(e, kinds) or "timed out" in str(e) for e in _chain(exc))
+
+
+def is_offline_error(exc: BaseException) -> bool:
+    """Whether the network, rather than an answer from it, was the problem.
+
+    Read from the text as well: a recipe that could not reach its page puts
+    the error it caught into a sentence of its own.
+    """
+    if _is_certificate_error(exc):
+        return False            # something answered, and was not trusted
+    kinds = (requests.exceptions.ConnectionError, requests.exceptions.Timeout,
+             urllib3.exceptions.NewConnectionError, urllib3.exceptions.TimeoutError,
+             ConnectionError, TimeoutError)
+    return any((isinstance(e, kinds) and not isinstance(e, requests.exceptions.SSLError))
+               or type(e).__name__ == "gaierror" or _OFFLINE_TEXT.search(str(e))
+               for e in _chain(exc))
+
+
+def _in_brief(exc: BaseException) -> str:
+    """A few words for a network error, to stand in for its text."""
+    if _is_certificate_error(exc):
+        return "its security certificate could not be verified"
+    for e in _chain(exc):
+        status = getattr(getattr(e, "response", None), "status_code", None)
+        match = _STATUS_TEXT.search(str(e))
+        if status or match:
+            return f"HTTP {status or match.group(1) or match.group(2)}"
+    if _is_timeout(exc):
+        return "it stopped responding"
+    return "no connection" if is_offline_error(exc) else "it gave no usable answer"
+
+
+def _describe_scrape_error(exc: ScrapeError) -> str:
+    """The recipe's own reason, with any library text in it put into words."""
+    reason = str(exc.reason)
+    for inner in _chain(exc):
+        text = str(inner)
+        if (not isinstance(inner, ScrapeError) and text and text in reason
+                and (_RAW_TEXT.search(text)
+                     or isinstance(inner, requests.exceptions.ConnectionError))):
+            reason = reason.replace(text, _in_brief(inner))
+            break
+    raw = _RAW_TEXT.search(reason)
+    if raw:
+        # Caught further away, or shortened by the recipe: from here on it is
+        # the library's text.
+        start = reason[:raw.start()].rstrip(" (:-,'\"")
+        reason = f"{start} ({_in_brief(Exception(reason[raw.start():]))})".strip()
+    if is_offline_error(exc):
+        return f"{reason[:1].upper()}{reason[1:]}. Check your connection."
+    return f"Couldn't find a current release - {reason}"
+
+
+def _is_gone(exc: OSError, folder: str = "") -> bool:
+    """Whether a failed read or write means that the drive was taken away."""
+    if getattr(exc, "winerror", None) in _GONE_WINERRORS or exc.errno in _GONE_ERRNOS:
+        return True
+    if folder:
+        return not os.path.isdir(folder)
+    # No folder to look for: a missing drive letter still shows in the path.
+    anchor = os.path.splitdrive(str(exc.filename or ""))[0]
+    return bool(anchor) and not os.path.exists(anchor + os.sep)
+
+
+def _host_of(url: str) -> str:
+    try:
+        return urlparse(url).netloc or ""
+    except ValueError:
+        return ""
 
 
 def describe_failure(exc: Exception, url: str = "") -> str:
@@ -113,41 +253,41 @@ def describe_failure(exc: Exception, url: str = "") -> str:
     """
     if isinstance(exc, DownloadError):
         return str(exc)
+    if isinstance(exc, ScrapeError):
+        return _describe_scrape_error(exc)
 
-    host = ""
-    request = getattr(exc, "request", None)
-    for candidate in (getattr(request, "url", "") or "", url):
-        if candidate:
-            try:
-                host = urlparse(candidate).netloc or ""
-            except ValueError:
-                host = ""
-            if host:
-                break
+    host = _host_of(getattr(getattr(exc, "request", None), "url", "") or "") or _host_of(url)
     where = f" ({host})" if host else ""
 
+    if _is_certificate_error(exc):
+        # Not blamed on the mirror alone: a wrong clock, and a network or an
+        # antivirus that inspects HTTPS, fail in exactly this way.
+        return (f"The security certificate of {host or 'the mirror'} could not be verified. "
+                f"Check this computer's date, and whether your network or antivirus "
+                f"inspects HTTPS. If neither, try again later.")
     if isinstance(exc, requests.exceptions.SSLError):
-        return (f"The mirror's security certificate is not valid{where}. "
-                f"That is a fault on the mirror, not on your machine — "
-                f"try again later.")
-    if isinstance(exc, (requests.exceptions.ConnectTimeout,
-                        requests.exceptions.ReadTimeout)):
-        return f"The mirror{where} stopped responding."
+        return f"The secure connection to the mirror{where} failed. Try again later."
     if isinstance(exc, requests.exceptions.TooManyRedirects):
         return f"The mirror{where} redirected in a loop."
     if isinstance(exc, requests.exceptions.HTTPError):
         status = getattr(getattr(exc, "response", None), "status_code", None)
-        if status == 404:
+        if status in (404, 410):
             return f"The mirror{where} no longer has this file."
         if status in (401, 403):
             return f"The mirror{where} refused the download."
+        if status == 429:
+            return f"The mirror{where} is busy (HTTP 429). Try again later."
         if status and 500 <= status < 600:
             return f"The mirror{where} is having trouble (HTTP {status})."
         return f"The mirror{where} returned HTTP {status}." if status else \
             f"The mirror{where} rejected the download."
-    if isinstance(exc, requests.exceptions.ConnectionError):
+    if is_offline_error(exc):
+        if _is_timeout(exc):
+            return f"The mirror{where} stopped responding."
         return f"Could not reach the mirror{where}. Check your connection."
-    if isinstance(exc, OSError):
+    if isinstance(exc, OSError) and not isinstance(exc, requests.exceptions.RequestException):
+        if _is_gone(exc):
+            return "The drive was disconnected. Plug it back in and try again."
         reason = getattr(exc, "strerror", None) or str(exc)
         return f"Could not write to the drive: {reason}"
 
