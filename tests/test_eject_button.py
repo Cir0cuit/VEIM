@@ -179,3 +179,13 @@ def test_a_crash_while_ejecting_is_an_answer(qapp, monkeypatch):
     ejector = drive_eject.Ejector("K:\\")
     assert _answer(qapp, ejector.ended, lambda: REAL_START(ejector)) == [eject.CANNOT]
     assert _answer(qapp, ejector.offered, lambda: REAL_LOOK(ejector)) == [False]
+
+
+def test_a_long_path_is_left_out_of_the_drives_name(ejectable):
+    from types import SimpleNamespace
+    lib = ejectable.library
+    lib.drive_info = SimpleNamespace(label="VENTOY")
+    lib.drive_path = "K:\\"
+    assert lib.drive_name() == "VENTOY (K:)"
+    lib.drive_path = "/run/media/somebody/a-long-name/usb"
+    assert lib.drive_name() == "VENTOY", "it would run out of the page about the eject"

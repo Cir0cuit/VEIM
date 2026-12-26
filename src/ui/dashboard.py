@@ -464,7 +464,8 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
         label = self.drive_info.label if self.drive_info else ""
         if not label or label.rstrip("\\/") in (path, os.path.basename(path)):
             return os.path.basename(path) or path
-        return f"{label} ({path})"
+        # A path of any length would not fit where this is said.
+        return f"{label} ({path})" if len(path) <= 24 else label
 
     @staticmethod
     def reserved_gb() -> float:
