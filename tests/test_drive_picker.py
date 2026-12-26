@@ -574,6 +574,32 @@ def test_a_drive_pulled_while_definitions_load_is_not_opened(show, opened, loadi
     assert opened == []
 
 
+@pytest.mark.parametrize("chosen", [True, False])
+def test_browsing_takes_back_a_choice_still_loading(show, opened, loading, stick, qtbot,
+                                                    monkeypatch, tmp_path, chosen):
+    """It would otherwise open under the dialog, and take the picker away."""
+    other = str(tmp_path)
+    picker = show(make_drive(stick))
+    picker.cards[0].btn.click()
+
+    def dialog(*args):
+        assert picker.cards[0].btn.text() == "Select"
+        loading.go.set()
+        qtbot.waitUntil(lambda: not picker._loading)
+        assert opened == []
+        return other if chosen else ""
+    monkeypatch.setattr(drive_picker.QFileDialog, "getExistingDirectory", dialog)
+    picker._browse()
+    assert opened == ([other] if chosen else [])
+
+
+def test_browsing_leaves_no_word_of_the_folder_it_takes_back(show, loading, stick, browse):
+    picker = show()
+    picker._open(stick)
+    browse(picker, "")
+    assert picker.message.text() == ""
+
+
 def test_a_check_still_running_is_waited_for(monkeypatch):
     """get() gives up on it after three seconds, a slow link needs longer."""
     states = iter([True, True, False])

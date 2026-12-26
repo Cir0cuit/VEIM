@@ -569,6 +569,10 @@ class DrivePickerView(QWidget):
     # -- opening one -----------------------------------------------------
 
     def _browse(self):
+        # A new choice. The one still loading would open under the dialog.
+        if self._opening:
+            self._set_opening("")
+            self.message.say("")
         path = QFileDialog.getExistingDirectory(self, "Select Ventoy drive or folder")
         if not path:
             return
