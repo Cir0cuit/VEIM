@@ -17,7 +17,7 @@ import subprocess
 import sys
 import threading
 import time
-from typing import Callable, Dict, Iterator, List, NamedTuple, Optional, Tuple
+from typing import Callable, Dict, Iterator, List, NamedTuple, Optional, Set, Tuple
 
 from src.core.browser import system_environment
 from src.core.drive import LINUX_MOUNT_ROOTS, MOUNTINFO_PATH
@@ -534,17 +534,15 @@ def _macos_info(target: str) -> Dict:
     return plistlib.loads(output.encode("utf-8")) if code == 0 else {}
 
 
-def _macos_whole_disk(info: Dict) -> str:
-    """The physical disk a volume is on, "" when that is not exactly one."""
-    stores = info.get("APFSPhysicalStores")
-    if not stores:
-        return info.get("ParentWholeDisk", "")
+def _macos_whole_disks(info: Dict) -> Set[str]:
+    """The physical disks a volume is on, empty when they are not all known."""
     # An APFS volume's own "disk" is its container; the partition holding that
-    # is the store.
-    if len(stores) != 1:
-        return ""
-    match = re.match(r"disk\d+", stores[0].get("APFSPhysicalStore", ""))
-    return match.group(0) if match else ""
+    # is the store. A Fusion Drive has two.
+    stores = info.get("APFSPhysicalStores")
+    names = ([store.get("APFSPhysicalStore", "") for store in stores] if stores
+             else [info.get("ParentWholeDisk", "")])
+    disks = [re.match(r"disk\d+", name) for name in names]
+    return {disk.group(0) for disk in disks} if all(disks) else set()
 
 
 def _macos_disk(path: str) -> Optional[str]:
@@ -555,8 +553,8 @@ def _macos_disk(path: str) -> Optional[str]:
         return None
     if info.get("BusProtocol") not in ("USB", "Secure Digital") and not info.get("RemovableMedia"):
         return None
-    disk, system = _macos_whole_disk(info), _macos_whole_disk(_macos_info("/"))
-    return disk if disk and system and disk != system else None
+    disks, system = _macos_whole_disks(info), _macos_whole_disks(_macos_info("/"))
+    return disks.pop() if len(disks) == 1 and system and not disks & system else None
 
 
 def _macos_eject(disk: str) -> str:

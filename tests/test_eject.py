@@ -508,6 +508,16 @@ def test_macos_looks_behind_an_apfs_container(macos):
     assert eject._macos_disk("/Volumes/Ventoy") == "disk5"
 
 
+def test_macos_with_a_fusion_drive(macos):
+    macos["/"]["APFSPhysicalStores"] = [{"APFSPhysicalStore": "disk0s2"}, {"APFSPhysicalStore": "disk1s2"}]
+    assert eject._macos_disk("/Volumes/Ventoy") == "disk4"
+    macos["/Volumes/Ventoy"]["ParentWholeDisk"] = "disk1"       # one of its two
+    assert eject._macos_disk("/Volumes/Ventoy") is None
+    macos["/Volumes/Ventoy"]["ParentWholeDisk"] = "disk4"
+    macos["/"]["APFSPhysicalStores"][1] = {}        # the other half is unknown
+    assert eject._macos_disk("/Volumes/Ventoy") is None
+
+
 def test_macos_accepts_an_sd_card_in_the_built_in_slot(macos):
     macos["/Volumes/Ventoy"].update(BusProtocol="Secure Digital", RemovableMedia=False)
     assert eject._macos_disk("/Volumes/Ventoy") == "disk4"
