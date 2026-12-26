@@ -1079,7 +1079,8 @@ def set_button_kind(btn: QPushButton, kind: str):
 
 
 class EmptyState(QFrame):
-    """Centred 'nothing here yet' panel with a single call to action."""
+    """Centred 'nothing here yet' panel with a call to action, and one more
+    way to go on when there is one."""
 
     def __init__(self, title: str, body: str, action_text: str = "",
                  on_action: Optional[Callable] = None, parent=None):
@@ -1112,11 +1113,18 @@ class EmptyState(QFrame):
         holder.addWidget(self.btn)
         holder.addStretch()
         layout.addLayout(holder)
+        self._on_other: Optional[Callable] = None
+        self.btn_other = make_button("", "quiet", lambda: self._on_other and self._on_other())
+        layout.addWidget(self.btn_other, 0, Qt.AlignmentFlag.AlignHCenter)
 
         self.set_content(title, body, action_text, on_action)
 
     def set_content(self, title: str, body: str, action_text: str = "",
-                    on_action: Optional[Callable] = None):
+                    on_action: Optional[Callable] = None, other_text: str = "",
+                    on_other: Optional[Callable] = None):
+        self.btn_other.setText(other_text)
+        self.btn_other.setVisible(bool(other_text))
+        self._on_other = on_other
         self.title.setText(title)
         self.body.setText(body)
         self.btn.setText(action_text)

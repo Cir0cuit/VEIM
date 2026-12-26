@@ -33,6 +33,7 @@ from src.ui.adopt_dialog import AdoptDialog, ADOPT, EXCLUDE, UNDECIDED
 from src.ui.editions import catalog_name, offered
 from src.ui.image_listing import ImageListing
 from src.ui.library_summary import summary
+from src.ui.list_actions import ListActions
 from src.ui.making_room import MakingRoom
 from src.ui.notices import NoticeBoard
 from src.ui.row_actions import RowActions
@@ -73,7 +74,7 @@ CANCEL_SECONDS = 25.0
 
 
 class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Verifying,
-                    Arranging, RowActions, QWidget):
+                    Arranging, RowActions, ListActions, QWidget):
     """Library page: new downloads on top, installed ISOs below.
 
     A transfer that replaces an ISO already on the drive is shown on that ISO's
@@ -346,6 +347,9 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
         menu.addSeparator()
         known = not self.inventory_mgr.unreadable
         menu.addAction("Add File…", self._add_file_dialog).setEnabled(known)
+        menu.addAction("Install from List…", self._install_from_list).setEnabled(known)
+        menu.addAction("Save List…", self._save_list).setEnabled(
+            known and bool(self.inventory_mgr.items))
         menu.addSeparator()
         if self.verifier.is_busy:
             menu.addAction("Stop Verifying", self._stop_all_verifying)
@@ -639,7 +643,8 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
             self.empty_container.set_content(
                 "No distributions yet",
                 "Browse the catalog to add your first one, or drop ISOs from this computer here.",
-                "Browse Catalog", self.browse_catalog.emit)
+                "Browse Catalog", self.browse_catalog.emit,
+                "Install from List…", self._install_from_list)
         self.empty_container.setVisible(not anything)
         self.scroll.setVisible(anything)
 
