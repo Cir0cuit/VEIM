@@ -449,3 +449,22 @@ def test_cancel_during_the_retry_pause_stops_at_once(tmp_path, monkeypatch):
     assert not outcome["ok"]
     assert not (tmp_path / "u.iso.part").exists(), "a cancelled transfer keeps no partial file"
     assert server.requests == 1, "cancel was answered by another attempt"
+
+
+def test_fat_is_recognised_on_every_system(monkeypatch):
+    from src.core import drive
+
+    class Volume:
+        def __init__(self, path):
+            pass
+
+        def isValid(self):
+            return Volume.name is not None
+
+        def fileSystemType(self):
+            return Volume.name.encode()
+    monkeypatch.setattr(drive, "QStorageInfo", Volume)
+    for name, limit in (("FAT32", 2 ** 32 - 1), ("vfat", 2 ** 32 - 1), ("msdos", 2 ** 32 - 1),
+                        ("exFAT", None), ("NTFS", None), ("fuseblk", None), (None, None)):
+        Volume.name = name
+        assert drive.max_file_size("E:/") == limit, name

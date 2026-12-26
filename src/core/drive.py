@@ -35,6 +35,22 @@ PSEUDO_FILESYSTEMS = frozenset({
 })
 
 
+# What Qt calls FAT12 to FAT32: Windows "FAT32" or "FAT", Linux "vfat" or
+# "msdos", macOS "msdos". exFAT is a different filesystem without the limit.
+FAT_FILESYSTEMS = frozenset({"fat32", "fat", "vfat", "msdos"})
+FAT_MAX_FILE_BYTES = 4 * 1024 ** 3 - 1
+
+
+def max_file_size(folder: str) -> Optional[int]:
+    """The largest file `folder` can hold, in bytes. None when there is no
+    limit worth naming or the filesystem is unknown."""
+    volume = QStorageInfo(folder)
+    if not volume.isValid():
+        return None
+    name = bytes(volume.fileSystemType()).decode(errors="replace").lower()
+    return FAT_MAX_FILE_BYTES if name in FAT_FILESYSTEMS else None
+
+
 @dataclass
 class DriveInfo:
     path: str
