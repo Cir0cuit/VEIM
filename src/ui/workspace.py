@@ -166,7 +166,7 @@ class Workspace(QWidget):
             # Arriving to look for something: typing searches.
             self.catalog.search.setFocus()
         elif page is self.library:
-            self.library.scroll.setFocus()
+            self.library.focus_list()
         else:
             # Not its button: a key meant for the page that was here a moment
             # ago would press it.

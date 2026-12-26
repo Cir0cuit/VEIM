@@ -114,6 +114,19 @@ def test_from_check_and_back_to_it(ws):
     assert focus(ws) is card.btn_check
 
 
+def test_an_empty_drive_leads_to_the_catalog_and_back_to_a_list(open_workspace):
+    ws = open_workspace()
+    ws.activateWindow()
+    lib = ws.library
+    assert focus(ws) is lib.empty_container.btn
+    recipe = ws.catalog.rows["arch"].recipe
+    lib._on_catalog_install_request(recipe, "standard")
+    assert focus(ws) is lib.scroll, "the panel it was in is gone"
+    lib.scroll.setFocus()
+    lib._cancel_download(ARCH)
+    assert focus(ws) is lib.empty_container.btn
+
+
 def test_whoever_went_on_meanwhile_is_not_called_back(ws):
     card, other = ws.library.cards[ARCH], ws.library.cards[DEBIAN]
     card.btn_check.setFocus()

@@ -357,8 +357,7 @@ class Transfers:
         self.download_cards[ck] = card
         self.download_layout.insertWidget(place, card)
         self._sync_downloads_heading()
-        self.empty_container.hide()
-        self.scroll.show()
+        self._show_list(True)
 
     def _move_to_downloads(self, ck: str):
         """The ISO this update was to replace is gone from the drive, and its

@@ -646,8 +646,22 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
                 "Browse the catalog to add your first one, or drop ISOs from this computer here.",
                 "Browse Catalog", self.browse_catalog.emit,
                 "Install from List…", self._install_from_list)
-        self.empty_container.setVisible(not anything)
-        self.scroll.setVisible(anything)
+        self._show_list(anything)
+
+    def _show_list(self, on: bool):
+        """The list, or what to do when there is nothing in it."""
+        focused = self.window().focusWidget()
+        gone = self.empty_container if on else self.scroll
+        self.scroll.setVisible(on)
+        self.empty_container.setVisible(not on)
+        if focused is not None and (focused is gone or gone.isAncestorOf(focused)):
+            self.focus_list()
+
+    def focus_list(self):
+        """Put the keyboard where it scrolls the list. Without one, on the way
+        to a first ISO, which is all this page has then."""
+        (self.empty_container.btn if self.scroll.isHidden()
+         and not self.empty_container.btn.isHidden() else self.scroll).setFocus()
 
     def _refresh_unmanaged(self) -> List[UnmanagedImage]:
         """Bring the unmanaged rows in line with the last listing, kept rather
