@@ -1,7 +1,7 @@
 import json
 import os
 import time
-from typing import Callable, Dict, Iterator, List, Any, Optional
+from typing import Callable, Dict, Iterator, List, Any, Optional, Tuple
 from src.core.logger import log
 
 # What Ventoy lists in its boot menu. A ".vtoy" file is a virtual disk renamed
@@ -79,6 +79,20 @@ def read_shared(path: str, encoding: str) -> str:
             time.sleep(0.05)
 
 
+def _swap_in(tmp: str, path: str):
+    """os.replace, tried again for a moment: Windows refuses it while a virus
+    scanner or an editor has either file open."""
+    tries = 4
+    while True:
+        tries -= 1
+        try:
+            return os.replace(tmp, path)
+        except PermissionError:
+            if not tries:
+                raise
+            time.sleep(0.05)
+
+
 def write_whole(path: str, data: Any):
     """Write JSON beside `path` and swap it in, so a stick pulled mid-write
     leaves the old file whole, not half of the new one. Leaves nothing behind
@@ -92,7 +106,7 @@ def write_whole(path: str, data: Any):
             json.dump(data, f, indent=4, ensure_ascii=False)
             f.flush()
             os.fsync(f.fileno())
-        os.replace(tmp, path)
+        _swap_in(tmp, path)
     except Exception:
         try:
             os.remove(tmp)
@@ -368,23 +382,28 @@ class VentoyConfig:
                 self.data[key], changed = kept, True
         return self.save() if changed else ""
 
-    def move_alias(self, old_path: str, new_path: str, keep_existing: bool = False) -> str:
+    def move_alias(self, old_path: str, new_path: str, keep_existing: bool = False,
+                   beside: Tuple[str, ...] = ()) -> str:
         """Let everything ventoy.json says about a file, or a whole folder,
         follow it when it moves: its menu name, and its persistence, auto
         install, injection, password and every other plugin entry.
 
         With `keep_existing`, a list that already has an entry for the new path
-        keeps that one, and the old entry stays as it is beside it.
+        keeps that one, and the old entry stays as it is beside it. `beside`
+        names files that went along, by what their names add to the image's
+        (".vcfg"): an entry can name one of those as well.
         Returns "" or why it could not be written.
         """
         self.load()
         if self.unreadable:
             return self._unreadable_text()
 
+        moved = {old_path + ending: new_path + ending for ending in ("",) + beside}
+
         def follow(value):
             if isinstance(value, str):
-                if value == old_path:
-                    return new_path
+                if value in moved:
+                    return moved[value]
                 if value.startswith(old_path + "/"):
                     return new_path + value[len(old_path):]
                 return value

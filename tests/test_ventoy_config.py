@@ -263,6 +263,17 @@ def test_an_entry_the_new_name_already_has_is_kept(drive_root):
     assert data["image_list"] == [OLD, NEW]
 
 
+def test_a_file_that_went_along_is_followed_when_told_so(drive_root):
+    """custom_boot names the .vcfg as well as the image."""
+    entry = {"custom_boot": [{"file": OLD, "vcfg": OLD + ".vcfg"}]}
+    _write(drive_root, entry)
+    VentoyConfig(drive_root).move_alias(OLD, NEW, keep_existing=True)
+    assert VentoyConfig(drive_root).data["custom_boot"] == [{"file": NEW, "vcfg": OLD + ".vcfg"}]
+    _write(drive_root, entry)
+    VentoyConfig(drive_root).move_alias(OLD, NEW, keep_existing=True, beside=(".vcfg",))
+    assert VentoyConfig(drive_root).data["custom_boot"] == [{"file": NEW, "vcfg": NEW + ".vcfg"}]
+
+
 def test_a_pattern_is_nobodys_single_image(drive_root):
     _write(drive_root, {"persistence": [{"image": "/Managed_ISOs/*ld.iso", "backend": "/p"}]})
     VentoyConfig(drive_root).move_alias(OLD, NEW, keep_existing=True)
@@ -382,6 +393,21 @@ def test_a_file_held_for_a_moment_is_not_a_damaged_one(drive_root, monkeypatch):
     monkeypatch.setattr(builtins, "open", once)
 
     assert not VentoyConfig(drive_root).unreadable
+
+
+def test_a_file_held_for_a_moment_is_written_all_the_same(drive_root, monkeypatch):
+    _write(drive_root, {"menu_alias": []})
+    real, held = os.replace, [True, True]
+
+    def swap(src, dst):
+        if held:
+            held.pop()
+            raise PermissionError(13, "Access is denied")
+        real(src, dst)
+    monkeypatch.setattr("src.core.ventoy_config.os.replace", swap)
+
+    assert VentoyConfig(drive_root).set_alias(OLD, "A") == ""
+    assert VentoyConfig(drive_root).alias_for(OLD) == "A"
 
 
 def test_names_that_are_right_already_are_not_written_again(drive_root, managed_dir):
