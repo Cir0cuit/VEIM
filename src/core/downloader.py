@@ -658,6 +658,7 @@ class DownloadTask:
     # What to do about a drive that was pulled out.
     _reconnect = ("Plug it back in and start the download again: it continues from "
                   "where it stopped.")
+    _verifying = "Verifying the download"
 
     def __init__(self, url: str, dest_path: str,
                  session: Optional[requests.Session] = None, sha256: str = "",
@@ -1457,7 +1458,7 @@ class DownloadTask:
         if not expected and self._hash is not None and self._hashed == size:
             self.digest = self._hash.hexdigest()
             return
-        step = self._phase_steps("Verifying the download", "verifying", size)
+        step = self._phase_steps(self._verifying, "verifying", size)
         actual = self._when_free(lambda: sha256_of(self.part_path, on_block=step), "read from")
         if expected and actual != expected:
             raise ChecksumError(self._mismatch(expected, actual))
@@ -1544,6 +1545,11 @@ class Partial:
     version: str = ""
     url: str = ""
 
+    @property
+    def is_copy(self) -> bool:
+        """What a CopyTask left when VEIM was killed. Nothing can go on with it."""
+        return self.total_bytes > 0 and not self.url
+
 
 def find_partials(folder: str) -> List[Partial]:
     """The unfinished downloads in `folder` that no running task owns."""
@@ -1593,6 +1599,7 @@ class CopyTask(DownloadTask):
     """
     _resumes = False
     _reconnect = "Plug it back in and try again."
+    _verifying = "Verifying the copy"
 
     def __init__(self, source_path: str, dest_path: str, about: Optional[dict] = None):
         super().__init__("", dest_path, about=about)
@@ -1613,6 +1620,10 @@ class CopyTask(DownloadTask):
                 raise DownloadError(f"{name} is empty.")
             self.total_bytes = total
             self._check_space(total, on_drive=self._size_on_drive())
+            # Should VEIM be killed, this tells whose the partial file is. It
+            # names no address, which is what makes it a copy's.
+            self._meta = {"url": "", "total": total,
+                          **{k: str(self.about.get(k) or "") for k in ABOUT_FIELDS}}
             self._store(self._blocks(source, name), 0)
         if self._size_on_drive() != total:
             raise DownloadError(f"{name} changed while it was being copied. Try again.")
@@ -1627,6 +1638,13 @@ class CopyTask(DownloadTask):
     def _store(self, chunks: Iterable[bytes], offset: int) -> None:
         super()._store(chunks, offset)
         self._source_digest = self._hash.hexdigest()
+
+    def _place(self) -> None:
+        # What was put there meanwhile is somebody's, and no old release.
+        if os.path.lexists(self.dest_path):
+            raise DownloadError(f"A file named {os.path.basename(self.dest_path)} has turned up "
+                                "on the drive, and was not replaced.")
+        super()._place()
 
     def _expected_digest(self) -> str:
         return self._source_digest

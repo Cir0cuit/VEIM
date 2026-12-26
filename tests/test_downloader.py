@@ -1870,6 +1870,43 @@ def test_a_copy_shares_the_limits_and_the_guard(tmp_path, monkeypatch):
     assert _left(folder) == ["x.iso"]
 
 
+def test_a_copy_does_not_replace_what_turned_up_meanwhile(tmp_path):
+    source = tmp_path / "mine.iso"
+    source.write_bytes(_iso_bytes())
+    (tmp_path / "drive").mkdir()
+    dest = tmp_path / "drive" / "x.iso"
+    task = downloader.CopyTask(str(source), str(dest))
+    task._report = lambda *a, **kw: dest.write_bytes(b"theirs") if "verifying" in a else None
+    ok, msg, _ = _run(task)
+    assert not ok and "x.iso has turned up on the drive" in msg
+    assert dest.read_bytes() == b"theirs" and _left(tmp_path / "drive") == ["x.iso"]
+
+
+def test_what_a_killed_copy_leaves_is_told_from_a_download(tmp_path):
+    source = tmp_path / "mine.iso"
+    source.write_bytes(_iso_bytes(300_000))
+    folder = tmp_path / "drive"
+    folder.mkdir()
+    left = {}
+
+    def killed(*a, **kw):
+        if "verifying" in a:
+            left.update((f.name, f.read_bytes()) for f in folder.iterdir())
+    task = downloader.CopyTask(str(source), str(folder / "x.iso"), about={"display_name": "Mine"})
+    task._report = killed
+    assert _run(task)[0]
+    (folder / "x.iso").unlink()
+    for name, data in left.items():
+        (folder / name).write_bytes(data)
+    [partial] = downloader.find_partials(str(folder))
+    assert partial.is_copy and partial.display_name == "Mine"
+    assert partial.size_bytes == partial.total_bytes == 300_000
+    assert downloader.discard_partial(partial) == "" and _left(folder) == []
+
+    _interrupted(folder, _iso_bytes())
+    assert not downloader.find_partials(str(folder))[0].is_copy
+
+
 def test_a_source_that_cannot_be_read_is_named(tmp_path):
     ok, msg, _ = _run(downloader.CopyTask(str(tmp_path / "gone.iso"), str(tmp_path / "x.iso")))
     assert not ok and msg.startswith("Could not read gone.iso")
