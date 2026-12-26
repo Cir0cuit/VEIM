@@ -525,7 +525,7 @@ class DrivePickerView(QWidget):
         for drive, last in zip(drives, last_used):
             card = kept.get(drive.path)
             if card is None or card.drive != drive or card.last_used != last:
-                card = DriveCard(drive, self._open, last)
+                card = DriveCard(drive, self._open_listed, last)
                 card.set_opening(self._is_opening(drive))
             else:
                 del kept[drive.path]
@@ -621,15 +621,19 @@ class DrivePickerView(QWidget):
         box.exec()
         return {whole: drive, only: folder}.get(box.clickedButton(), "")
 
-    def _open(self, path: str):
-        """Open a drive or folder, once it is there, wanted and possible."""
+    def _open_listed(self, path: str):
+        """Open the drive on a card, as it was when it was listed: by now it may
+        have left its mount point behind, or its letter to another one."""
+        self._open(path, self._volumes.get(path))
+
+    def _open(self, path: str, volume=None):
+        """Open a drive or folder, once it is there, wanted and possible.
+        `volume` is what has to be at the path, by default what is there now."""
         if self._opening and _same_path(path, self._opening):
             return
         self._set_opening("")
         self.message.say("")
-        # For a card what was there when it was listed: by now the drive may
-        # have left its mount point behind, or its letter to another one.
-        volume = self._volumes.get(path) or inventory._volume_at(path)
+        volume = volume or inventory._volume_at(path)
         if not self._is_still_there(path, volume):
             self._say_gone(path)
             return
@@ -656,13 +660,15 @@ class DrivePickerView(QWidget):
             return
         if problem:
             self._set_opening("")
-            self.message.say(problem, "Try Again", lambda: self._try_again(path), error=True)
+            volume = self._opening_volume
+            self.message.say(problem, "Try Again", lambda: self._try_again(path, volume),
+                             error=True)
         else:
             self._finish(path, self._opening_volume)
 
-    def _try_again(self, path: str):
+    def _try_again(self, path: str, volume):
         definitions.retry()
-        self._open(path)
+        self._open(path, volume)
 
     @staticmethod
     def _is_still_there(path: str, volume) -> bool:

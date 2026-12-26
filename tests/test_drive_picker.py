@@ -511,6 +511,19 @@ def browse(monkeypatch):
     return _browse
 
 
+def test_a_drive_that_took_the_letter_of_a_listed_one_can_be_browsed_to(show, opened, browse,
+                                                                        stick, monkeypatch):
+    """The list can be behind for long, when another drive keeps it waiting."""
+    definitions.get()
+    device = 1
+    monkeypatch.setattr(inventory, "_volume_at", lambda path: inventory._Volume(
+        device, size=device, uuid="", is_mount=True))
+    picker = show(make_drive(stick))
+    device = 2
+    browse(picker, stick)
+    assert opened == [stick]
+
+
 def test_browsing_to_managed_isos_opens_the_folder_holding_it(show, opened, browse, stick):
     definitions.get()
     managed = os.path.join(stick, "Managed_ISOs")
