@@ -1447,3 +1447,55 @@ class DownloadTask:
             self._placed = True
             self.is_cancelled = self.is_stopped = False
         _flush_folder(self._folder)
+
+
+@dataclass
+class Partial:
+    """An unfinished download on the drive. Written by a VEIM that kept no
+    record of it, only the filename and the size are known."""
+    path: str
+    filename: str               # the image it becomes
+    size_bytes: int
+    total_bytes: int = 0        # 0 when unknown
+    key: str = ""
+    flavor_id: str = ""
+    display_name: str = ""
+    version: str = ""
+    url: str = ""
+
+
+def find_partials(folder: str) -> List[Partial]:
+    """The unfinished downloads in `folder` that no running task owns."""
+    found = []
+    try:
+        names = sorted(os.listdir(folder), key=str.lower)
+    except OSError as e:
+        log.warning(f"Could not list {folder}: {e}")
+        return found
+    for name in names:
+        image = name[:-len(PART_SUFFIX)]
+        # A sidecar's own name does not end in an image's extension.
+        if (not name.lower().endswith(PART_SUFFIX) or not is_bootable(image)
+                or name.startswith("._")):
+            continue
+        dest_path = os.path.join(folder, image)
+        try:
+            size = os.path.getsize(os.path.join(folder, name))
+        except OSError:
+            continue            # finished or discarded since the listing
+        if not size or _is_being_written(dest_path):
+            continue
+        meta = read_meta(dest_path + META_SUFFIX) or {}
+        found.append(Partial(
+            path=os.path.join(folder, name), filename=image, size_bytes=size,
+            total_bytes=meta.get("total", 0), url=meta.get("url", ""),
+            **{field: meta.get(field, "") for field in ABOUT_FIELDS}))
+    return found
+
+
+def discard_partial(partial: Partial) -> str:
+    """Delete an unfinished download. Returns "" or what went wrong."""
+    dest_path = partial.path[:-len(PART_SUFFIX)]
+    if _is_being_written(dest_path):
+        return f"{partial.filename} is being downloaded."
+    return discard_files(dest_path)

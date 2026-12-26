@@ -1201,10 +1201,12 @@ def test_a_second_veim_process_is_refused_too(tmp_path):
         payload = _iso_bytes()
         ok, msg, _ = _run(_task(Mirror(payload), dest))
         assert not ok and "another VEIM window" in msg
+        assert downloader.find_partials(str(tmp_path)) == []
         assert (tmp_path / "x.iso.part").read_bytes() == b"theirs"
     finally:
         other.kill()            # as in a crash: the lock file stays behind
         other.communicate()
+    assert [p.filename for p in downloader.find_partials(str(tmp_path))] == ["x.iso"]
     assert _run(_task(Mirror(payload), dest))[0], "the lock of a dead process is no obstacle"
 
 
@@ -1402,3 +1404,67 @@ def test_a_refused_start_over_keeps_the_partial_file(tmp_path, monkeypatch):
     ok, msg, _ = _run(_task(Mirror(payload, ranges=False), dest))
     assert not ok and "Not enough space" in msg
     assert (tmp_path / "x.iso.part").stat().st_size == 16384
+
+
+# -------------------------------------------------- unfinished downloads
+
+ABOUT = {"key": "arch", "flavor_id": "standard", "display_name": "Arch Linux", "version": "2026.12"}
+
+
+def test_unfinished_downloads_are_listed_with_what_they_are(tmp_path):
+    _interrupted(tmp_path, _iso_bytes(), about=ABOUT)
+    (tmp_path / "older.iso.part").write_bytes(b"x" * 700)       # by a VEIM without records
+    for other in ("notes.txt.part", "._x.iso.part", "whole.iso", "empty.iso.part",
+                  "half.iso.crdownload"):
+        (tmp_path / other).write_bytes(b"" if other.startswith("empty") else b"x")
+
+    older, ours = downloader.find_partials(str(tmp_path))
+    assert (older.filename, older.size_bytes, older.total_bytes, older.key, older.url) == \
+        ("older.iso", 700, 0, "", "")
+    assert ours.path == str(tmp_path / "x.iso.part")
+    assert (ours.filename, ours.size_bytes, ours.total_bytes) == ("x.iso", 16384, 40000)
+    assert {k: getattr(ours, k) for k in ABOUT} == ABOUT
+    assert ours.url == "https://mirror.example/x.iso"
+    assert downloader.find_partials(str(tmp_path / "missing")) == []
+
+
+@pytest.mark.parametrize("record", ["", "[]", '{"total": "x", "version": null, "written": -1}'])
+def test_a_damaged_record_is_not_trusted(tmp_path, record):
+    (tmp_path / "x.iso.part").write_bytes(b"x" * 700)
+    (tmp_path / "x.iso.meta.part").write_text(record)
+    found, = downloader.find_partials(str(tmp_path))
+    assert (found.total_bytes, found.version) == (0, "")
+    payload = _iso_bytes()
+    assert _run(_task(Mirror(payload), tmp_path / "x.iso"))[0]
+    assert (tmp_path / "x.iso").read_bytes() == payload
+
+
+def test_the_download_of_a_running_task_is_not_listed_or_discarded(tmp_path):
+    task, gate = _held(tmp_path)
+    try:
+        assert downloader.find_partials(str(tmp_path)) == []
+        partial = downloader.Partial(path=task.part_path, filename="x.iso", size_bytes=10)
+        assert "being downloaded" in downloader.discard_partial(partial)
+        assert os.path.exists(task.part_path)
+    finally:
+        gate.set()
+    assert task.done.wait(10)
+
+
+def test_discarding_removes_the_record_too(tmp_path):
+    _interrupted(tmp_path, _iso_bytes())
+    partial, = downloader.find_partials(str(tmp_path))
+    assert downloader.discard_partial(partial) == ""
+    assert _left(tmp_path) == []
+    assert downloader.discard_partial(partial) == "", "gone already is as good"
+
+
+def test_a_partial_file_that_cannot_be_deleted_says_so_and_stays_listed(tmp_path, monkeypatch):
+    _interrupted(tmp_path, _iso_bytes(), about=ABOUT)
+    partial, = downloader.find_partials(str(tmp_path))
+
+    def refuse(path):
+        raise PermissionError(errno.EACCES, "Permission denied")
+    monkeypatch.setattr(downloader.os, "remove", refuse)
+    assert downloader.discard_partial(partial) == "Could not delete x.iso.part: Permission denied"
+    assert downloader.find_partials(str(tmp_path)) == [partial]
