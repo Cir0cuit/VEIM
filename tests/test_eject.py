@@ -399,9 +399,43 @@ def test_linux_tells_an_sd_card_from_soldered_storage(linux, kind, expected):
 
 def test_linux_unmounts_every_partition_then_switches_off(linux):
     linux.mount("8:18", "/media/me/VTOYEFI", "/dev/sdb2")
-    assert eject._linux_eject("sdb", "/media/me/VTOYEFI") == ""
-    # The opened one first.
+    assert eject._linux_eject("sdb", VENTOY) == ""
+    # The opened one last.
     assert linux.commands == [("unmount", "sdb2"), ("unmount", "sdb1"), ("power-off", "sdb")]
+
+
+@pytest.mark.parametrize("busy", ["sdb1", "sdb2"])
+def test_linux_can_try_again_whichever_partition_was_in_use(linux, busy):
+    linux.mount("8:18", "/media/me/VTOYEFI", "/dev/sdb2")
+    linux.answers[("unmount", busy)] = (1, BUSY)
+    assert eject._linux_eject("sdb", VENTOY) == eject.IN_USE
+    assert eject._linux_disk(VENTOY) == "sdb"       # still open in VEIM
+    linux.answers.clear()
+    assert eject._linux_eject("sdb", VENTOY) == ""
+    assert linux.commands[-1] == ("power-off", "sdb")
+
+
+def test_linux_gives_up_on_a_mount_that_stays(linux, monkeypatch):
+    commands = []
+
+    def run(command, timeout):
+        commands.append(command)
+        assert len(commands) < 5, "unmounts without end"
+        return 0, ""
+
+    monkeypatch.setattr(eject, "_run", run)
+    assert eject._linux_eject("sdb", VENTOY) == eject.REFUSED
+
+
+def test_linux_does_not_call_a_drive_released_that_was_mounted_again(linux, monkeypatch):
+    def run(command, timeout):
+        if command[1] == "power-off":
+            linux.mount("8:17", "/media/me/My\\040Ventoy", "/dev/sdb1")
+            return 1, "Error powering off drive"
+        return linux.run(command, timeout)
+
+    monkeypatch.setattr(eject, "_run", run)
+    assert eject._linux_eject("sdb", VENTOY) == eject.IN_USE
 
 
 def test_linux_leaves_a_built_in_reader_switched_on(linux):
@@ -418,8 +452,9 @@ BUSY = "Error unmounting /dev/sdb1: GDBus.Error:org.freedesktop.UDisks2.Error.De
     ("unmount", "sdb1", (None, ""), eject.STILL_WRITING),
     ("unmount", "sdb1", (1, "UDisks2.Error.NotAuthorizedCanObtain: Not authorized"), eject.NOT_ALLOWED),
     ("unmount", "sdb1", (1, "Error connecting to the udisks daemon"), eject.REFUSED),
-    ("power-off", "sdb", (1, "Error opening /dev/sdb for fsync: Device or resource busy"), eject.IN_USE),
-    ("power-off", "sdb", (None, ""), eject.STILL_WRITING),
+    ("power-off", "sdb", (1, "Error opening /dev/sdb for fsync: Device or resource busy"),
+     eject.NOT_SWITCHED_OFF),
+    ("power-off", "sdb", (None, ""), eject.NOT_SWITCHED_OFF),
     # Everything is unmounted by then, and so safe to unplug.
     ("power-off", "sdb", (1, "UDisks2.Error.NotAuthorized: Not authorized"), ""),
     ("power-off", "sdb", (1, "No usb device"), ""),

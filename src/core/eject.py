@@ -29,7 +29,9 @@ REFUSED = "The system did not release the drive. Close the programs that use it 
 NOT_ALLOWED = ("The system does not allow VEIM to eject this drive. "
                "Eject it with your system's own command.")
 STILL_WRITING = "The drive is not finished yet. Leave it plugged in and try again in a moment."
-GONE = "The drive is no longer connected."
+NOT_SWITCHED_OFF = ("Everything is written, but the system or another program is still using the "
+                    "drive. Close what uses it, wait a minute, then unplug the drive.")
+GONE = "The drive is no longer there, or it has already been ejected."
 
 # How long a drive in use is tried again: a virus scanner or a thumbnailer
 # looking at what was just written is done within that.
@@ -482,12 +484,14 @@ def _is_sd_card(disk: str) -> bool:
 def _linux_eject(disk: str, path: str) -> str:
     """Unmount everything on the disk, then switch it off."""
     here = _real(path)
+    opened = {name for name, mount in _mounted_on(disk) if mount.point == here}
     while True:
         mounted = list(_mounted_on(disk))
         if not mounted:
             break
-        # The opened one first: if that is in use, nothing has been touched.
-        partition = min(mounted, key=lambda item: item[1].point != here)[0]
+        # The opened one last: while any is in use, the drive then stays open in
+        # VEIM and can be tried again.
+        partition = min((name for name, _ in mounted), key=lambda name: name in opened)
         answer = _retry(lambda: _udisks("unmount", partition))
         if answer:
             return answer
@@ -499,9 +503,11 @@ def _linux_eject(disk: str, path: str) -> str:
         # until the next start.
         return ""
     answer = _retry(lambda: _udisks("power-off", disk))
+    if answer and any(_mounted_on(disk)):
+        return IN_USE       # mounted again in the meantime
     # Unmounted, everything has been written. Not being able to switch the
     # drive off as well does not make it unsafe to unplug.
-    return answer if answer in (IN_USE, STILL_WRITING) else ""
+    return NOT_SWITCHED_OFF if answer in (IN_USE, STILL_WRITING) else ""
 
 
 def _udisks(action: str, name: str) -> str:
