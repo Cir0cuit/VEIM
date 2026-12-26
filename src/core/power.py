@@ -1,8 +1,9 @@
 """Keeping the computer awake while downloads run.
 
 Only the system's own idle sleep is held back: the display still turns off, and
-closing the lid or choosing Sleep is left to the user. Each platform's request
-is tied to this process, so it ends with VEIM even when VEIM crashes.
+closing the lid or choosing Sleep is left to the user, except on some Linux
+desktops (see _linux_command). Each platform's request is tied to this process,
+so it ends with VEIM even when VEIM crashes.
 """
 import os
 import shutil
@@ -89,10 +90,16 @@ def _stop(process) -> None:
 def _linux_command(env: Dict[str, str]) -> List[str]:
     """The desktop's own inhibitor where there is one, else logind's.
 
-    GNOME and KDE take "do not suspend by yourself" as a request of its own.
-    logind knows only a lock on all sleep, which also refuses the user's own
-    Suspend until the downloads end, and its "idle" lock is no way around that:
-    KDE keeps the display on for it, and GNOME does not look at it.
+    KDE and the desktops with GNOME's session interface (Cinnamon and MATE have
+    kept it) take "do not suspend by yourself" as a request of its own, and
+    Cinnamon and MATE look at nothing else before they suspend.
+
+    logind, for everything else, knows only a lock on all sleep. From systemd
+    257 on that also refuses the user's own Suspend until the downloads end.
+    Before, it does not stop a suspend the same user's desktop asks for, so
+    there Xfce, set to suspend when idle, still does. Xfce has an inhibitor of
+    its own, but that one keeps the display on. So does logind's "idle" lock on
+    KDE, and GNOME does not look at it.
     """
     watch = ["sh", "-c", WATCH_VEIM, "veim", str(os.getpid())]
     logind = ["--what=sleep", "--who=VEIM", f"--why={REASON}", "--mode=block"]
@@ -100,9 +107,11 @@ def _linux_command(env: Dict[str, str]) -> List[str]:
     choices = []
     if "KDE" in desktops:
         choices.append(["kde-inhibit", "--power"])
-    if "GNOME" in desktops:
-        choices.append(["gnome-session-inhibit", "--inhibit", "suspend",
-                        "--app-id", "veim", "--reason", REASON])
+    if {"GNOME", "X-CINNAMON", "MATE"} & set(desktops):
+        # The same program twice: either one works on all three.
+        for tool in ("gnome-session-inhibit", "mate-session-inhibit"):
+            choices.append([tool, "--inhibit", "suspend",
+                            "--app-id", "veim", "--reason", REASON])
     choices.append(["systemd-inhibit"] + logind)
     choices.append(["elogind-inhibit"] + logind)
     path = env.get("PATH") or os.defpath
