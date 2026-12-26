@@ -7,6 +7,7 @@ import os
 import plistlib
 import struct
 import subprocess
+from types import SimpleNamespace
 
 import pytest
 
@@ -144,7 +145,8 @@ def test_what_is_no_device_is_unknown(sysfs):
 
 @pytest.fixture
 def diskutil(monkeypatch, tmp_path):
-    """diskutil's answer, and how often it was asked."""
+    """diskutil's answer, how often it was asked, and the folder standing in
+    for /Volumes."""
     answer = {"AllDisksAndPartitions": [
         {"DeviceIdentifier": "disk0", "Partitions": [
             {"DeviceIdentifier": "disk0s1", "Size": 500 * MIB, "VolumeName": "EFI"},
@@ -164,28 +166,59 @@ def diskutil(monkeypatch, tmp_path):
 
     monkeypatch.setattr(dl.subprocess, "run", run)
     monkeypatch.setattr(dl.platform, "system", lambda: "Darwin")
-    monkeypatch.setattr(dl.os, "listdir", lambda path: ["Relabelled"])
-    monkeypatch.setattr(dl, "_diskutil_answer", (None, []))
-    return asked
+    volumes = tmp_path / "Volumes"
+    (volumes / "Relabelled").mkdir(parents=True)
+    monkeypatch.setattr(dl, "VOLUMES", str(volumes))
+    monkeypatch.setattr(dl, "_diskutil", dl._Diskutil())
+    return SimpleNamespace(asked=asked, volumes=volumes)
 
 
-def test_a_mac_is_asked_once_for_as_long_as_the_drives_stay(diskutil, tmp_path):
-    root = str(tmp_path)
+def test_a_mac_is_asked_once_for_all_of_its_volumes(diskutil):
     for _ in range(3):
-        assert inspect(root, "/dev/disk4s1") == dl.DiskFacts(frozenset({"disk4"}), True, None)
-    assert len(diskutil) == 1
+        assert inspect("/x", "/dev/disk4s1") == dl.DiskFacts(frozenset({"disk4"}), True, None)
+        assert inspect("/x", "/dev/disk0s2").ventoy is False
+        assert inspect("/x", "/dev/disk5").ventoy is False
+        assert inspect("/x", "/dev/disk3s1s1") == dl.DiskFacts(frozenset({"disk3"}), None, None)
 
-    assert inspect(root, "/dev/disk0s2").ventoy is False
-    assert inspect(root, "/dev/disk5").ventoy is False
-    assert inspect(root, "/dev/disk3s1s1") == dl.DiskFacts(frozenset({"disk3"}), None, None)
+    assert len(diskutil.asked) == 1
 
 
-def test_a_diskutil_that_hangs_or_fails_is_no_answer(diskutil, tmp_path, monkeypatch):
+def test_a_mac_is_asked_again_when_a_volume_comes_or_is_swapped(diskutil):
+    inspect("/x", "/dev/disk4s1")
+    (diskutil.volumes / "Second").mkdir()
+    inspect("/x", "/dev/disk4s1")
+    assert len(diskutil.asked) == 2
+
+    # Another stick of the same name in its place: only the folder's date tells.
+    dated = os.stat(diskutil.volumes).st_mtime_ns + 10 ** 9
+    os.utime(diskutil.volumes, ns=(dated, dated))
+    inspect("/x", "/dev/disk4s1")
+    assert len(diskutil.asked) == 3
+
+
+def test_a_diskutil_that_fails_is_asked_again_but_not_at_every_look(diskutil, monkeypatch):
+    """Slow for a moment, it must not hide a stick for good; hanging for good,
+    it must not hold the window up at every look."""
+    now = [1000.0]
+    monkeypatch.setattr(dl.time, "monotonic", lambda: now[0])
+    answers, tried = dl.subprocess.run, []
+
     def hang(command, timeout, **kwargs):
+        tried.append(timeout)
         raise subprocess.TimeoutExpired(command, timeout)
     monkeypatch.setattr(dl.subprocess, "run", hang)
 
-    assert inspect(str(tmp_path), "/dev/disk4s1").ventoy is None
+    for _ in range(300):        # ten minutes of looking every other second
+        assert inspect("/x", "/dev/disk4s1").ventoy is None
+        assert inspect("/x", "/dev/disk5").ventoy is None
+        now[0] += 2
+    assert 5 <= len(tried) <= 8 and max(tried) <= 1
+
+    monkeypatch.setattr(dl, "_diskutil", dl._Diskutil())
+    inspect("/x", "/dev/disk4s1")
+    monkeypatch.setattr(dl.subprocess, "run", answers)
+    now[0] += dl.DISKUTIL_RETRY
+    assert inspect("/x", "/dev/disk4s1").ventoy is True
 
 
 def test_nothing_about_a_disk_is_ever_raised(monkeypatch):

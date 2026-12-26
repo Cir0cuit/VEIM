@@ -18,8 +18,9 @@ import plistlib
 import re
 import struct
 import subprocess
+import time
 from dataclasses import dataclass
-from typing import FrozenSet, List, NamedTuple, Optional, Tuple
+from typing import FrozenSet, List, NamedTuple, Optional
 
 from src.core import browser
 from src.core.logger import log
@@ -31,7 +32,9 @@ SYS_BLOCK = "/sys/class/block"
 BY_LABEL = "/dev/disk/by-label"
 SECTOR = 512                        # what sysfs counts in, whatever the disk uses
 
-DISKUTIL_TIMEOUT = 3
+VOLUMES = "/Volumes"                # where macOS mounts what is plugged in
+DISKUTIL_TIMEOUT = 1
+DISKUTIL_RETRY = 5                  # seconds, doubled with every failure in a row
 
 
 class Partition(NamedTuple):
@@ -69,7 +72,7 @@ def inspect(root: str, device: str) -> DiskFacts:
         if system == "Linux":
             return _inspect_linux(device)
         if system == "Darwin":
-            return _inspect_macos(root, device)
+            return _inspect_macos(device)
     except Exception as e:
         log.debug(f"Could not read the disk layout under {root}: {e}")
     return DiskFacts()
@@ -247,7 +250,16 @@ def _inspect_linux(device: str) -> DiskFacts:
 
 # --- macOS -------------------------------------------------------------------
 
-_diskutil_answer: Tuple[object, List[dict]] = (None, [])
+@dataclass
+class _Diskutil:
+    """What diskutil last said, and for which set of volumes."""
+    volumes: object = None
+    disks: Optional[List[dict]] = None      # None: it has not answered
+    failures: int = 0
+    ask_again: float = 0.0
+
+
+_diskutil = _Diskutil()
 
 
 def _macos_disk(device: str) -> FrozenSet[str]:
@@ -256,22 +268,32 @@ def _macos_disk(device: str) -> FrozenSet[str]:
     return frozenset([match.group(1)]) if match else frozenset()
 
 
-def _diskutil_list(key: object) -> List[dict]:
-    """Every disk and its partitions, asked for again only when `key` differs
-    from the last time: it starts a program, and the drive a library is on is
-    looked at every few seconds."""
-    global _diskutil_answer
-    if _diskutil_answer[0] != key:
-        disks = []
+def _diskutil_list() -> List[dict]:
+    """Every disk and its partitions; [] when diskutil does not say.
+
+    It starts a program while the window waits, and the drive a library is on
+    is looked at every few seconds. So one answer serves every volume until one
+    comes or goes, and one that failed - it can be slow just after a stick was
+    plugged in - is asked for again only after a while, longer each time.
+    """
+    global _diskutil
+    # Mounting and ejecting make and remove a folder in /Volumes, which dates
+    # it: also when a stick is swapped for another one of the same name.
+    volumes = (os.stat(VOLUMES).st_mtime_ns, sorted(os.listdir(VOLUMES)))
+    if volumes != _diskutil.volumes:
+        _diskutil = _Diskutil(volumes)
+    known = _diskutil
+    if known.disks is None and time.monotonic() >= known.ask_again:
         try:
             answer = subprocess.run(
                 ["/usr/sbin/diskutil", "list", "-plist"], capture_output=True,
                 timeout=DISKUTIL_TIMEOUT, check=True, env=browser.system_environment())
-            disks = plistlib.loads(answer.stdout).get("AllDisksAndPartitions", [])
+            known.disks = plistlib.loads(answer.stdout)["AllDisksAndPartitions"]
         except Exception as e:
             log.debug(f"diskutil did not answer: {e}")
-        _diskutil_answer = (key, disks)
-    return _diskutil_answer[1]
+            known.ask_again = time.monotonic() + DISKUTIL_RETRY * 2 ** known.failures
+            known.failures += 1
+    return known.disks or []
 
 
 def parse_diskutil(disks: List[dict], own: str) -> Optional[bool]:
@@ -289,9 +311,8 @@ def parse_diskutil(disks: List[dict], own: str) -> Optional[bool]:
     return None
 
 
-def _inspect_macos(root: str, device: str) -> DiskFacts:
+def _inspect_macos(device: str) -> DiskFacts:
     disks = _macos_disk(device)
     if not disks:
         return DiskFacts()
-    key = (device, os.stat(root).st_dev, tuple(sorted(os.listdir("/Volumes"))))
-    return DiskFacts(disks, parse_diskutil(_diskutil_list(key), os.path.basename(device)))
+    return DiskFacts(disks, parse_diskutil(_diskutil_list(), os.path.basename(device)))
