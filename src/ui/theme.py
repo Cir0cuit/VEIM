@@ -603,6 +603,12 @@ def _component_stylesheet(c: ThemeColors) -> str:
         color: {c.text_muted};
         font-size: 12px;
     }}
+    /* A release that will not fit on the drive: worth noticing, not a fault. */
+    QLabel#rowWarn {{
+        color: {_readable(c.warning, c.row_hover, c.text_primary)};
+        font-size: 12px;
+        font-weight: 600;
+    }}
     QLabel#rowDesc {{
         color: {c.text_secondary};
         font-size: 12px;
