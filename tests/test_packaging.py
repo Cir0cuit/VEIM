@@ -82,6 +82,15 @@ def test_spec_bundles_the_definitions_and_what_they_import():
     assert "html.parser" in namespace["STDLIB"], "the allowlist the spec reads is there"
 
 
+def test_an_installed_package_carries_every_asset_the_app_reads():
+    """setuptools leaves out what package-data does not name, and the copy pip
+    then installs has no typeface or logos."""
+    named = read(ROOT, "pyproject.toml").split("[tool.setuptools.package-data]")[1].split("[")[1]
+    assets = os.path.join(ROOT, "src", "assets")
+    for folder in os.listdir(assets):
+        assert f'"assets/{folder}/*"' in named, folder
+
+
 def test_every_distribution_ships_a_logo():
     """Fetching these on first run left rows blank until fifty requests
     finished, and blank for good without a network."""

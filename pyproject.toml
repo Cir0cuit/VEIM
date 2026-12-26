@@ -44,7 +44,7 @@ packages = ["src", "src.core", "src.ui"]
 py-modules = ["main"]
 
 [tool.setuptools.package-data]
-"src" = ["assets/icons/*", "assets/branding/*"]
+"src" = ["assets/icons/*", "assets/branding/*", "assets/fonts/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
