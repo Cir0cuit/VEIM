@@ -4,16 +4,21 @@ VEIM - Ventoy Easy ISO Manager
 
 Keeps the Linux distributions and bootable utilities on a Ventoy USB drive
 up to date.
+
+    veim                the app
+    veim --version      print the version
+    veim --self-test    build every screen without showing one, and exit with
+                        0 when nothing failed, 1 when something did
 """
 import ctypes
+import logging
 import os
+import shutil
 import sys
+import tempfile
 
-from PySide6.QtWidgets import QApplication
-from src.ui.app import VEIMMainWindow
-from src.core.branding import app_icon, claim_taskbar_identity, load_fonts
 from src import __version__
-from src.core import definitions
+from src.core import definitions, logger, paths
 from src.core.logger import log
 
 # What Qt's xcb platform plugin loads beyond libxcb itself, and what stock
@@ -46,36 +51,170 @@ def missing_xcb_libraries(env=os.environ, platform=sys.platform, load=ctypes.CDL
     return missing
 
 
-def main():
-    # First: the check for newer definitions then has the whole of startup,
-    # and the time spent choosing a drive, to finish in.
-    definitions.start()
-    log.info(f"Starting VEIM {__version__}")
+def say(text: str) -> None:
+    """Print, also from the windowed Windows build, which starts without a
+    terminal of its own but may have been started from one."""
+    if sys.stdout is not None:
+        print(text, flush=True)
+    elif sys.platform == "win32" and ctypes.windll.kernel32.AttachConsole(-1):
+        try:
+            with open("CONOUT$", "w", encoding="utf-8") as console:
+                console.write(text + "\n")
+        except OSError:
+            pass
+
+
+def create_application():
+    """The QApplication, dressed the way every window of VEIM expects it."""
+    from PySide6.QtCore import QSysInfo, qVersion
+    from PySide6.QtWidgets import QApplication
+    from src.core.branding import app_icon, claim_taskbar_identity, load_fonts
+
+    copy = "installed" if paths.is_frozen() else "checkout" if paths.is_checkout() else "pip"
+    log.info(f"Starting VEIM {__version__} ({copy}) with Qt {qVersion()}, Python "
+             f"{sys.version.split()[0]} on {QSysInfo.prettyProductName()} "
+             f"{QSysInfo.kernelVersion()} {QSysInfo.currentCpuArchitecture()}")
     missing = missing_xcb_libraries()
     if missing:
         log.error(
             "Qt cannot open a window without these system libraries "
             "(Debian, Ubuntu, Mint / Fedora, Arch, openSUSE): "
             + ", ".join(missing))
-    try:
-        claim_taskbar_identity()
-        app = QApplication(sys.argv)
-        app.setStyle("Fusion")
-        # No setApplicationDisplayName: Qt appends it to every window title,
-        # which reads as "VEIM - Ventoy Easy ISO Manager - VEIM".
-        app.setApplicationName("VEIM")
-        app.setOrganizationName("VEIM")
-        app.setApplicationVersion(__version__)
-        app.setWindowIcon(app_icon())
-        load_fonts()
+    claim_taskbar_identity()
+    app = QApplication(sys.argv)
+    app.setStyle("Fusion")
+    # No setApplicationDisplayName: Qt appends it to every window title,
+    # which reads as "VEIM - Ventoy Easy ISO Manager - VEIM".
+    app.setApplicationName("VEIM")
+    app.setOrganizationName("VEIM")
+    app.setApplicationVersion(__version__)
+    app.setWindowIcon(app_icon())
+    load_fonts()
+    return app
 
+
+def show_error(headline: str) -> None:
+    """The one message about an error nothing caught, naming the log."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication, QMessageBox
+
+    box = QMessageBox(QApplication.activeWindow())
+    box.setIcon(QMessageBox.Icon.Warning)
+    box.setWindowTitle("VEIM")
+    box.setText(headline)
+    box.setInformativeText(f"The details are in the log:\n{logger.log_file()}" if logger.log_file()
+                           else "The log could not be written, so there are no details.")
+    box.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+    box.exec()
+
+
+def report_error() -> None:
+    """Called for the first uncaught error on the UI thread."""
+    from PySide6.QtCore import QThread, QTimer
+    from PySide6.QtWidgets import QApplication
+
+    if QApplication.instance() is None:
+        return
+    if QThread.currentThread().loopLevel():
+        # Not from in here: the error may have come out of a paint event, and
+        # a window opened in the middle of one brings Qt down.
+        QTimer.singleShot(0, lambda: show_error(
+            "Something went wrong, and what you just did may not have worked."))
+    else:
+        show_error("VEIM could not start.")
+
+
+def self_test() -> bool:
+    """Whether this build can do what every start needs.
+
+    A bundle can lack a module, a logo or a typeface that the source it was
+    built from has, and dies only on the machine of whoever installs it. This
+    builds each screen, offscreen and without the network, a real drive or
+    anything of the user's.
+    """
+    folder = tempfile.mkdtemp(prefix="veim_self_test_")
+    drive = os.path.join(folder, "drive")
+    os.makedirs(drive)
+    paths.isolate(os.path.join(folder, "user"))
+    os.environ["QT_QPA_PLATFORM"] = "offscreen"
+
+    problems = []
+    watcher = logging.Handler(logging.CRITICAL)
+    watcher.emit = lambda record: problems.append(record.getMessage())
+    log.addHandler(watcher)
+    app = window = None
+    try:
+        app = create_application()
+        from PySide6.QtGui import QFontDatabase
+        from src.core import app_update
+        from src.core.branding import FONT_FAMILY
+        from src.core.drive import DriveDetector
+        from src.core.icons import icon_manager
+        from src.ui.app import VEIMMainWindow
+
+        try:
+            definitions.get()
+        except RuntimeError:
+            # A copy from pip has none until its first check has downloaded some.
+            definitions.sync()
+        recipes = definitions.registry().get_all_recipes()
+        for recipe in recipes:
+            if icon_manager.get_pixmap(recipe.key) is None:
+                problems.append(f"no logo for {recipe.name}")
+        if FONT_FAMILY not in QFontDatabase.families():
+            problems.append(f"the typeface {FONT_FAMILY} did not load")
+        if app.windowIcon().isNull():
+            problems.append("the window icon did not load")
+
+        app_update.snooze()     # no question to GitHub, and no dialog
+        DriveDetector.get_drives = staticmethod(lambda: [DriveDetector.inspect_path(drive)])
         window = VEIMMainWindow()
         window.show()
-
-        sys.exit(app.exec())
+        app.processEvents()
+        window.show_workspace(drive)
+        for _ in range(10):
+            app.processEvents()
+        if window.grab().isNull():
+            problems.append("the window painted nothing")
     except Exception as e:
-        log.exception(f"Unhandled exception in VEIM: {e}")
-        raise
+        log.exception(f"The self-test stopped: {e}")
+        problems.append(f"{type(e).__name__}: {e}")
+    finally:
+        log.removeHandler(watcher)
+        if window is not None:
+            window.close()
+        shutil.rmtree(folder, ignore_errors=True)
+
+    for problem in problems:
+        log.error(f"Self-test: {problem}")
+    result = "failed" if problems else f"passed, {len(recipes)} catalog entries"
+    log.info(f"Self-test of VEIM {__version__} {result}")
+    say("\n".join([f"VEIM {__version__} self-test {result}", *problems]))
+    return not problems
+
+
+def main():
+    arguments = sys.argv[1:]
+    if "--version" in arguments:
+        say(f"VEIM {__version__}")
+        return
+    logger.open_log_file()
+    if "--self-test" in arguments:
+        logger.catch_uncaught()
+        sys.exit(0 if self_test() else 1)
+    logger.catch_uncaught(report_error)
+
+    # First: the check for newer definitions then has the whole of startup,
+    # and the time spent choosing a drive, to finish in. Everything that takes
+    # time to import comes after it.
+    definitions.start()
+    app = create_application()
+
+    from src.ui.app import VEIMMainWindow
+    window = VEIMMainWindow()
+    window.show()
+    sys.exit(app.exec())
+
 
 if __name__ == "__main__":
     main()
