@@ -876,6 +876,71 @@ def test_an_old_iso_that_stays_in_use_fails_and_keeps_the_download(tmp_path, in_
     assert len(mirror.asked) == 1
 
 
+@pytest.mark.parametrize("archive, mode", [("", "wb"), ("", "rb"), ("zip", "rb")],
+                         ids=["writing", "checking", "unpacking"])
+def test_a_partial_file_in_use_is_waited_for(tmp_path, monkeypatch, archive, mode):
+    """A scanner opens a file right after it was closed."""
+    payload = _iso_bytes()
+    body = _zipped(payload) if archive else payload
+    refused = []
+
+    def held(path, how="r", **kw):
+        if str(path).endswith("x.iso.part") and how == mode and len(refused) < 2:
+            refused.append(how)
+            raise OSError(errno.EBUSY, "in use")
+        return open(path, how, **kw)
+    monkeypatch.setattr(downloader, "open", held, raising=False)
+    mirror = Mirror(body)
+    ok, _, said = _run(_task(mirror, tmp_path / "x.iso", archive=archive))
+    assert ok and len(refused) == 2
+    assert (tmp_path / "x.iso").read_bytes() == payload
+    assert "Waiting for another program to close the file…" in [note for note, _ in said]
+    assert len(mirror.asked) == 1
+
+
+@pytest.mark.skipif(os.name != "nt", reason="how Windows refuses")
+def test_a_file_another_program_holds_open_on_windows(tmp_path, monkeypatch):
+    """Python's open() says "Permission denied" for it and nothing more."""
+    import ctypes
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.restype = ctypes.c_void_p
+    payload = _iso_bytes()
+    dest = _interrupted(tmp_path, payload)
+    part = str(tmp_path / "x.iso.part")
+    read, no_sharing, open_existing = 0x80000000, 0, 3
+    handle = ctypes.c_void_p(kernel32.CreateFileW(part, read, no_sharing, None,
+                                                  open_existing, 0, None))
+    try:
+        with monkeypatch.context() as m:
+            m.setattr(downloader, "IN_USE_PATIENCE_SECONDS", 0.05)
+            ok, msg, _ = _run(_task(Mirror(payload), dest))
+            assert not ok and "in use by another program" in msg
+        task = _task(Mirror(payload), dest)
+        task.start_async()
+        _wait_for(lambda: task.note.startswith("Waiting for another program"))
+    finally:
+        kernel32.CloseHandle(handle)
+    assert task.done.wait(10)
+    assert dest.read_bytes() == payload
+
+
+@pytest.mark.skipif(os.name != "nt", reason="how Windows refuses")
+@pytest.mark.parametrize("code, message", [
+    (19, "The drive is write-protected."),
+    (5, "Could not write to the drive: Permission denied"),
+], ids=["write-protected", "no-access"])
+def test_a_file_that_may_not_be_written_is_not_waited_for(tmp_path, monkeypatch, code, message):
+    def refuse(path, mode="r", **kw):
+        if mode == "wb":
+            downloader._crt._set_doserrno(code)
+            raise PermissionError(errno.EACCES, "Permission denied", path)
+        return open(path, mode, **kw)
+    monkeypatch.setattr(downloader, "open", refuse, raising=False)
+    ok, msg, said = _run(_task(Mirror(_iso_bytes()), tmp_path / "x.iso"))
+    assert not ok and msg == message
+    assert not any("Waiting" in note for note, _ in said)
+
+
 # -------------------------------------------------------- flush, then rename
 
 @pytest.fixture

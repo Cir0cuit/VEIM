@@ -7,6 +7,7 @@ image is never replaced by something that did not pass its checks, and once
 every byte has arrived no error leads to another download of the same bytes.
 """
 import contextlib
+import ctypes
 import email.utils
 import errno
 import hashlib
@@ -23,7 +24,7 @@ import zipfile
 import zlib
 from collections import deque
 from dataclasses import dataclass
-from typing import Callable, Dict, Iterable, Iterator, List, Optional
+from typing import Callable, Dict, Iterable, Iterator, List, Optional, TypeVar
 from urllib.parse import urlparse
 
 import requests
@@ -80,6 +81,8 @@ IN_USE_PATIENCE_SECONDS = 10
 # leaves both alone.
 PART_SUFFIX = ".part"
 META_SUFFIX = ".meta.part"
+
+T = TypeVar("T")
 
 _lock = threading.Lock()        # guards the two dicts below and each task's flags
 
@@ -391,9 +394,31 @@ def describe_failure(exc: Exception, url: str = "") -> str:
 
 def _is_in_use(exc: OSError) -> bool:
     """Whether a file could not be opened or replaced because a program has
-    it open, which passes. Off Windows, being refused is about permissions."""
-    return (getattr(exc, "winerror", None) in (5, 32, 33)
+    it open, which passes. Being refused access is about permissions, except
+    that Windows says the same when the file to be replaced is open."""
+    code = getattr(exc, "winerror", None)
+    return (code in (32, 33) or (code == 5 and exc.filename2 is not None)
             or exc.errno in (errno.EBUSY, errno.ETXTBSY))
+
+
+# The C library behind open() on Windows.
+_crt = ctypes.CDLL("ucrtbase") if os.name == "nt" else None
+
+
+def _open(path: str, mode: str):
+    """open(), with the reason Windows gave when it fails. Python passes on
+    only what the C library makes of it, which is "Permission denied" for a
+    file in use and for a write-protected drive alike."""
+    if _crt is None:
+        return open(path, mode)
+    _crt._set_doserrno(0)
+    try:
+        return open(path, mode)
+    except OSError as e:
+        code = ctypes.c_ulong()
+        if _crt._get_doserrno(ctypes.byref(code)) or not code.value or e.winerror:
+            raise
+        raise OSError(e.errno, e.strerror, e.filename, code.value) from e
 
 
 def flush_to_drive(f) -> None:
@@ -448,7 +473,7 @@ def sha256_of(path: str, chunk_size: int = BLOCK_BYTES,
     """
     digest = hashlib.sha256()
     read = 0
-    with open(path, "rb") as fh:
+    with _open(path, "rb") as fh:
         _read_past_cache(fh)
         for block in iter(lambda: fh.read(chunk_size), b""):
             digest.update(block)
@@ -461,7 +486,7 @@ def sha256_of(path: str, chunk_size: int = BLOCK_BYTES,
 def looks_like_iso(path: str) -> bool:
     """Whether a file has the volume descriptors of an ISO9660 or UDF image,
     which start at sector 16. An error page saved as .iso does not."""
-    with open(path, "rb") as fh:
+    with _open(path, "rb") as fh:
         fh.seek(16 * 2048)
         descriptors = fh.read(16 * 2048)
     return any(descriptors[at + 1:at + 6] in (b"CD001", b"NSR02", b"NSR03")
@@ -488,8 +513,8 @@ def extract_iso_from_zip(zip_path: str, dest_path: str,
     """
     digest = hashlib.sha256()
     written = unflushed = 0
-    with zipfile.ZipFile(zip_path) as archive:
-        with archive.open(_image_in(archive)) as src, open(dest_path, "wb") as out:
+    with _open(zip_path, "rb") as packed, zipfile.ZipFile(packed) as archive:
+        with archive.open(_image_in(archive)) as src, _open(dest_path, "wb") as out:
             for block in iter(lambda: src.read(BLOCK_BYTES), b""):
                 out.write(block)
                 digest.update(block)
@@ -935,18 +960,19 @@ class DownloadTask:
             return DriveError(f"Could not {doing} the drive.")
         return DriveError(f"Could not {doing} the drive: {exc.strerror or exc}")
 
-    def _when_free(self, action: Callable[[], None], in_use: str) -> None:
+    def _when_free(self, action: Callable[[], T], doing: str = "write to",
+                   in_use: str = "The partial download is in use by another program. "
+                                 "Close it and try again.") -> T:
         """Do something to a file another program may have open. Antivirus
         lets go within seconds; an emulator has to be closed by the user."""
         deadline = time.monotonic() + IN_USE_PATIENCE_SECONDS
         while True:
             self._check_halted()
             try:
-                action()
-                return
+                return action()
             except OSError as e:
                 if not _is_in_use(e):
-                    raise self._drive_error(e) from e
+                    raise self._drive_error(e, doing) from e
                 if time.monotonic() >= deadline:
                     log.warning(f"Gave up waiting for {self.dest_path}: {e!r}")
                     raise DriveError(in_use) from e
@@ -1344,14 +1370,13 @@ class DownloadTask:
         opened = []
 
         def open_it():
-            f = open(self.part_path, "r+b" if offset else "wb")
+            f = _open(self.part_path, "r+b" if offset else "wb")
             self._opened_part = True
             opened.append(f)
             if offset:
                 f.truncate(offset)
                 f.seek(offset)
-        self._when_free(open_it, "The partial download is in use by another program. "
-                                 "Close it and try again.")
+        self._when_free(open_it)
         try:
             yield opened[-1]
         finally:
@@ -1383,10 +1408,8 @@ class DownloadTask:
         self._resumed = True
         self.downloaded_bytes = self.total_bytes = size
         self._report("Finishing writing to the drive…", "flushing")
-        with self._on_drive():
-            with open(self.part_path, "r+b") as f:
-                f.truncate(size)
-                flush_to_drive(f)
+        with self._open_part(size) as f:
+            self._flush(f)
 
     # ------------------------------------------------- once it is all there
 
@@ -1403,9 +1426,7 @@ class DownloadTask:
         name = os.path.basename(self.dest_path)
         expected = self._expected_digest()
         if not expected and not self.archive and name.lower().endswith(".iso"):
-            with self._on_drive("read from"):
-                genuine = looks_like_iso(self.part_path)
-            if not genuine:
+            if not self._when_free(lambda: looks_like_iso(self.part_path), "read from"):
                 self._discard()
                 raise NotAnImageError(
                     "What the server sent is not an ISO image, so it was discarded. "
@@ -1417,8 +1438,7 @@ class DownloadTask:
             self.digest = self._hash.hexdigest()
             return
         step = self._phase_steps("Verifying the download", "verifying", size)
-        with self._on_drive("read from"):
-            actual = sha256_of(self.part_path, on_block=step)
+        actual = self._when_free(lambda: sha256_of(self.part_path, on_block=step), "read from")
         if expected and actual != expected:
             raise ChecksumError(self._mismatch(expected, actual))
         if expected:
@@ -1447,14 +1467,15 @@ class DownloadTask:
         log.info(f"Successfully finished: {self.dest_path}")
 
     def _unpack(self, target: str) -> None:
+        def unpacked_size() -> int:
+            with _open(self.part_path, "rb") as f, zipfile.ZipFile(f) as archive:
+                return _image_in(archive).file_size
         try:
-            with self._on_drive("read from"):
-                with zipfile.ZipFile(self.part_path) as archive:
-                    size = _image_in(archive).file_size
+            size = self._when_free(unpacked_size, "read from")
             self._check_space(size)
             step = self._phase_steps("Unpacking", "unpacking", size)
-            with self._on_drive():
-                self.digest = extract_iso_from_zip(self.part_path, target, on_block=step)
+            self.digest = self._when_free(
+                lambda: extract_iso_from_zip(self.part_path, target, on_block=step))
         except ArchiveError:
             self._discard()         # it will not get better
             raise
@@ -1478,11 +1499,9 @@ class DownloadTask:
                 os.chmod(self.dest_path, stat.S_IWRITE)
                 os.replace(source, self.dest_path)
 
-        self._when_free(rename, "The old ISO is in use by another program. Close it and "
-                                "start again: what was downloaded is kept."
-                        if os.path.exists(self.dest_path) else
-                        "The new ISO is in use by another program. Close it and start "
-                        "again: what was downloaded is kept.")
+        which = "old" if os.path.exists(self.dest_path) else "new"
+        self._when_free(rename, in_use=f"The {which} ISO is in use by another program. Close "
+                                       f"it and start again: what was downloaded is kept.")
         with _lock:
             # A cancel() that came during the rename came too late, and must
             # not hide that the image is there.
