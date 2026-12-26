@@ -102,7 +102,7 @@ class ListActions:
         return choices, sorted(missing, key=str.casefold)
 
     def _install_listed(self, listed: List[Listed]):
-        """Put these in line, like the rows of Update All."""
+        """Put these in line."""
         if not listed or not self._drive_is_there():
             return
         self.inventory_mgr.load()
@@ -113,4 +113,4 @@ class ListActions:
             recipe = offered(one.key, one.flavor_id)
             ck = self.inventory_mgr._composite_key(one.key, one.flavor_id)
             if recipe and ck not in self.active_tasks and ck not in self.inventory_mgr.items:
-                self._enqueue(recipe, one.flavor_id, ck, unattended=True)
+                self._enqueue(recipe, one.flavor_id, ck)

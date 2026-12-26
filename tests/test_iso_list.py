@@ -9,6 +9,7 @@ from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
 
 from src.core import iso_list
+from src.core.definitions import registry
 from src.core.iso_list import Listed, NotAList
 from src.ui.list_dialog import Choice, ListDialog
 from tests.open_drive import (  # noqa: F401 - fixtures
@@ -153,6 +154,18 @@ def test_a_copy_nobody_manages_and_one_on_its_way(installed, write, chosen_from,
     assert {c.listed.key: c.here for c in offered["choices"]} == {
         "arch": "On its way already", "fedora": "On this drive already, not managed by VEIM"}
     assert list(lib.active_tasks) == [ARCH]
+
+
+def test_what_was_started_while_the_list_was_open_is_not_started_twice(
+        installed, write, chosen_from):
+    lib = installed.library
+
+    def pick(choices):
+        lib._on_catalog_install_request(registry().get_recipe("void"), "base")
+        return [c.listed for c in choices]
+    chosen_from(lib, write({"veim_list": 1, "isos": [
+        edition("void", "base"), edition("arch", "standard")]}), pick)
+    assert list(lib.active_tasks) == ["void::base"] and lib.queue.total == 1
 
 
 def test_a_file_that_is_no_list_is_said(installed, write, chosen_from, told):

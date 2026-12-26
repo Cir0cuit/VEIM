@@ -205,6 +205,30 @@ def test_too_large_for_the_drive(installed, here, monkeypatch):
     assert not card.btn_start.isHidden() and not lib.active_tasks
 
 
+def test_the_drive_is_not_ejected_under_a_copy(installed, here, monkeypatch):
+    held_copies(monkeypatch)
+    installed._can_eject = True
+    installed.refresh_drive()
+    button, lib = installed.sidebar.btn_eject, installed.library
+    lib.add_files([here(WINDOWS_ISO)])
+    assert not button.isEnabled()
+    lib._on_error_slot(next(iter(lib.active_tasks)), "It broke.")
+    assert button.isEnabled()
+
+
+def test_a_failed_copy_does_not_speak_for_the_download_beside_it(installed, here, monkeypatch,
+                                                                 tmp_path):
+    held_copies(monkeypatch)
+    lib = installed.library
+    part = tmp_path / "Managed_ISOs" / f"{FEDORA_ISO}.part"
+    part.write_bytes(b"x" * 100)
+    os.utime(part, (1.7e9, 1.7e9))
+    lib.add_files([here(FEDORA_ISO)])
+    [ck] = lib.active_tasks
+    lib._on_error_slot(ck, "It broke.")
+    assert lib.download_cards[ck].meta.text() == "It broke."
+
+
 def test_nothing_is_added_to_a_drive_whose_list_cannot_be_read(installed, here, told, tmp_path):
     (tmp_path / "Managed_ISOs" / "veim_inventory.json").write_text("{", encoding="utf-8")
     installed.library.add_files([here(FEDORA_ISO)])
@@ -227,6 +251,14 @@ def test_a_drive_whose_isos_are_in_a_folder_of_the_users(open_workspace, here, q
     until_quiet(qapp, lib)
     assert {p.name for p in (tmp_path / "ISO").iterdir()} == {FEDORA_ISO, WINDOWS_ISO}
     assert set(lib.unmanaged_rows) == {f"/ISO/{FEDORA_ISO}", f"/ISO/{WINDOWS_ISO}"}
+
+
+def test_a_folder_of_the_users_that_is_not_there(open_workspace, here, qapp, tmp_path):
+    settings(tmp_path, {"control": [{"VTOY_DEFAULT_SEARCH_ROOT": "/ISO"}]})
+    lib = open_workspace().library
+    lib.add_files([here(WINDOWS_ISO)])
+    until_quiet(qapp, lib)
+    assert (tmp_path / WINDOWS_ISO).exists() and not (tmp_path / "ISO").exists()
 
 
 def test_what_goes_to_the_root_is_added_to_the_users_list_too(open_workspace, here, qapp,
