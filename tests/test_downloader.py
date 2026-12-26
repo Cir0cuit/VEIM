@@ -1468,3 +1468,81 @@ def test_a_partial_file_that_cannot_be_deleted_says_so_and_stays_listed(tmp_path
     monkeypatch.setattr(downloader.os, "remove", refuse)
     assert downloader.discard_partial(partial) == "Could not delete x.iso.part: Permission denied"
     assert downloader.find_partials(str(tmp_path)) == [partial]
+
+
+# ------------------------------------------------- copies of local files
+
+def test_a_local_image_is_copied_checked_and_kept(tmp_path, flushes):
+    payload = _iso_bytes(300_000)
+    source = tmp_path / "mine.iso"
+    source.write_bytes(payload)
+    (tmp_path / "drive").mkdir()
+    task = downloader.CopyTask(str(source), str(tmp_path / "drive" / "x.iso"), about={"key": "arch"})
+    ok, _, said = _run(task)
+    assert ok
+    assert (tmp_path / "drive" / "x.iso").read_bytes() == source.read_bytes() == payload
+    assert task.digest == _sha(payload)
+    assert task.downloaded_bytes == task.total_bytes == len(payload)
+    assert [phase for _, phase in said if phase] == ["flushing", "verifying", "flushing"]
+    assert ("x.iso.part", len(payload)) in flushes.done
+    assert _left(tmp_path / "drive") == ["x.iso"]
+
+
+def test_a_copy_that_differs_from_the_original_is_discarded(tmp_path, monkeypatch):
+    source = tmp_path / "mine.iso"
+    source.write_bytes(_iso_bytes())
+    (tmp_path / "drive").mkdir()
+    monkeypatch.setattr(downloader, "sha256_of", lambda *a, **kw: "0" * 64)
+    ok, msg, _ = _run(downloader.CopyTask(str(source), str(tmp_path / "drive" / "x.iso")))
+    assert not ok and "differs from the original" in msg
+    assert _left(tmp_path / "drive") == []
+    assert source.exists()
+
+
+@pytest.mark.parametrize("end, message", [("stop", "Paused"), ("cancel", "Cancelled by user")])
+def test_an_unfinished_copy_is_not_kept(tmp_path, monkeypatch, end, message):
+    source = tmp_path / "mine.iso"
+    source.write_bytes(_iso_bytes())
+    (tmp_path / "drive").mkdir()
+    task = downloader.CopyTask(str(source), str(tmp_path / "drive" / "x.iso"))
+    monkeypatch.setattr(downloader, "sha256_of", lambda *a, on_block, **kw: on_block(1))
+    task._report = lambda *a, **kw: getattr(task, end)() if "verifying" in a else None
+    assert _run(task)[:2] == (False, message)
+    assert _left(tmp_path / "drive") == []
+
+
+def test_a_copy_shares_the_limits_and_the_guard(tmp_path, monkeypatch):
+    source = tmp_path / "mine.iso"
+    source.write_bytes(_iso_bytes())
+    folder = tmp_path / "drive"
+    folder.mkdir()
+
+    def copy():
+        ok, msg, _ = _run(downloader.CopyTask(str(source), str(folder / "x.iso")))
+        assert not ok
+        return msg
+
+    task, gate = _held(folder)
+    assert "already being downloaded" in copy()
+    gate.set()
+    assert task.done.wait(10)
+    before = (folder / "x.iso").read_bytes()
+
+    with monkeypatch.context() as m:
+        m.setattr(downloader, "max_file_size", lambda f: 1000)
+        assert "FAT32" in copy()
+    with monkeypatch.context() as m:
+        m.setattr(downloader.shutil, "disk_usage", lambda p: (10 ** 9, 0, 1000))
+        assert "Not enough space" in copy()
+    assert (folder / "x.iso").read_bytes() == before
+    assert _left(folder) == ["x.iso"]
+
+
+def test_a_source_that_cannot_be_read_is_named(tmp_path):
+    ok, msg, _ = _run(downloader.CopyTask(str(tmp_path / "gone.iso"), str(tmp_path / "x.iso")))
+    assert not ok and msg.startswith("Could not read gone.iso")
+    here = tmp_path / "here.iso"
+    here.write_bytes(_iso_bytes())
+    ok, msg, _ = _run(downloader.CopyTask(str(here), str(here)))
+    assert not ok and "already in this place" in msg
+    assert here.read_bytes() == _iso_bytes()

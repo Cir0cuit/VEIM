@@ -1499,3 +1499,59 @@ def discard_partial(partial: Partial) -> str:
     if _is_being_written(dest_path):
         return f"{partial.filename} is being downloaded."
     return discard_files(dest_path)
+
+
+class CopyTask(DownloadTask):
+    """Bring in an image that is already on this computer.
+
+    It is flushed and put in place like a download. Reading the source again
+    costs little, so an unfinished copy is not kept and nothing resumes. The
+    copy is always read back and compared with what was read from the source.
+    """
+    _resumes = False
+    _reconnect = "Plug it back in and try again."
+
+    def __init__(self, source_path: str, dest_path: str, about: Optional[dict] = None):
+        super().__init__("", dest_path, about=about)
+        self.source_path = source_path
+
+    @property
+    def stalled_seconds(self) -> float:
+        return 0.0              # there is no server to wait for
+
+    def _receive(self) -> None:
+        name = os.path.basename(self.source_path)
+        try:
+            if os.path.exists(self.dest_path) and os.path.samefile(self.source_path,
+                                                                   self.dest_path):
+                raise DownloadError(f"{name} is already in this place on the drive.")
+            total = os.path.getsize(self.source_path)
+            source = open(self.source_path, "rb")
+        except OSError as e:
+            raise DownloadError(f"Could not read {name}: {e.strerror or e}") from e
+        with source:
+            if not total:
+                raise DownloadError(f"{name} is empty.")
+            self.total_bytes = total
+            self._check_space(total, on_drive=self._size_on_drive())
+            self._store(self._blocks(source, name), 0)
+        if self._size_on_drive() != total:
+            raise DownloadError(f"{name} changed while it was being copied. Try again.")
+
+    @staticmethod
+    def _blocks(source, name: str) -> Iterator[bytes]:
+        try:
+            yield from iter(lambda: source.read(BLOCK_BYTES), b"")
+        except OSError as e:
+            raise DownloadError(f"Could not read {name}: {e.strerror or e}") from e
+
+    def _store(self, chunks: Iterable[bytes], offset: int) -> None:
+        super()._store(chunks, offset)
+        self._source_digest = self._hash.hexdigest()
+
+    def _expected_digest(self) -> str:
+        return self._source_digest
+
+    def _mismatch(self, expected: str, actual: str) -> str:
+        return ("The copy on the drive differs from the original, so it was discarded. "
+                "The drive may be damaged.")
