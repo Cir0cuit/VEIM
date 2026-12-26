@@ -29,6 +29,7 @@ from src.ui.downloading_card import DownloadingCard
 from src.ui.adopt_dialog import AdoptDialog, ADOPT, EXCLUDE, UNDECIDED
 from src.ui.editions import catalog_name, offered
 from src.ui.image_listing import ImageListing
+from src.ui.making_room import MakingRoom
 from src.ui.notices import NoticeBoard
 from src.ui.section_header import SectionHeader
 from src.ui.transfers import Transfers
@@ -45,8 +46,8 @@ class DashboardWorkerBridge(QObject):
     complete_signal = Signal(str, bool, str, object)      # composite_key, success, msg, task
     check_signal = Signal(str, str, str)          # composite_key, version, url
     error_signal = Signal(str, str)               # composite_key, error_msg
-    # composite_key, token, DownloadTask, SpacePlan: the new release fits only
-    # once the old one is gone, and that is the user's call.
+    # composite_key, token, DownloadTask, and a SpacePlan or NoRoom: the new
+    # release does not fit beside the old one.
     space_signal = Signal(str, object, object, object)
 
 
@@ -65,7 +66,7 @@ STOP_SECONDS = 3.0
 CANCEL_SECONDS = 25.0
 
 
-class DashboardView(Transfers, QWidget):
+class DashboardView(Transfers, MakingRoom, QWidget):
     """Library page: new downloads on top, installed ISOs below.
 
     A transfer that replaces an ISO already on the drive is shown on that ISO's
@@ -129,6 +130,10 @@ class DashboardView(Transfers, QWidget):
         # Updates whose old ISO was deleted up front to make room. If one of
         # these fails, there is no ISO left to show a row for.
         self._reclaimed: set = set()
+        # Updates set aside until the others are done, as (token, task, bytes
+        # to write), and those whose old ISO the user has said may go then.
+        self._aside: Dict[str, Tuple[object, DownloadTask, int]] = {}
+        self._agreed: set = set()
         # What opens a window of its own accord does so one at a time: the
         # answer to the first question about space decides what the second has
         # to ask. The others wait here.
@@ -240,6 +245,9 @@ class DashboardView(Transfers, QWidget):
 
         self.lbl_downloads, self.download_layout = section("Downloads")
         self.lbl_installed, self.installed_layout = section("On this drive")
+        self.btn_update_all = make_button("", "primary", self._handle_update_all)
+        self.btn_update_all.hide()
+        self.lbl_installed.add_action(self.btn_update_all)
         # Bootable files VEIM does not keep up to date. They are never checked
         # or updated, but they can still be named, adopted or deleted.
         self.lbl_unmanaged, self.unmanaged_layout = section("Not managed by VEIM")
@@ -409,6 +417,7 @@ class DashboardView(Transfers, QWidget):
                 return
             self._closed = True
         self._to_ask.clear()
+        self._aside.clear()
         self.queue.close()
         QGuiApplication.instance().applicationStateChanged.disconnect(self._on_app_state)
         for timer in (self._tidy_soon, self._tidy_later, self._ask_app_later):
@@ -614,7 +623,13 @@ class DashboardView(Transfers, QWidget):
             manager.set_display_names(names)
             self._note_problem()
 
+    def _sync_update_all(self):
+        waiting = len(self._updatable())
+        self.btn_update_all.setText(f"Update All ({waiting})")
+        self.btn_update_all.setVisible(bool(waiting))
+
     def _refresh_subtitle(self):
+        self._sync_update_all()
         count = len(self.inventory_mgr.items)
         if not count:
             self.subtitle.setText("The list of this drive could not be read"
@@ -629,7 +644,7 @@ class DashboardView(Transfers, QWidget):
         cards = [c for c in self.cards.values() if not c.retired]
         # An update already on its way is being taken, not waiting to be.
         idle = [c for c in cards if not c.is_checking and not c.is_downloading]
-        updates = sum(1 for c in idle if c.update_available)
+        updates = sum(1 for c in idle if c.wants_update)
         failed = sum(1 for c in idle if c.check_failed)
         if any(c.is_checking for c in cards):
             pass        # an answer being re-asked is not one to summarise yet

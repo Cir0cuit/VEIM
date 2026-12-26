@@ -3,7 +3,7 @@ one report that needs a window of its own.
 
 Every question has the harmless answer as its default, and as Escape's.
 """
-from typing import List
+from typing import List, Tuple
 
 from PySide6.QtWidgets import QMessageBox, QWidget
 
@@ -27,6 +27,25 @@ def ask(parent: QWidget, title: str, text: str, detail: str, yes: str, no: str =
     box.setEscapeButton(keep)
     box.exec()
     return box.clickedButton() is agree
+
+
+def in_full(lines: List[str], shown: int = 12) -> str:
+    """One line each, with no more of them than a message box has room for."""
+    more = len(lines) - shown
+    return "\n".join(lines[:shown]) + (f"\n…and {more} more." if more > 0 else "")
+
+
+def ask_reclaim_all(parent: QWidget, updates: List[Tuple[str, str]]) -> bool:
+    """May these old ISOs go before their updates are downloaded? `updates`
+    holds what each is called, and the file with its size."""
+    return ask(
+        parent, "Low space on drive",
+        f"{len(updates)} updates fit only once the ISO they replace is deleted.",
+        in_full([f"{name}: {old}" for name, old in updates])
+        + "\n\nThey are downloaded one at a time, and each old ISO is deleted just before "
+          "its update. If a download then fails or is cancelled, neither the old ISO nor "
+          "the new one is on the drive.",
+        "Delete Old ISOs and Download")
 
 
 def ask_removal(parent: QWidget, name: str, filename: str) -> str:

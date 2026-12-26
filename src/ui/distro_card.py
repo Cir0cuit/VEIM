@@ -139,6 +139,12 @@ class DistroCard(Row):
                 and self._latest_ver.strip() != str(self.item.version).strip())
 
     @property
+    def wants_update(self) -> bool:
+        """There is an update, and the user has not said to leave it."""
+        return (self.update_available and not self.item.held
+                and self._latest_ver.strip() != self.item.skipped_version.strip())
+
+    @property
     def is_up_to_date(self) -> bool:
         """A check answered, and with nothing newer than what is on the drive."""
         return self._answered and not self.update_available

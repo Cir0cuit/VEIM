@@ -13,14 +13,15 @@ from PySide6.QtWidgets import QMessageBox
 
 from src.core.downloader import (
     DownloadTask, describe_failure, free_for_download, probe_size, reserve, too_large_for)
-from src.core.inventory import MANAGED_DIRNAME, InventoryItem
+from src.core.definitions import registry
+from src.core.inventory import MANAGED_DIRNAME
 from src.core.logger import log
 from src.core.recipe_base import DistroRecipe, ScrapeError, is_older
 from src.ui import download_queue, questions
 from src.ui.distro_card import DistroCard
 from src.ui.download_queue import DownloadQueue
 from src.ui.downloading_card import DownloadingCard
-from src.ui.editions import catalog_name
+from src.ui.editions import catalog_name, offered
 from src.ui.explain import explain_lookup
 
 DISCONNECTED = "The drive was disconnected. Plug it back in and try again."
@@ -33,6 +34,11 @@ class SpacePlan:
     free: int           # free bytes, less what other transfers will take
     old_path: str       # the ISO on the drive now
     old_size: int
+
+
+class NoRoom(str):
+    """Why an update does not fit, not even in place of its old ISO. That can
+    change, while others are being downloaded."""
 
 
 def _gb(n: int) -> str:
@@ -83,6 +89,7 @@ class Transfers:
     def _new_queue(self) -> DownloadQueue:
         queue = DownloadQueue(ready=self._drive_is_there, parent=self)
         queue.turns_changed.connect(self._show_turns)
+        queue.only_aside.connect(lambda: self._ask_in_turn(self._settle_aside))
         return queue
 
     def _show_turns(self):
@@ -135,7 +142,25 @@ class Transfers:
             return
         self._enqueue(recipe, flavor_id, ck)
 
-    def _enqueue(self, recipe: DistroRecipe, flavor_id: str, ck: str):
+    def _updatable(self) -> List[str]:
+        """The rows Update All is about."""
+        return [ck for ck, card in self.cards.items()
+                if card.wants_update and not card.is_downloading and not card.is_checking]
+
+    def _handle_update_all(self):
+        if not self._drive_is_there():
+            return
+        self.inventory_mgr.load()       # once for all of them
+        self._refresh_rows()            # which also says so when that failed
+        if self.inventory_mgr.unreadable:
+            return
+        for ck in self._updatable():
+            item = self.cards[ck].item
+            recipe = offered(item.key, item.flavor_id)
+            if recipe:
+                self._enqueue(recipe, item.flavor_id, ck, unattended=True)
+
+    def _enqueue(self, recipe: DistroRecipe, flavor_id: str, ck: str, unattended: bool = False):
         # A failed attempt stays on screen until dismissed. Asking again is a
         # retry, and used to be swallowed because that row still held the key.
         self._remove_download_card(ck)
@@ -158,7 +183,7 @@ class Transfers:
             self._add_download_card(recipe, flavor_id, ck)
 
         self.queue.add(ck, lambda: self._begin(recipe, flavor_id, ck, token),
-                       expected=item.size_bytes if item else 0)
+                       expected=item.size_bytes if item else 0, unattended=unattended)
 
     def _begin(self, recipe: DistroRecipe, flavor_id: str, ck: str, token: object):
         """Its turn has come: find out what the release is, and fetch it."""
@@ -206,8 +231,9 @@ class Transfers:
         old_size = os.path.getsize(old_path) if old_path and os.path.exists(old_path) else 0
         if old_size and needed <= free + old_size:
             return SpacePlan(needed=needed, free=free, old_path=old_path, old_size=old_size)
-        return (f"Not enough space on drive! Required: {_gb(needed)}, "
-                f"Available: {_gb(max(free, 0))}")
+        problem = (f"Not enough space on drive! Required: {_gb(needed)}, "
+                   f"Available: {_gb(max(free, 0))}")
+        return NoRoom(problem) if old_size else problem
 
     def _not_newer(self, ck: str, version: str) -> str:
         """Why `version` is no update for the ISO on the drive, "" when it is.
@@ -266,7 +292,7 @@ class Transfers:
             task._distro_meta = {**about, "filename": fname, "url": info.url,
                                  "sha256": info.sha256}
             plan = self._space_plan(ck, task)
-            if isinstance(plan, str):
+            if isinstance(plan, str) and not isinstance(plan, NoRoom):
                 self._report_setup_error(ck, token, plan)
                 return
             # Started on the UI thread, which is the only one that knows whether
@@ -291,7 +317,8 @@ class Transfers:
         """Where this transfer is shown."""
         return self.download_cards.get(ck) or self._updating_row(ck)
 
-    def _add_download_card(self, recipe: DistroRecipe, flavor_id: str, ck: str):
+    def _add_download_card(self, recipe: DistroRecipe, flavor_id: str,
+                           ck: str) -> DownloadingCard:
         card = DownloadingCard(
             key=recipe.key,
             distro_name=catalog_name(recipe, flavor_id),
@@ -303,6 +330,7 @@ class Transfers:
         self.lbl_downloads.show()
         self.empty_container.hide()
         self.scroll.show()
+        return card
 
     def _remove_download_card(self, ck: str):
         dcard = self.download_cards.pop(ck, None)
@@ -344,12 +372,12 @@ class Transfers:
         needed = getattr(task, "needed_bytes", 0)
         # Another transfer may have been let in since the worker looked.
         plan = self._plan_again(ck, needed) if needed else None
-        if isinstance(plan, str):
-            self._on_error_slot(ck, plan)
-        elif plan is not None:
-            self._on_space_slot(ck, token, task, plan)
-        else:
+        if plan is None:
             self._start(ck, task, needed)
+        elif isinstance(plan, str) and not isinstance(plan, NoRoom):
+            self._on_error_slot(ck, plan)
+        else:
+            self._on_space_slot(ck, token, task, plan)
 
     def _start(self, ck: str, task: DownloadTask, needed: int):
         self.active_tasks[ck] = task
@@ -375,75 +403,6 @@ class Transfers:
             completion_callback=_completed,
         )
         self._ask_about_list(ck, task)
-
-    def _on_space_slot(self, ck: str, token: object, task: DownloadTask, plan: SpacePlan):
-        self._ask_in_turn(lambda: self._make_room(ck, token, task, plan.needed))
-
-    def _make_room(self, ck: str, token: object, task: DownloadTask, needed: int):
-        """Ask whether the old ISO may go first, and start the transfer.
-
-        The plan is made again before the question and before the deletion:
-        with two updates on a full drive, the second old ISO used to be deleted
-        although the first update had taken the room by then.
-        """
-        if not self._may_start(ck, token, task):
-            return
-        plan = self._plan_again(ck, needed)
-        if isinstance(plan, SpacePlan):
-            agreed = self._ask_reclaim(self.inventory_mgr.items[ck], plan)
-            if not self._may_start(ck, token, task):
-                return
-            if not agreed:
-                self._on_error_slot(
-                    ck, f"Not enough space for the new release beside the current one: "
-                        f"{_gb(plan.needed)} needed, {_gb(max(plan.free, 0))} free.")
-                return
-            plan = self._plan_again(ck, needed)
-        if isinstance(plan, str):
-            self._on_error_slot(ck, plan)
-            return
-        if plan is not None:
-            error = self.inventory_mgr.make_room(ck)
-            if error:
-                self._on_error_slot(ck, error)
-                return
-            self._note_problem()
-            self._reclaimed.add(ck)
-        self._start(ck, task, needed)
-        if plan is not None:
-            self._refresh_rows()        # the drive map still has the old ISO
-
-    def _ask_reclaim(self, item: InventoryItem, plan: SpacePlan) -> bool:
-        """Delete the old ISO first, so the new one fits? Its terms are plain:
-        a failed download then leaves neither on the drive."""
-        return questions.ask(
-            self, "Low space on drive",
-            f"Not enough space to download the new {item.display_name} beside the current one.",
-            f"The update needs {_gb(plan.needed)} and the drive has {_gb(max(plan.free, 0))} "
-            f"free. Deleting {item.filename} ({_gb(plan.old_size)}) first would make room.\n\n"
-            "If the download then fails or is cancelled, neither the old ISO nor the "
-            "new one will be on the drive. A failed download keeps its partial file "
-            "and resumes when started again; a cancelled one is discarded.",
-            "Delete Old ISO and Download")
-
-    def _forget_reclaimed(self, ck: str, failure: str = "") -> bool:
-        """After a transfer whose old ISO was deleted up front ended without a
-        new one: the row has no file behind it any more."""
-        if ck not in self._reclaimed:
-            return False
-        item = self.inventory_mgr.items.get(ck)
-        if item is not None:
-            self.inventory_mgr.remove_entry(ck, delete_file=False)
-        if self.inventory_mgr.present():
-            self._reclaimed.discard(ck)     # else set_away() does it, once it is back
-        if failure and item is not None:
-            self._ask_in_turn(lambda: QMessageBox.warning(
-                self, "Download failed",
-                f"The new {item.display_name} could not be downloaded: {failure}\n\n"
-                f"The previous ISO had been deleted to make room, so {item.display_name} "
-                "is no longer on the drive. Download it again from the catalog; the "
-                "partial file is kept and the transfer resumes from where it stopped."))
-        return True
 
     def _on_progress_slot(self, ck: str, task: DownloadTask):
         if self._closed or task.is_cancelled:
@@ -474,8 +433,15 @@ class Transfers:
         target = self.download_targets.pop(ck, None)
         if target:
             self.download_ended.emit(target[0], target[1], False, err_msg)
-        if self._forget_reclaimed(ck, err_msg) or self.inventory_mgr.unreadable:
+        gone = self._forget_reclaimed(ck)
+        if gone or self.inventory_mgr.unreadable:
             self._refresh_rows()
+        recipe = registry().get_recipe(target[0]) if target else None
+        if gone and recipe and ck not in self.cards:
+            # Its row went with its record, and must not take the reason along.
+            self._add_download_card(recipe, target[1], ck).show_error(
+                f"{err_msg} The old ISO had been deleted to make room, so {gone} is no "
+                "longer on the drive.")
         self.queue.end(ck, download_queue.FAILED)
 
     def _let_go_of(self, ck: str):
@@ -484,6 +450,8 @@ class Transfers:
         self.active_tasks.pop(ck, None)
         self._download_tokens.pop(ck, None)
         self._replaces.pop(ck, None)
+        self._aside.pop(ck, None)
+        self._agreed.discard(ck)
 
     def _record(self, ck: str, task: Optional[DownloadTask], replaces: Optional[str]) -> str:
         """Put an image that has arrived into the inventory. Returns why it is

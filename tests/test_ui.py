@@ -1364,7 +1364,8 @@ def test_declining_to_delete_the_old_iso_keeps_it_and_says_why(installed, qapp, 
 
 def test_deleting_the_old_iso_first_then_failing_leaves_no_row(installed, qapp, tmp_path, monkeypatch):
     """What the dialog warns of: a failed download after the old ISO was
-    given up means neither is on the drive, and the row goes with them."""
+    given up means neither is on the drive, and the row goes with them. The
+    reason stays, among the downloads."""
     import src.ui.dashboard as dash
     lib = installed.library
     card = _update(installed, qapp)
@@ -1389,7 +1390,9 @@ def test_deleting_the_old_iso_first_then_failing_leaves_no_row(installed, qapp, 
     assert "arch::standard" not in lib.cards, "a row with no ISO behind it"
     assert "arch::standard" not in lib.inventory_mgr.items
     assert lib._reclaimed == set()
-    assert len(warned) == 1 and "no longer on the drive" in warned[0][2]
+    failed = lib.download_cards["arch::standard"].meta.text()
+    assert "mirror closed the connection" in failed and "no longer on the drive" in failed
+    assert warned == [], "a line on the page does"
     assert "debian::netinst" in lib.cards, "the other row is not involved"
 
 

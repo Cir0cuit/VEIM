@@ -139,8 +139,7 @@ def test_no_old_iso_goes_while_the_question_about_leaving_stands(
         assert not old.exists() and lib.cards[ARCH].is_downloading
 
 
-@pytest.mark.parametrize("yes", [True, False])
-def test_a_failure_is_told_after_the_question_about_leaving(installed, leaving, told, yes):
+def test_a_failure_opens_nothing_over_the_question_about_leaving(installed, leaving, told):
     lib = installed.library
     run_update(installed)
     lib.inventory_mgr.make_room(ARCH)
@@ -148,9 +147,9 @@ def test_a_failure_is_told_after_the_question_about_leaving(installed, leaving, 
 
     def fails():
         lib._on_complete_slot(ARCH, False, "The mirror is gone.")
-        assert told == []
-    leaving(fails, yes)
-    assert [title for title, _ in told] == ([] if yes else ["Download failed"])
+    leaving(fails, False)
+    assert told == []
+    assert "The mirror is gone." in lib.download_cards[ARCH].meta.text()
 
 
 def test_no_file_is_moved_unsaid_while_a_question_stands(installed, leaving, tmp_path):
