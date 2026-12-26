@@ -67,6 +67,7 @@ class Workspace(QWidget):
 
         # Wiring
         self.sidebar.navigated.connect(self.go_to)
+        self.sidebar.downloads.clicked.connect(self._show_downloads)
         self.sidebar.change_drive.connect(self._change_drive)
         self.sidebar.eject.connect(self._eject)
         self.library.browse_catalog.connect(lambda: self.go_to("catalog"))
@@ -76,7 +77,7 @@ class Workspace(QWidget):
                            ("Ctrl+F", self._search),
                            ("Ctrl+1", lambda: self._go_by_key("library")),
                            ("Ctrl+2", lambda: self._go_by_key("catalog")),
-                           ("Ctrl+U", lambda: self._press(self.library.btn_update_all)),
+                           ("Ctrl+U", self._update_all_by_key),
                            ("Ctrl+R", lambda: self._press(self.library.btn_check_all))):
             QShortcut(QKeySequence(keys), self, slot)
 
@@ -127,18 +128,29 @@ class Workspace(QWidget):
         self.sidebar.select(page)
         self._show_page()
 
+    def _show_downloads(self):
+        self.go_to("library")
+        # Once the page has its size, when it was not the one on screen.
+        QTimer.singleShot(0, self.library.show_downloads)
+
     def _go_by_key(self, page: str):
         if not self.library.away:
             self.go_to(page)
 
-    def _press(self, button: QPushButton):
+    def _press(self, button: QPushButton) -> bool:
         """Do what a button of the library does, from either page: it is shown
-        there what comes of it."""
+        there what comes of it. False when it cannot be pressed now."""
         if self.library.away or button.isHidden() or not button.isEnabled():
-            return
+            return False
         if self._page is not self.library:
             self.go_to("library")
         button.click()
+        return True
+
+    def _update_all_by_key(self):
+        # Whoever presses the button sees the list. The key works from anywhere.
+        if self._press(self.library.btn_update_all):
+            self._show_downloads()
 
     def _search(self):
         """In the list that is on screen. A drive with nothing on it has none
@@ -196,13 +208,13 @@ class Workspace(QWidget):
         paths = files_in(event.mimeData())
         # After it: the program they come from waits for the end of this, and
         # there may be something to say about them.
-        QTimer.singleShot(0, self, lambda: self._bring_in(paths))
+        QTimer.singleShot(0, lambda: self._bring_in(paths))
 
     def _bring_in(self, paths: List[str]):
         if self.library.away or self._left:
             return
-        self.go_to("library")       # where it is shown how far they are
         self.library.add_files(paths)
+        self._show_downloads()      # and how far they are
 
     # -- the drive ---------------------------------------------------------
 

@@ -70,6 +70,7 @@ class ListActions:
                                             f"{os.path.basename(path)} any more.")
             return
         self._install_listed(self._ask_which(choices, missing))
+        self.show_downloads()
 
     def _ask_list_path(self) -> str:
         return QFileDialog.getOpenFileName(

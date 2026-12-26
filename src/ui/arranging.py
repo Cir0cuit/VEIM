@@ -1,7 +1,7 @@
 """How the library's list is sorted and filtered, and finding a row in it."""
 from typing import Callable, Dict, Iterable, List
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPoint, Qt
 from PySide6.QtGui import QActionGroup, QCursor
 from PySide6.QtWidgets import QMenu, QWidget
 
@@ -154,11 +154,25 @@ class Arranging:
     def show_row(self, ck: str):
         """Bring the row of this ISO into view, and point it out."""
         card = self.cards.get(ck)
-        if card is None:
-            return
-        if card.isHidden():
+        if card is not None:
+            self._bring_into_view(card)
+            card.point_out()
+
+    def show_downloads(self):
+        """Bring what is running into view: the topmost of it, or of what
+        waits when nothing runs. An update runs on its ISO's row, which can be
+        anywhere in the list."""
+        for cks in (self.running_downloads(), self.queue.waiting):
+            rows = [row for row in map(self._row_of, cks) if row is not None]
+            if rows:
+                body = self.scroll.widget()
+                self._bring_into_view(min(
+                    rows, key=lambda row: (row.isHidden(), row.mapTo(body, QPoint()).y())))
+                return
+
+    def _bring_into_view(self, row: QWidget):
+        if row.isHidden():
             self.filter.clear()
         # Where the row is after that is not known before it is laid out.
         self.scroll.widget().layout().activate()
-        self.scroll.ensureWidgetVisible(card, 0, 24)
-        card.point_out()
+        self.scroll.ensureWidgetVisible(row, 0, 24)

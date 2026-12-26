@@ -3,7 +3,7 @@ import pytest
 
 pytest.importorskip("PySide6")
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPoint, Qt
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
@@ -74,6 +74,18 @@ def test_ctrl_u_updates_all_when_there_is_something_to_update(ws):
     press(ws, Qt.Key.Key_U)
     assert list(ws.library.active_tasks) == [ARCH]
     assert ws.stack.currentWidget() is ws.library
+
+
+def test_ctrl_u_shows_what_it_has_started(ws):
+    lib = ws.library
+    ws.resize(920, 260)
+    lib.cards[DEBIAN].set_status_result("13.4.0")
+    lib._refresh_subtitle()
+    lib.scroll.verticalScrollBar().setValue(0)
+    press(ws, Qt.Key.Key_U)
+    QApplication.processEvents()
+    row, view = lib.cards[DEBIAN], lib.scroll.viewport()
+    assert view.rect().contains(row.rect().translated(row.mapTo(view, QPoint(0, 0))))
 
 
 def test_without_its_drive_no_key_leads_anywhere(ws):

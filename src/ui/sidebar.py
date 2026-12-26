@@ -87,7 +87,6 @@ class Sidebar(QWidget):
 
         # --- Downloads, and the drive they go to -------------------------
         self.downloads = DownloadSummary()
-        self.downloads.clicked.connect(lambda: self.navigated.emit("library"))
         root.addWidget(self.downloads)
         root.addSpacing(14)
 

@@ -3,6 +3,8 @@ import pytest
 
 pytest.importorskip("PySide6")
 
+from PySide6.QtCore import QPoint
+
 from src.core import settings
 from src.core.definitions import registry
 from src.ui import window_progress
@@ -122,6 +124,25 @@ def test_the_sidebar_counts_them_and_leads_to_them(installed, qapp):
     assert installed.stack.currentWidget() is lib
     lib._on_error_slot("tails::standard", "mirror timed out")
     assert summary.isHidden()
+
+
+def test_the_sidebar_leads_to_a_row_far_down_a_filtered_list(installed, qapp):
+    lib = installed.library
+    installed.resize(920, 260)
+    qapp.processEvents()
+    run_update(installed, DEBIAN, **NEW_DEBIAN)
+    lib.filter.setText("arch")
+    assert lib.cards[DEBIAN].isHidden()
+    installed.sidebar.downloads.click()
+    qapp.processEvents()
+    card, view = lib.cards[DEBIAN], lib.scroll.viewport()
+    assert view.rect().contains(card.geometry().translated(
+        card.parentWidget().mapTo(view, QPoint(0, 0))))
+    lib._cancel_download(DEBIAN)
+    qapp.processEvents()
+    lib.scroll.verticalScrollBar().setValue(0)
+    lib.show_downloads()                    # nothing to show, nothing moves
+    assert lib.scroll.verticalScrollBar().value() == 0
 
 
 def test_the_sidebar_is_quiet_about_them_without_the_drive(installed, monkeypatch):
