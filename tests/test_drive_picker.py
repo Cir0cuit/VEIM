@@ -418,6 +418,14 @@ def test_a_drive_without_a_name_is_asked_about_each_time(show, opened, answers, 
     assert len(answers) == 2 and opened == [stick, stick]
 
 
+@pytest.mark.parametrize("is_system", [True, False])
+def test_nobody_is_told_to_install_ventoy_on_the_system_disk(show, answers, stick, as_drive,
+                                                             is_system):
+    as_drive(make_drive(stick, "Windows", ventoy=False, is_system=is_system))
+    show()._open(stick)
+    assert ("Install Ventoy" in answers[0].informativeText()) is not is_system
+
+
 @pytest.mark.parametrize("ventoy", [True, None])
 def test_only_a_drive_proven_to_have_no_ventoy_asks(show, opened, answers, stick, as_drive, ventoy):
     definitions.get()

@@ -698,7 +698,10 @@ class DrivePickerView(QWidget):
         box.setWindowTitle("No Ventoy on this drive")
         box.setText(f"Ventoy is not installed on {_short(drive.path)}"
                     + (f" ({label})." if label else "."))
+        # No advice to install it on the disk the system is on: that erases it.
         box.setInformativeText(
+            "It is on the disk your system runs from. ISOs stored on it will not boot "
+            "from a USB drive." if drive.is_system else
             "ISOs stored on it will not boot. Install Ventoy before you add any: "
             "that normally erases the drive.")
         anyway = box.addButton("Open Anyway", QMessageBox.ButtonRole.AcceptRole)
