@@ -57,7 +57,7 @@ def quiet_drive(monkeypatch):
     except ImportError:
         return
     monkeypatch.setattr(drive_eject.Ejector, "look", lambda self: None)
-    monkeypatch.setattr(drive_eject.Ejector, "start", lambda self, quiet=None: None)
+    monkeypatch.setattr(drive_eject.Ejector, "start", lambda self, quiet=(): None)
     monkeypatch.setattr(image_listing, "WAIT_SECONDS", 30)
 
 

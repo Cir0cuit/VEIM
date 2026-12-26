@@ -92,5 +92,5 @@ class VEIMMainWindow(QMainWindow):
                 return
             # Not in front of a window that no longer answers.
             self.hide()
-            workspace.library.wait_until_stopped()
+            workspace.library.wait_until_stopped(hurry=self._session_is_ending())
         super().closeEvent(event)

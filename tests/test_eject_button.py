@@ -87,9 +87,41 @@ def test_a_listing_under_way_is_waited_for(ejectable, monkeypatch):
     monkeypatch.setattr(ws._ejector, "start", given.append)
     ws.library.refresh_installed_list()
     ws.sidebar.btn_eject.click()
-    assert not given[0].is_set()
+    [[listed]] = given
+    assert not listed.is_set()
     walk.set()
-    assert given[0].wait(10)
+    assert listed.wait(10)
+
+
+def test_a_cancelled_download_that_still_holds_its_file_is_waited_for(ejectable, monkeypatch):
+    """Regression: another program was blamed for VEIM's own partial file,
+    open until a read from a silent mirror timed out."""
+    ws, given = ejectable, []
+    monkeypatch.setattr(ws._ejector, "start", given.append)
+    _, task = run_update(ws)
+    task._running = True                # its thread will look at the flag
+    task.done.clear()
+    ws.library._cancel_download(ARCH)
+    ws.sidebar.btn_eject.click()
+    assert task.done in given[0]
+
+    ws._ejector.ended.emit(eject.IN_USE)
+    task.callbacks["completion_callback"](False, "Cancelled by user")
+    task.done.set()
+    ws.sidebar.btn_eject.click()
+    assert task.done not in given[1]
+
+
+def test_a_drive_that_was_ejected_is_left_though_its_letter_is_still_there(ejectable, tmp_path):
+    """Regression: the library came back without a word, and began to tidy a
+    drive that was about to be pulled out."""
+    ws = ejectable
+    ws.sidebar.btn_eject.click()
+    assert tmp_path.exists() and ws.library.inventory_mgr.present()
+    ws._ejector.ended.emit("")
+    [message] = ws.left
+    assert message.startswith("You can unplug") and message.endswith(" now.")
+    assert ws.library.away and not ws.library._tidy_soon.isActive()
 
 
 @pytest.mark.parametrize("label, path, name", [
@@ -127,8 +159,18 @@ def test_the_drive_is_ejected_only_once_nothing_reads_it(qapp, monkeypatch):
     monkeypatch.setattr(eject, "eject", ejected)
     ejector = drive_eject.Ejector("K:\\")
     threading.Timer(0.1, quiet.set).start()
-    assert _answer(qapp, ejector.ended, lambda: REAL_START(ejector, quiet)) == [""]
+    assert _answer(qapp, ejector.ended, lambda: REAL_START(ejector, [quiet])) == [""]
     assert order == [("eject", "K:\\", True, False)]
+
+
+def test_a_thread_that_never_lets_go_is_given_up_on(qapp, monkeypatch):
+    """Regression: "Ejecting…" for good, with every button disabled."""
+    monkeypatch.setattr(eject, "eject", lambda path: pytest.fail("in use, by VEIM"))
+    monkeypatch.setattr(drive_eject, "QUIET_SECONDS", 0.05)
+    ejector = drive_eject.Ejector("K:\\")
+    stuck = [threading.Event(), threading.Event()]
+    assert _answer(qapp, ejector.ended, lambda: REAL_START(ejector, stuck)) == [
+        drive_eject.STILL_BUSY]
 
 
 def test_a_crash_while_ejecting_is_an_answer(qapp, monkeypatch):

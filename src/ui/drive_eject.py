@@ -1,12 +1,18 @@
 """Ejecting the drive from a thread: the system may take minutes over it, while
 it writes what is still in memory."""
 import threading
-from typing import Optional
+import time
+from typing import Iterable
 
 from PySide6.QtCore import QObject, Signal
 
 from src.core import eject
 from src.core.logger import log
+
+# How long VEIM's own threads are waited for. One that reads from a silent
+# mirror, for a download that was cancelled, notices that after 20 seconds.
+QUIET_SECONDS = 25
+STILL_BUSY = "VEIM is not finished with the drive yet. Try again in a moment."
 
 
 class Ejector(QObject):
@@ -34,14 +40,16 @@ class Ejector(QObject):
 
         threading.Thread(target=_worker, daemon=True).start()
 
-    def start(self, quiet: Optional[threading.Event] = None):
-        """Eject it, once `quiet` says that VEIM has stopped reading it: until
-        then VEIM itself is the program that keeps it in use."""
+    def start(self, quiet: Iterable[threading.Event] = ()):
+        """Eject it, once every event in `quiet` says that a thread of VEIM has
+        let go of it: until then VEIM is the program that keeps it in use."""
         def _worker():
             try:
-                if quiet is not None:
-                    quiet.wait()
-                answer = eject.eject(self.path)
+                deadline = time.monotonic() + QUIET_SECONDS
+                if all(e.wait(max(0.0, deadline - time.monotonic())) for e in quiet):
+                    answer = eject.eject(self.path)
+                else:
+                    answer = STILL_BUSY
             except Exception as e:
                 log.exception(f"Could not eject {self.path}: {e}")
                 answer = eject.CANNOT

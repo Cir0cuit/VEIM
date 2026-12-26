@@ -42,7 +42,7 @@ class DashboardWorkerBridge(QObject):
     """
     ready_signal = Signal(str, object, object)    # composite_key, token, DownloadTask
     progress_signal = Signal(str, object)         # composite_key, DownloadTask
-    complete_signal = Signal(str, bool, str)      # composite_key, success, msg
+    complete_signal = Signal(str, bool, str, object)      # composite_key, success, msg, task
     check_signal = Signal(str, str, str)          # composite_key, version, url
     error_signal = Signal(str, str)               # composite_key, error_msg
     # composite_key, token, DownloadTask, SpacePlan: the new release fits only
@@ -61,6 +61,8 @@ NEEDS_APP_MS = 20_000
 # How long closing the window waits for stopped transfers to write out what
 # they have. One in a blocked read takes longer, and loses nothing by it.
 STOP_SECONDS = 3.0
+# And for cancelled ones, which have a file to delete once that read ends.
+CANCEL_SECONDS = 25.0
 
 
 class DashboardView(Transfers, QWidget):
@@ -92,7 +94,6 @@ class DashboardView(Transfers, QWidget):
         # written, and what is on screen stays as it is.
         self.away = not self.inventory_mgr.present()
         self._closed = False        # this view is being left; see shutdown()
-        self._stopped: List[DownloadTask] = []      # by shutdown()
         self.cards: Dict[str, DistroCard] = {}
         self.download_cards: Dict[str, DownloadingCard] = {}
         # Images VEIM does not manage, by the path ventoy.json knows them by.
@@ -100,6 +101,15 @@ class DashboardView(Transfers, QWidget):
         # Those of them the catalog could update: distro key -> flavor id -> image.
         self._copies: Dict[str, Dict[str, UnmanagedImage]] = {}
         self.active_tasks: Dict[str, Optional[DownloadTask]] = {}
+        # Every transfer whose thread has not reported its end yet, and the
+        # file it set out to replace. A cancelled one is not in active_tasks
+        # any more, but may have its files open for a while, or land after all.
+        self._threads: Dict[DownloadTask, str] = {}
+        # Those that have put an image on the drive and whose report is on its
+        # way here, by composite key. Guarded, with _closed, by _ends: once
+        # the view is closed, the transfer's own thread records the image.
+        self._landed: Dict[DownloadTask, str] = {}
+        self._ends = threading.Lock()
         # Composite key -> (distro key, flavor id), so a progress or completion
         # event can be reported back in terms the catalog understands.
         self.download_targets: Dict[str, tuple] = {}
@@ -332,7 +342,8 @@ class DashboardView(Transfers, QWidget):
         """Put on the page what the last write to the drive could not do."""
         manager = self.inventory_mgr
         # These two are said in places of their own.
-        if not manager.unreadable and not self.away and manager.present():
+        if (not self._closed and not manager.unreadable and not self.away
+                and manager.present()):
             self.notices.show_notice("problem", manager.last_error)
 
     def drive_stats(self):
@@ -379,43 +390,40 @@ class DashboardView(Transfers, QWidget):
         self.refresh_installed_list()
         self._tidy_soon.start()
 
-    def let_go(self) -> threading.Event:
-        """Stop using the drive, so that it can be ejected. The event is set
-        once nothing here reads it any more; set_away(False) takes it back."""
-        quiet = self.listing.close()
+    def let_go(self) -> List[threading.Event]:
+        """Stop using the drive, so that it can be ejected. Each event is set
+        once one thread is done with it; set_away(False) takes it back."""
+        quiet = [self.listing.close(), *(task.done for task in self._threads)]
         self.set_away(True)
         return quiet
 
     def shutdown(self):
         """Leave this drive for good: stop every transfer where it is, keeping
         what it has, and listen to nothing any more."""
-        if self._closed:
-            return
-        self._closed = True
+        with self._ends:
+            if self._closed:
+                return
+            self._closed = True
         self._to_ask.clear()
         QGuiApplication.instance().applicationStateChanged.disconnect(self._on_app_state)
         for timer in (self._tidy_soon, self._tidy_later, self._ask_app_later):
             timer.stop()
         self.listing.close()
-        self._stopped = [t for t in self.active_tasks.values() if t is not None]
-        for ck, task in self.active_tasks.items():
-            self._download_tokens.pop(ck, None)
-            if task is None:
-                continue
+        for task in self._threads:
             task.stop()
-            if not task.halted:
-                # Too late to stop: the image has its name already, and what
-                # reports that would reach nobody any more.
-                task.done.wait(STOP_SECONDS)
-                self._record(ck, task, self._replaces.get(ck))
+        for task, ck in self._landed.items():
+            self._record_late(ck, task)     # its report will reach nobody
+        self._download_tokens.clear()
         self.active_tasks.clear()
 
-    def wait_until_stopped(self):
+    def wait_until_stopped(self, hurry: bool = False):
         """After shutdown(), before the process ends: let the transfers write
-        out what they have, so that it need not be fetched again."""
-        deadline = time.monotonic() + STOP_SECONDS
-        for task in self._stopped:
-            task.done.wait(max(0.0, deadline - time.monotonic()))
+        out what they have, so that it need not be fetched again, and delete
+        what was cancelled. In a `hurry` the last can be left undone."""
+        started = time.monotonic()
+        for task in sorted(self._threads, key=lambda t: t.is_cancelled):
+            limit = CANCEL_SECONDS if task.is_cancelled and not hurry else STOP_SECONDS
+            task.done.wait(max(0.0, started + limit - time.monotonic()))
 
     def without_old_iso(self) -> List[str]:
         """The running updates that have deleted the ISO they replace."""
@@ -871,7 +879,7 @@ class DashboardView(Transfers, QWidget):
             # What a download is writing, or has written and not yet recorded,
             # and the editions being downloaded: an image of one adopted now
             # would be taken for the release the download replaces, and deleted.
-            busy = {os.path.basename(t.dest_path) for t in self.active_tasks.values() if t}
+            busy = {os.path.basename(t.dest_path) for t in self._threads}
             manager = self.inventory_mgr
             before = set(manager.items), manager.unreadable
             done = manager.tidy_managed(self._adoption_name, busy, self._busy_editions())

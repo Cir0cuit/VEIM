@@ -238,9 +238,10 @@ class Workspace(QWidget):
     def _on_ejected(self, problem: str):
         self._ejecting = False
         name = self.library.drive_name()
-        if not self.library.inventory_mgr.present():
-            # Also when the drive could not be switched off: everything is
-            # written then, and there is nothing left to go back to.
+        if not problem or not self.library.inventory_mgr.present():
+            # Its letter can stay for a moment after the system has let go of
+            # it. And also when the drive could not be switched off: everything
+            # is written then, and there is nothing left to go back to.
             self.leave("")
             self._on_change_drive(problem or f"You can unplug {name} now.")
             return

@@ -64,15 +64,28 @@ def test_the_question_names_an_update_without_its_old_iso(installed, asked):
     assert "The old ISO of Arch Linux was deleted to make room" in asked[0]
 
 
-def test_an_image_that_landed_while_leaving_is_recorded(installed, asked, tmp_path):
+@pytest.mark.parametrize("when", ["before", "after"])
+def test_an_image_that_landed_while_leaving_is_recorded(installed, asked, tmp_path, qapp, when):
     """Too late to stop: its completion would reach a view that is gone, and
     the next look at the drive find an ISO nobody knows."""
     asked.answer = True
     _, task = run_update(installed)
-    task._placed = True
     task.digest = "d" * 64
-    (tmp_path / "Managed_ISOs" / NEW_ARCH_ISO).write_bytes(b"new")
+
+    def lands():
+        task._placed = True
+        (tmp_path / "Managed_ISOs" / NEW_ARCH_ISO).write_bytes(b"new")
+        thread = threading.Thread(target=task.callbacks["completion_callback"],
+                                  args=(True, "Success"))
+        thread.start()
+        thread.join()
+    if when == "before":
+        lands()                 # its report is still on the way
     installed.sidebar.btn_change.click()
+    if when == "after":
+        lands()                 # the rename was under way when it was told to stop
+    qapp.processEvents()
+    assert installed.left == [""]
 
     from src.core.inventory import InventoryManager
     item = InventoryManager(str(tmp_path)).items[ARCH]
@@ -187,8 +200,11 @@ def test_the_end_of_the_session_is_not_held_up(window, installed, asked, qapp, m
     assert not window.close(), "logging off was called off long ago"
     monkeypatch.setattr(app, "SESSION_END_SECONDS", 60)
     del asked[:]
+    waits = []
+    monkeypatch.setattr(installed.library, "wait_until_stopped",
+                        lambda hurry=False: waits.append(hurry))
     assert window.close()
-    assert asked == [] and task.is_stopped
+    assert asked == [] and task.is_stopped and waits == [True]
 
 
 def test_the_window_hears_that_the_session_ends(window, qapp):
@@ -213,7 +229,7 @@ window = VEIMMainWindow()
 window.show_workspace({str(tmp_path)!r})
 window.show()
 library = window.centralWidget().library
-library.wait_until_stopped = lambda: print("hidden", window.isHidden())
+library.wait_until_stopped = lambda **kw: print("hidden", window.isHidden())
 QTimer.singleShot(0, window.close)
 QTimer.singleShot(20_000, lambda: app.exit(3))
 sys.exit(app.exec())
@@ -223,6 +239,26 @@ sys.exit(app.exec())
                             text=True, timeout=60)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "hidden True" in result.stdout
+
+
+def test_quitting_waits_for_what_was_cancelled(installed, monkeypatch, tmp_path):
+    """Regression: the process ended before the thread, blocked in a read,
+    could delete the partial file it had been told to discard."""
+    from src.ui import dashboard
+    lib = installed.library
+    monkeypatch.setattr(dashboard, "STOP_SECONDS", 0.05)
+    _, task = run_update(installed)
+    task._running = True
+    task.done.clear()
+    lib._cancel_download(ARCH)
+    assert lib.active_tasks == {}
+    installed.leave("Quit")
+
+    threading.Timer(0.5, task.done.set).start()
+    lib.wait_until_stopped(hurry=True)      # the session ends
+    assert not task.done.is_set()
+    lib.wait_until_stopped()
+    assert task.done.is_set()
 
 
 # --------------------------------------------------------- a real transfer

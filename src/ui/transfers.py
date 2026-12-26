@@ -314,11 +314,17 @@ class Transfers:
             # Before the thread does it: the next plan is made on this one.
             reserve(task, needed)
 
+        self._threads[task] = self._replaces.get(ck, "")
+
         def _completed(success: bool, msg: str):
-            # A cancelled transfer was already cleared away, and by now the
-            # same key may belong to a new attempt this must not be mistaken for.
-            if not task.is_cancelled:
-                self.bridge.complete_signal.emit(ck, success, msg)
+            with self._ends:
+                closed = self._closed
+                if success and not closed:
+                    self._landed[task] = ck
+            if not closed:
+                self.bridge.complete_signal.emit(ck, success, msg, task)
+            elif success:
+                self._record_late(ck, task)
 
         task.start_async(
             progress_callback=lambda t: self.bridge.progress_signal.emit(ck, t),
@@ -463,17 +469,43 @@ class Transfers:
         self._list_in_menu(f"/{MANAGED_DIRNAME}/{meta['filename']}")
         return ""
 
-    def _on_complete_slot(self, ck: str, success: bool, msg: str):
+    def _record_late(self, ck: str, task: DownloadTask):
+        """_record() for a view that is closed, on whichever thread is left to
+        do it: the drive would otherwise hold an ISO nobody knows."""
+        with self._ends:
+            problem = self._record(ck, task, self._threads.get(task))
+        if problem:
+            log.warning(f"{task.dest_path} is on the drive, but not in the inventory: {problem}")
+
+    def _on_complete_slot(self, ck: str, success: bool, msg: str,
+                          task: Optional[DownloadTask] = None):
+        """A transfer has ended. Without `task` it is the one running as `ck`."""
         if self._closed:
             return              # shutdown() has recorded what there was
+        running = self.active_tasks.get(ck)
+        task = task or running
+        replaces = self._threads.pop(task, self._replaces.get(ck))
+        self._landed.pop(task, None)
+        late = task is not running
+        if late:
+            # Cancelled, and cleared away then. By now the same key may belong
+            # to a new attempt, which this must not be mistaken for.
+            if not success:
+                return
+            # The cancel came too late, so this is an update like any other -
+            # and what a new attempt would only fetch again.
+            if running is not None:
+                running.cancel()
         if success:
-            problem = self._record(ck, self.active_tasks.get(ck), self._replaces.get(ck))
+            problem = self._record(ck, task, replaces)
             success, msg = not problem, problem or msg
         if not success:
             self._on_error_slot(ck, msg or "Download interrupted")
+            if late:
+                self._note_problem()    # there may be no row to say it on
             return
 
-        task = self.active_tasks.pop(ck, None)
+        self.active_tasks.pop(ck, None)
         self._download_tokens.pop(ck, None)
         self._replaces.pop(ck, None)
         self._reclaimed.discard(ck)

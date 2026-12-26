@@ -263,6 +263,69 @@ def test_a_cancel_that_comes_too_late_is_an_update(installed, tmp_path):
     assert card.item.version == "2026.10.01" and lib.active_tasks == {}
 
 
+def _ends(task, success=True, data=b"new"):
+    """The transfer's thread reports its end."""
+    if success:
+        with open(task.dest_path, "wb") as f:
+            f.write(data)
+    task.callbacks["completion_callback"](success, "Success" if success else "Cancelled by user")
+
+
+def test_an_image_that_landed_after_its_cancel_is_recorded(installed, tmp_path):
+    """Regression: a cancel during the final rename dropped the row, and the
+    new ISO stayed on the drive beside the old one, unknown to VEIM."""
+    lib = installed.library
+    card, task = run_update(installed)
+    task.digest = "a" * 64
+    card.btn_cancel.click()
+    assert not card.is_downloading
+    _ends(task)
+    item = lib.inventory_mgr.items[ARCH]
+    assert (item.filename, item.digest) == (NEW_ARCH_ISO, "a" * 64)
+    assert card.item is item and card.is_up_to_date
+    assert not (tmp_path / "Managed_ISOs" / ARCH_ISO).exists()
+
+
+@pytest.mark.parametrize("started", [False, True])
+def test_a_second_attempt_ends_with_what_the_first_one_brought(installed, started):
+    """Regression: the row said "Updated" for the old ISO."""
+    lib = installed.library
+    card, first = run_update(installed)
+    card.btn_cancel.click()
+    card.btn_update.click()
+    token, second = lib._download_tokens[ARCH], new_task(installed)
+    if started:
+        lib._on_ready_slot(ARCH, token, second)
+    _ends(first)
+    assert card.item.version == "2026.10.01" and "Updated" in card.meta.text()
+    assert lib.active_tasks == {} and not card.is_downloading
+    if started:
+        assert second.is_cancelled
+        _ends(second, success=False)
+    else:
+        lib._on_ready_slot(ARCH, token, second)
+        assert not hasattr(second, "callbacks"), "fetched again"
+    assert "Updated" in card.meta.text() and lib._threads == {}
+
+
+def test_the_end_of_a_cancelled_transfer_is_not_that_of_the_next(installed):
+    lib = installed.library
+    card, first = run_update(installed)
+    card.btn_cancel.click()
+    _, second = run_update(installed)
+    _ends(first, success=False)
+    assert card.is_downloading and lib.active_tasks == {ARCH: second}
+
+
+def test_a_late_image_that_cannot_be_recorded_is_said(installed, monkeypatch):
+    manager = installed.library.inventory_mgr
+    card, task = run_update(installed)
+    card.btn_cancel.click()
+    monkeypatch.setattr(manager, "add_or_update", lambda **kw: manager._note("It is locked."))
+    _ends(task)
+    assert installed.library.notices.text("problem") == "It is locked."
+
+
 # ------------------------------------------------------- the worker
 
 class _Recipe:
