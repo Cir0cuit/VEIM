@@ -103,6 +103,37 @@ def test_the_self_test_fails_on_what_a_bundle_can_lack(patch, says):
     assert says in result.stdout
 
 
+def test_a_normal_start_logs_and_reports_what_nothing_caught():
+    """Raised in a slot of the running app, as a button's handler would."""
+    pytest.importorskip("PySide6")
+
+    result = _run(patch="""
+from PySide6.QtCore import QTimer
+from PySide6.QtWidgets import QApplication, QWidget
+from src.core import definitions
+import src.ui.app
+import main
+
+class Window(QWidget):
+    def __init__(self):
+        super().__init__()
+        QTimer.singleShot(0, lambda: {}["pressed"])
+        QTimer.singleShot(20_000, lambda: QApplication.exit(3))     # nobody was told
+
+def show_error(text):
+    print("shown:", text)
+    QApplication.exit(0)
+
+definitions.start = lambda: None
+src.ui.app.VEIMMainWindow = Window
+main.show_error = show_error
+""")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "shown: Something went wrong" in result.stdout
+    assert "Uncaught KeyError" in _log() and "Traceback" in _log()
+
+
 # --------------------------------------------------- telling about an error
 
 @pytest.fixture
