@@ -5,7 +5,6 @@ from src.ui.theme import theme_manager, generate_stylesheet, ThemeColors
 from src.ui.drive_picker import DrivePickerView
 from src.ui.workspace import Workspace
 from src.ui.update_prompt import UpdateNotifier
-from src.core.icons import icon_manager
 
 class VEIMMainWindow(QMainWindow):
     """Root window: the drive picker, then the workspace."""
@@ -21,8 +20,6 @@ class VEIMMainWindow(QMainWindow):
         self.setWindowTitle("VEIM - Ventoy Easy ISO Manager")
         self.setMinimumSize(self.MINIMUM)
         self._fit_to_screen()
-
-        icon_manager.preload_all()
 
         # The automatic check raises a dialog rather than a strip across the
         # top: every button on it is an answer, including the two that stop it

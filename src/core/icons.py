@@ -119,7 +119,7 @@ class IconManager:
         """A copy in the icon cache wins; otherwise the one that ships with the
         app, and failing that one the definitions brought, for an entry added
         since this VEIM was built. Only definitions already loaded are asked:
-        the logos are preloaded before the catalog is needed."""
+        a logo is no reason to load them."""
         directories = [self.cache_dir, BUNDLED_ICON_DIR]
         current = definitions.loaded()
         if current is not None:
@@ -129,22 +129,6 @@ class IconManager:
             if os.path.exists(path):
                 return path
         return None
-
-    def available_keys(self) -> set:
-        keys = set(ICON_URLS)
-        for directory in (self.cache_dir, BUNDLED_ICON_DIR):
-            try:
-                keys.update(fn[:-4] for fn in os.listdir(directory)
-                            if fn.endswith(".png") and not fn.startswith("chevron"))
-            except OSError:
-                pass
-        return keys
-
-    def preload_all(self, sizes=(56, 48, 64), dpr: float = 2.0):
-        """Pre-render and cache high-resolution, High-DPI QPixmaps for all cached icons."""
-        for key in self.available_keys():
-            for sz in sizes:
-                self.get_pixmap(key, sz, dpr)
 
     def get_pixmap(self, key: str, size: int = 56, dpr: float = 2.0) -> Optional[QPixmap]:
         k = key.lower()
