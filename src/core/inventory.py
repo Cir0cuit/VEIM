@@ -69,7 +69,7 @@ UNREADABLE = (f"{INVENTORY_FILENAME} on this drive could not be read, so VEIM do
 
 # Fields of a record that are written only when set, so a drive that uses none
 # of them keeps the file every earlier version wrote.
-OPTIONAL_FIELDS = ("digest", "verified_at", "held", "skipped_version")
+OPTIONAL_FIELDS = ("digest", "verified_at", "damaged", "held", "skipped_version")
 
 
 @dataclass(eq=False)
@@ -86,6 +86,7 @@ class InventoryItem:
     # From here on the OPTIONAL_FIELDS.
     digest: str = ""            # SHA-256 of the image itself, as it was written
     verified_at: str = ""       # when the file was last read back and matched it
+    damaged: bool = False       # when it was last read back, it did not match
     held: bool = False          # the user keeps this version
     skipped_version: str = ""   # the one newer version the user does not want
 
@@ -124,6 +125,7 @@ class InventoryItem:
             installed_at=d.get("installed_at", ""),
             digest=str(d.get("digest") or ""),
             verified_at=str(d.get("verified_at") or ""),
+            damaged=d.get("damaged") is True,
             held=d.get("held") is True,
             skipped_version=str(d.get("skipped_version") or ""),
         )
@@ -1513,11 +1515,18 @@ class InventoryManager:
         """Pass over one newer version; "" takes that back."""
         return self._change(ck, skipped_version=version)
 
-    def set_verified(self, ck: str, digest: str) -> str:
+    def set_verified(self, ck: str, digest: str, published: str = "") -> str:
         """Record that the file was read back and has this SHA-256: the
-        expected one, or the first one known for it."""
-        return self._change(ck, digest=digest,
-                            verified_at=time.strftime("%Y-%m-%d %H:%M:%S"))
+        expected one, or the first one known for it. `published` is the
+        project's own checksum, where that was found only now."""
+        found = {"sha256": published} if published else {}
+        return self._change(ck, digest=digest, damaged=False,
+                            verified_at=time.strftime("%Y-%m-%d %H:%M:%S"), **found)
+
+    def set_damaged(self, ck: str) -> str:
+        """Record that the file was read back and is not what it should be.
+        That lasts until it is downloaded again or found intact."""
+        return self._change(ck, damaged=True, verified_at="")
 
     def size_problem(self, item: InventoryItem) -> str:
         """How the file differs from what was recorded, "" when it does not.
