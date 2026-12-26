@@ -17,9 +17,9 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtCore import QObject, Qt, Signal
 
-from src.core.downloader import DownloadTask, describe_failure, probe_size
+from src.core.downloader import DownloadError, DownloadTask, describe_failure, probe_size
 from src.core.logger import log
-from src.core.recipe_base import DistroRecipe, FlavorInfo
+from src.core.recipe_base import DistroRecipe, FlavorInfo, ScrapeError
 from src.core.definitions import registry
 from src.ui.components import (
     Row, FlowLayout, FlavorCombo, StatusLine, make_button, EmptyState, restyle,
@@ -165,11 +165,22 @@ class ReleaseLookup(QObject):
             return Release(info.version, probe_size(info.url) if info.url else 0)
         except Exception as e:
             log.warning(f"Could not look up {recipe.name} ({flavor_id}): {e}")
-            if isinstance(e, OSError) and not isinstance(e, requests.exceptions.RequestException):
-                # describe_failure() takes a bare OSError for the drive's, and
-                # nothing here touches the drive.
-                return Release(error="Could not reach the mirror. Check your connection.")
-            return Release(error=describe_failure(e))
+            return Release(error=ReleaseLookup._explain(e))
+
+    @staticmethod
+    def _explain(e: Exception) -> str:
+        """describe_failure() for what it has a sentence for. It takes any
+        other OSError for the drive's, which nothing here touches, and repeats
+        the text of the rest, which for a recipe that tripped over a changed
+        page is Python's."""
+        errors = requests.exceptions
+        if isinstance(e, (ScrapeError, DownloadError, errors.ConnectionError, errors.Timeout,
+                          errors.HTTPError, errors.TooManyRedirects)):
+            return describe_failure(e)
+        if (isinstance(e, errors.ChunkedEncodingError)
+                or isinstance(e, OSError) and not isinstance(e, errors.RequestException)):
+            return "Could not reach the mirror. Check your connection."
+        return "Could not read the project's download page."
 
 
 class CatalogRow(Row):
@@ -310,6 +321,7 @@ class CatalogRow(Row):
             self.note.show()
             self.btn.show()
             self.btn.setText("Cancel")
+            self.btn.setToolTip("")
             set_button_kind(self.btn, "danger")
             return
 
@@ -319,9 +331,9 @@ class CatalogRow(Row):
         error = self._errors.get(flavor, "")
         text, style = (error, "errorText") if error else self._muted_line(flavor)
         self.note.setText(text)
+        copy = self._copy_line(flavor) if self._adoptable(flavor) else ""
         # A path says most at its ends.
-        is_path = self._adoptable(flavor) and text == self._copy_line(flavor)
-        self.note.setElideMode(Qt.TextElideMode.ElideMiddle if is_path
+        self.note.setElideMode(Qt.TextElideMode.ElideMiddle if copy and text.endswith(copy)
                                else Qt.TextElideMode.ElideRight)
         restyle(self.note, style)
         # A reason is read whole; anything else is one line.
@@ -335,7 +347,9 @@ class CatalogRow(Row):
         self.badge.setVisible(is_installed)
         self.btn.setVisible(not is_installed)
         set_button_kind(self.btn, "tonal")
-        self.btn.setText("Adopt" if self._adoptable(flavor) else "Download")
+        self.btn.setText("Adopt" if copy else "Download")
+        # Which file, also while the line has something else to say.
+        self.btn.setToolTip(copy)
 
     def _muted_line(self, flavor: str) -> tuple:
         """(text, style) of the line under the description, "" for none."""
@@ -360,10 +374,17 @@ class CatalogRow(Row):
         bits = [f"Version {release.version}",
                 _size_text(release.size_bytes) if release.size_bytes else "size unknown"]
         style = "rowMeta"
+        if self._adoptable(flavor):
+            # The file stays named, on a line of its own: beside the answer
+            # neither had room in a small window. Its version may be another,
+            # and adopting it takes no space.
+            bits[0] = f"Current version {release.version}"
+            return "  ·  ".join(bits) + "\n" + self._copy_line(flavor), style
         # Whether it fits is no question about an edition that is there.
         if release.size_bytes and self.free_bytes and flavor not in self._installed:
             try:
-                free = self.free_bytes()
+                # Running downloads can have claimed more than there is.
+                free = max(0, self.free_bytes())
             except OSError:         # the drive is gone
                 return "  ·  ".join(bits), style
             fits = release.size_bytes <= free

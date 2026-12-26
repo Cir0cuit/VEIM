@@ -72,7 +72,6 @@ def _shown(view):
     return {key for key, row in view.rows.items() if not row.isHidden()}
 
 
-
 def _task(**kw):
     task = DownloadTask("https://example.invalid/x.iso", "x.iso")
     for name, value in kw.items():
@@ -210,6 +209,7 @@ def test_the_search_field_drives_the_list(make_view):
     QTest.keyClick(view.search, Qt.Key.Key_Down)
     one = bar.value()
     assert one > 0
+    assert not view.scroll.focusPolicy() & Qt.FocusPolicy.TabFocus, "no second stop for it"
     QTest.keyClick(view.search, Qt.Key.Key_PageDown)
     assert bar.value() > one + 100
     QTest.keyClick(view.search, Qt.Key.Key_PageUp)
@@ -359,9 +359,41 @@ def test_a_release_that_does_not_fit_stands_out(make_view, lookups):
     assert row.note.objectName() == "rowWarn"
 
 
+def test_more_reserved_than_free_is_no_room_not_less_than_none(make_view, lookups):
+    view = make_view(free_bytes=lambda: -600 * 1024 ** 2)
+    row = view.rows["arch"]
+    row.look_up()
+    _wait(lambda: row.note.text().endswith("does not fit, 0 MB free"))
+
+
+def test_the_answer_does_without_the_free_space_of_a_drive_that_is_gone(make_view, lookups):
+    def free():
+        raise OSError("no such device")
+
+    view = make_view(free_bytes=free)
+    row = view.rows["arch"]
+    row.look_up()
+    _wait(lambda: row.note.text() == "Version 44  ·  2.6 GB")
+
+
+def test_the_answer_takes_the_place_of_an_old_download_error(make_view, lookups):
+    view = make_view()
+    row = view.rows["arch"]
+    row.clear_downloading(row.current_flavor(), "The mirror stopped responding.")
+    row.look_up()
+    _wait(lambda: row.note.text() == "Version 44  ·  2.6 GB")
+
+
+UNREADABLE = "Could not read the project's download page."
+
+
 @pytest.mark.parametrize("error, says", [
     (requests.exceptions.ConnectionError("HTTPSConnectionPool(host='x')"), "Could not reach"),
+    (requests.exceptions.ChunkedEncodingError("Connection broken"), "Could not reach"),
     (TimeoutError("timed out"), "Could not reach"),
+    (KeyError("x86"), UNREADABLE),
+    (AttributeError("'NoneType' object has no attribute 'group'"), UNREADABLE),
+    (requests.exceptions.JSONDecodeError("Expecting value", "", 0), UNREADABLE),
     (ScrapeError("Arch Linux", "the index lists no release"), "the index lists no release")])
 def test_a_failed_lookup_says_why_and_can_be_repeated(make_view, lookups, error, says):
     view = make_view()
@@ -411,6 +443,25 @@ def test_a_copy_on_the_drive_is_adopted_instead_of_downloaded(make_view):
     view.installed_lookup = lambda k: {"standard"} if k == "arch" else set()
     view.refresh_installed()
     assert not row.badge.isHidden() and row.btn.isHidden()
+    assert not row.btn.toolTip()
+
+
+def test_a_lookup_leaves_the_copy_on_the_drive_in_sight(make_view, lookups):
+    path = "/".join(["a-folder-with-a-long-name"] * 6) + "/arch.iso"
+    view = make_view(on_drive_lookup=lambda k: {"standard": path} if k == "arch" else {},
+                     on_adopt=lambda r, f: None, free_bytes=lambda: 0)
+    row = view.rows["arch"]
+    assert QLabel.text(row.note).endswith("arch.iso"), "a path is cut in its middle"
+    row.look_up()
+    _wait(lambda: row.note.text()
+          == f"Current version 44  ·  2.6 GB\nOn this drive: {path}")
+    answer, copy = QLabel.text(row.note).split("\n")
+    assert answer == "Current version 44  ·  2.6 GB"
+    assert copy.startswith("On this drive: ") and copy.endswith("arch.iso") and "…" in copy
+    assert row.note.objectName() == "rowMeta", "adopting needs no room"
+    assert path in row.btn.toolTip(), "also while the line says something else"
+    row.set_downloading("standard")
+    assert not row.btn.toolTip(), "the button is Cancel now"
 
 
 def test_an_edition_adopted_from_a_search_stays_on_its_row(make_view):
@@ -441,6 +492,15 @@ def test_installed_editions_are_marked_and_counted(make_view):
         return any(image.pixelColor(x, y).alpha() for x in range(image.width())
                    for y in range(image.height()))
     assert [marked(i) for i in range(4)] == [False, True, True, False]
+
+
+def test_the_mark_is_in_the_list_not_in_the_closed_selector(make_view):
+    combo = make_view().rows["debian"].combo
+    combo.resize(300, combo.height())
+    before = combo.grab().toImage()
+    combo.set_installed({combo.itemData(0)})
+    combo.resize(300, combo.height())
+    assert combo.grab().toImage() == before
 
 
 def test_the_marks_take_the_new_themes_colour(make_view):
@@ -585,6 +645,14 @@ def test_pressing_an_isos_block_names_it(qapp):
     for x in (100, 300, 450, 590):      # both ISOs, other files, free space
         QTest.mouseClick(drive_map, Qt.MouseButton.LeftButton, pos=QPoint(x, 10))
     assert clicked == ["a::", "b::"]
+
+    def cursor(x):
+        QTest.mouseMove(drive_map, QPoint(x, 10))
+        return drive_map.cursor().shape()
+    assert cursor(100) == Qt.CursorShape.PointingHandCursor
+    assert cursor(590) == Qt.CursorShape.ArrowCursor, "free space does nothing"
+    drive_map.clicked.disconnect()
+    assert cursor(100) == Qt.CursorShape.ArrowCursor, "nor does a click nobody hears"
     drive_map.close()
 
 

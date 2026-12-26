@@ -399,11 +399,13 @@ class ElidingLabel(QLabel):
         if width <= 0:
             super().setText(self._full)
             return
-        super().setText(self.fontMetrics().elidedText(self._full, self._mode, width))
+        # Line by line, for a text that has more than one.
+        super().setText("\n".join(self.fontMetrics().elidedText(line, self._mode, width)
+                                  for line in self._full.split("\n")))
 
 
 class StatusLine(ElidingLabel):
-    """A row's muted line: one elided line, or a wrapped paragraph.
+    """A row's muted line: elided, or a wrapped paragraph.
 
     Progress changes twice a second and stays on one line. A reason for a
     failure is read once and must be readable whole, so setWordWrap(True)
