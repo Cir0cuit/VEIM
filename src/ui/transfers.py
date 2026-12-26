@@ -7,7 +7,7 @@ thread, which is the only one that knows what the user has said meanwhile.
 import os
 import threading
 from dataclasses import dataclass
-from typing import Optional, Set, Tuple, Union
+from typing import Callable, Optional, Set, Tuple, Union
 
 from PySide6.QtWidgets import QMessageBox
 
@@ -45,6 +45,37 @@ class Transfers:
     def free_bytes(self) -> int:
         """Free space for one more download. Raises OSError without a drive."""
         return free_for_download(self.drive_path)
+
+    # ------------------------------------------------- one window at a time
+
+    def _ask_in_turn(self, ask: Callable[[], None]):
+        """Run `ask`, which opens a window nobody pressed a button for: now, or
+        when the one that is open has been answered."""
+        self._to_ask.append(ask)
+        self._ask_next()
+
+    def _ask_next(self):
+        if self._asking:
+            return
+        self._asking = True
+        try:
+            while self._to_ask:
+                self._to_ask.pop(0)()
+        finally:
+            self._asking = False
+
+    def ask_first(self, leaving: Callable[[], bool]) -> bool:
+        """The answer to the question whether to leave this drive. Whatever
+        else there is to ask waits for it: what `leaving` says is lost has to
+        stay true while it is read. After a yes it is not asked at all."""
+        before, self._asking = self._asking, True
+        try:
+            yes = leaving()
+        finally:
+            self._asking = before
+        if not yes:
+            self._ask_next()
+        return yes
 
     def _busy_editions(self) -> Set[Tuple[str, str]]:
         """The editions being downloaded, as (distro key, flavor id)."""
@@ -296,16 +327,7 @@ class Transfers:
         self._ask_about_list(ck, task)
 
     def _on_space_slot(self, ck: str, token: object, task: DownloadTask, plan: SpacePlan):
-        if self._asking_space:
-            self._space_queue.append((ck, token, task, plan))
-            return
-        self._asking_space = True
-        try:
-            self._make_room(ck, token, task, plan.needed)
-        finally:
-            self._asking_space = False
-        if self._space_queue:
-            self._on_space_slot(*self._space_queue.pop(0))
+        self._ask_in_turn(lambda: self._make_room(ck, token, task, plan.needed))
 
     def _make_room(self, ck: str, token: object, task: DownloadTask, needed: int):
         """Ask whether the old ISO may go first, and start the transfer.
@@ -365,12 +387,12 @@ class Transfers:
         if self.inventory_mgr.present():
             self._reclaimed.discard(ck)     # else set_away() does it, once it is back
         if failure and item is not None:
-            QMessageBox.warning(
+            self._ask_in_turn(lambda: QMessageBox.warning(
                 self, "Download failed",
                 f"The new {item.display_name} could not be downloaded: {failure}\n\n"
                 f"The previous ISO had been deleted to make room, so {item.display_name} "
                 "is no longer on the drive. Download it again from the catalog; the "
-                "partial file is kept and the transfer resumes from where it stopped.")
+                "partial file is kept and the transfer resumes from where it stopped."))
         return True
 
     def _on_progress_slot(self, ck: str, task: DownloadTask):
@@ -509,13 +531,15 @@ class Transfers:
         in it. Asked with the first new download on such a drive, once it runs:
         the user is still here, and nothing waits for the answer."""
         path = f"/{MANAGED_DIRNAME}/{os.path.basename(task.dest_path)}"
-        if (self._replaces.get(ck) or self._add_to_list is not None or self._asking_list
+        if (self._replaces.get(ck) or self._add_to_list is not None
                 or self._folder_problem() or not self.inventory_mgr.unlisted(path)):
             return              # an update goes where the ISO it replaces was
-        self._asking_list = True
-        answer = self._ask_list()
-        self._asking_list = False
-        self._add_to_list = answer
+        self._ask_in_turn(self._settle_list)
+
+    def _settle_list(self):
+        if self._add_to_list is not None:
+            return              # answered while this one waited
+        self._add_to_list = self._ask_list()
         waiting, self._unlisted = self._unlisted, []
         for landed in waiting:
             self._list_in_menu(landed)

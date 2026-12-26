@@ -5,7 +5,7 @@ What is downloaded onto it is in transfers.py.
 import os
 import threading
 import time
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame, QScrollArea, QMessageBox, QDialog,
@@ -116,14 +116,14 @@ class DashboardView(Transfers, QWidget):
         # Updates whose old ISO was deleted up front to make room. If one of
         # these fails, there is no ISO left to show a row for.
         self._reclaimed: set = set()
-        # One question about space at a time: the answer to the first decides
-        # what the second has to ask. The others wait here.
-        self._asking_space = False
-        self._space_queue: list = []
+        # What opens a window of its own accord does so one at a time: the
+        # answer to the first question about space decides what the second has
+        # to ask. The others wait here.
+        self._asking = False
+        self._to_ask: List[Callable[[], None]] = []
         # Whether what is downloaded is to be added to the user's image_list;
         # None before that was asked. And what landed before the answer.
         self._add_to_list: Optional[bool] = None
-        self._asking_list = False
         self._unlisted: List[str] = []
 
         # Not a child of this view: a check or download thread can outlive it -
@@ -392,6 +392,7 @@ class DashboardView(Transfers, QWidget):
         if self._closed:
             return
         self._closed = True
+        self._to_ask.clear()
         QGuiApplication.instance().applicationStateChanged.disconnect(self._on_app_state)
         for timer in (self._tidy_soon, self._tidy_later, self._ask_app_later):
             timer.stop()
@@ -861,6 +862,10 @@ class DashboardView(Transfers, QWidget):
         # The report below is modal, and focus comes back after it.
         if self._tidying or self._closed or self.away or not self.inventory_mgr.present():
             return False
+        if self._asking:
+            # What it moved has to be told, and there is a question open.
+            self._tidy_later.start()
+            return False
         self._tidying = True
         try:
             # What a download is writing, or has written and not yet recorded,
@@ -882,7 +887,7 @@ class DashboardView(Transfers, QWidget):
             self._stays_reported |= {(d.name, d.detail) for d in done if d.outcome == "stayed"}
             if fresh:
                 # Only what is news: a file still stuck was reported the first time.
-                self._report_tidy(fresh)
+                self._ask_in_turn(lambda: self._report_tidy(fresh))
             return changed
         finally:
             self._tidying = False

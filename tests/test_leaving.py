@@ -80,6 +80,79 @@ def test_an_image_that_landed_while_leaving_is_recorded(installed, asked, tmp_pa
     assert not (tmp_path / "Managed_ISOs" / ARCH_ISO).exists()
 
 
+# ----------------------------------------------- one question at a time
+
+@pytest.fixture
+def leaving(installed, asked, monkeypatch):
+    """Presses Change Drive, and does `meanwhile` while the question stands."""
+    from src.ui import questions
+    answer = questions.ask
+
+    def leave(meanwhile, yes):
+        def ask(parent, title, *rest, **kw):
+            if title != "Downloads are running":
+                return answer(parent, title, *rest, **kw)
+            before = len(asked)
+            meanwhile()
+            assert len(asked) == before, "asked on top of the question about leaving"
+            return yes
+        monkeypatch.setattr(questions, "ask", ask)
+        installed.sidebar.btn_change.click()
+    return leave
+
+
+@pytest.mark.parametrize("yes", [True, False])
+def test_no_old_iso_goes_while_the_question_about_leaving_stands(
+        installed, asked, leaving, monkeypatch, tmp_path, yes):
+    """Regression: the question about space opened over it, and what it then
+    deleted was not named by the question underneath."""
+    from src.ui import transfers
+    lib = installed.library
+    monkeypatch.setattr(transfers, "free_for_download", lambda folder: 600)
+    press_update(installed)
+    task = new_task(installed)
+    task.needed_bytes = 1500
+    asked.answer = True
+    leaving(lambda: lib.bridge.space_signal.emit(
+        ARCH, lib._download_tokens[ARCH], task, transfers.SpacePlan(1500, 600, "", 1000)), yes)
+
+    old = tmp_path / "Managed_ISOs" / ARCH_ISO
+    if yes:
+        assert installed.left == [""] and asked == [] and old.exists()
+        assert not hasattr(task, "callbacks")
+    else:
+        [question] = asked
+        assert "Delete Old ISO and Download" in question
+        assert not old.exists() and lib.cards[ARCH].is_downloading
+
+
+@pytest.mark.parametrize("yes", [True, False])
+def test_a_failure_is_told_after_the_question_about_leaving(installed, leaving, told, yes):
+    lib = installed.library
+    run_update(installed)
+    lib.inventory_mgr.make_room(ARCH)
+    lib._reclaimed.add(ARCH)
+
+    def fails():
+        lib._on_complete_slot(ARCH, False, "The mirror is gone.")
+        assert told == []
+    leaving(fails, yes)
+    assert [title for title, _ in told] == ([] if yes else ["Download failed"])
+
+
+def test_no_file_is_moved_unsaid_while_a_question_stands(installed, leaving, tmp_path):
+    from PySide6.QtCore import Qt
+    lib = installed.library
+    mine = tmp_path / "Managed_ISOs" / "mine.iso"
+    mine.write_bytes(b"iso")
+    os.utime(mine, (1_700_000_000, 1_700_000_000))
+    run_update(installed)
+    leaving(lambda: lib._on_app_state(Qt.ApplicationState.ApplicationActive), False)
+    assert mine.exists() and lib._tidy_later.isActive()
+    lib._tidy_later.timeout.emit()
+    assert not mine.exists() and (tmp_path / "mine.iso").exists()
+
+
 # ------------------------------------------------------- closing the window
 
 @pytest.fixture

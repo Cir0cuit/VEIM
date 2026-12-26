@@ -189,7 +189,8 @@ class Workspace(QWidget):
         user would rather stay. `yes` is the button that leaves."""
         running = len(self.library.active_tasks)
         # With the drive gone they are over already.
-        if running and ask and not self.library.away and not self._ask_leave(running, yes):
+        if running and ask and not self.library.away and not self.library.ask_first(
+                lambda: self._ask_leave(running, yes)):
             return False
         self._left = True
         self._poll.stop()

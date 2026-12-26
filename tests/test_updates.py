@@ -103,6 +103,54 @@ def test_nothing_is_deleted_when_the_room_came_while_the_question_stood(
     assert lib.cards[ARCH].is_downloading
 
 
+@pytest.mark.parametrize("ended", ["cancelled", "left"])
+def test_nothing_is_deleted_for_a_transfer_that_ended_while_the_question_stood(
+        installed, monkeypatch, space, tmp_path, ended):
+    lib = installed.library
+    task = new_task(installed)
+
+    def answer(item, plan):
+        if ended == "left":
+            lib.shutdown()              # the session ends under the question
+        else:
+            lib._cancel_download(ARCH)
+        return True
+    monkeypatch.setattr(lib, "_ask_reclaim", answer)
+    press_update(installed)
+    _ask_for_room(installed, ARCH, task)
+    assert (tmp_path / "Managed_ISOs" / ARCH_ISO).exists()
+    assert not hasattr(task, "callbacks")
+
+
+def test_what_waited_behind_a_question_is_not_asked_once_the_drive_is_left(
+        installed):
+    lib = installed.library
+
+    def shut_down():
+        lib._ask_in_turn(lambda: pytest.fail("asked for a view nobody sees"))
+        lib.shutdown()
+    lib._ask_in_turn(shut_down)
+
+
+@pytest.mark.parametrize("no", ["", "Keep It"])
+def test_escape_is_the_harmless_answer(qapp, monkeypatch, no):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QMessageBox, QWidget
+    from src.ui import questions
+    seen = []
+
+    def escape(box):
+        box.show()
+        seen.append(box.escapeButton().text().replace("&", ""))
+        QTest.keyClick(box, Qt.Key.Key_Escape)
+        assert not box.isVisible()
+    monkeypatch.setattr(QMessageBox, "exec", escape)
+    parent = QWidget()
+    assert questions.ask(parent, "Title", "Delete it?", "", "Delete", no) is False
+    assert seen == [no or "Cancel"]
+
+
 def test_one_question_about_space_at_a_time(installed, monkeypatch, space):
     lib = installed.library
     space.free = 600
