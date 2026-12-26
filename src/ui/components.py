@@ -200,6 +200,9 @@ class FlavorCombo(QComboBox):
         view.viewport().installEventFilter(self._hover_filter)
         self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self.setIconSize(QSize(self.MARK, self.MARK))
+        # Not the wheel's focus, which came before the event ignored below:
+        # the next key typed then changed the edition.
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
     def wheelEvent(self, event):
         # Left to the list the combo sits in. Scrolling past a selector used

@@ -441,6 +441,9 @@ def test_the_wheel_scrolls_past_a_selector(make_view):
         where, combo.mapToGlobal(where), QPoint(), QPoint(0, -120), Qt.MouseButton.NoButton,
         Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False))
     assert combo.currentIndex() == 0
+    # Qt hands the focus over before the event, and then the next key typed
+    # would change the edition. It does so only for the window system's events.
+    assert combo.focusPolicy() == Qt.FocusPolicy.StrongFocus
 
 
 # ---------------------------------------------------------- accessibility
