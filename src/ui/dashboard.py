@@ -960,9 +960,11 @@ class DashboardView(QWidget):
         adopted = [d for d in done if d.outcome == "adopted"]
         moved = [d for d in done if d.outcome == "moved"]
         stayed = [d for d in done if d.outcome == "stayed"]
+        deleted = [d for d in done if d.outcome == "deleted"]
         lines = [f"Adopted {d.name} as {d.detail}." for d in adopted]
         lines += [f"Moved {d.name} to {d.detail}: {d.reason}." for d in moved]
         lines += [f"Could not move {d.name} ({d.reason}): {d.detail}." for d in stayed]
+        lines += [f"Deleted {d.name}, which {d.detail} had replaced." for d in deleted]
         bits = []
         if adopted:
             bits.append(f"{len(adopted)} adopted")
@@ -970,6 +972,8 @@ class DashboardView(QWidget):
             bits.append(f"{len(moved)} moved to the drive root")
         if stayed:
             bits.append(f"{len(stayed)} could not be moved")
+        if deleted:
+            bits.append(f"{len(deleted)} left over from an update deleted")
 
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Icon.Warning if stayed else QMessageBox.Icon.Information)
