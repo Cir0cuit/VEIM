@@ -308,6 +308,41 @@ def test_a_drive_slow_to_answer_does_not_hold_the_window_up(show, computer, monk
     assert paths(picker) == ["/b"]
 
 
+def fits(picker):
+    """Whether the list is as high as what is in it."""
+    host = picker.list_host
+    wanted = (host.heightForWidth(picker.scroll.width()) if host.hasHeightForWidth()
+              else host.sizeHint().height())
+    return picker.scroll.height() == wanted
+
+
+@pytest.mark.parametrize("before, after", [(1, 2), (1, 3), (3, 1), (1, 0), (0, 1)])
+def test_the_list_is_as_high_as_the_drives_in_it(show, computer, qtbot, before, after):
+    """A drive that comes later is of no use below the edge of the list."""
+    from src.core.branding import load_fonts
+    load_fonts()
+    drives = [make_drive("/a", ventoy=False), make_drive("/b"),
+              make_drive("/c", warning="Mounted read-only.")]
+    picker = show(*drives[:before])
+    qtbot.waitUntil(lambda: fits(picker))
+    computer.plug(*drives[:after])
+    picker._look_for_change()
+    qtbot.waitUntil(lambda: fits(picker) and all(
+        card.visibleRegion().boundingRect() == card.rect() for card in picker.cards))
+
+
+def test_the_list_makes_room_for_drives_slow_to_answer(show, computer, monkeypatch, qtbot):
+    monkeypatch.setattr(drive_picker, "LISTING_WAIT", 0.01)
+    awake = threading.Event()
+    listing = computer.list
+    monkeypatch.setattr(DriveDetector, "get_drives",
+                        staticmethod(lambda: awake.wait(10) and listing()))
+    picker = show(*[make_drive(f"/{name}") for name in "abc"])
+    qtbot.waitUntil(lambda: fits(picker))
+    awake.set()
+    qtbot.waitUntil(lambda: len(picker.cards) == 3 and fits(picker))
+
+
 def test_a_failed_look_at_the_drives_leaves_an_empty_list(show, monkeypatch):
     def broken():
         raise OSError("no")

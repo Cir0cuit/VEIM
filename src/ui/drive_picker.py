@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame, QScrollArea,
     QFileDialog, QSizePolicy, QMessageBox
 )
-from PySide6.QtCore import QObject, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QCursor, QGuiApplication
 
 from src import __version__
@@ -39,6 +39,7 @@ SETTLE_MACOS_MS = 6_000
 # How long the window waits for the drives to answer. They normally do within
 # it, and are then on screen at once; one that is asleep takes seconds.
 LISTING_WAIT = 0.15
+LIST_WIDTH = 600
 
 NO_VENTOY = "No Ventoy drive found"
 NO_VENTOY_HELP = "Plug it in, or install Ventoy on a USB drive first."
@@ -145,6 +146,33 @@ class PickerLine(QWidget):
 
     def text(self) -> str:
         return self.label.text() if not self.isHidden() else ""
+
+
+class FittedScrollArea(QScrollArea):
+    """As high as the DriveList in it, where there is room."""
+
+    def sizeHint(self) -> QSize:
+        content = self.widget()
+        height = (content.heightForWidth(LIST_WIDTH) if content.hasHeightForWidth()
+                  else content.sizeHint().height())
+        return QSize(LIST_WIDTH, height)
+
+
+class DriveList(QWidget):
+    """What a FittedScrollArea holds. Tells it when its content has changed:
+    a scroll area keeps to the height it had first."""
+
+    def __init__(self, area: FittedScrollArea):
+        super().__init__()
+        self._area = area
+
+    def event(self, event) -> bool:
+        handled = super().event(event)
+        # Also comes once a new card has been shown, which is not before the
+        # layout around the area may have asked for the height.
+        if event.type() == QEvent.Type.LayoutRequest:
+            self._area.updateGeometry()
+        return handled
 
 
 class DriveCard(QFrame):
@@ -312,7 +340,7 @@ class DrivePickerView(QWidget):
         column.setSpacing(0)
 
         holder = QWidget()
-        holder.setFixedWidth(600)
+        holder.setFixedWidth(LIST_WIDTH)
         holder.setLayout(column)
 
         brand_row = QHBoxLayout()
@@ -347,12 +375,12 @@ class DrivePickerView(QWidget):
         self.no_ventoy.btn.setToolTip(VENTOY_URL)
         column.addWidget(self.no_ventoy)
 
-        self.scroll = QScrollArea()
+        self.scroll = FittedScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
 
-        self.list_host = QWidget()
+        self.list_host = DriveList(self.scroll)
         self.list_layout = QVBoxLayout(self.list_host)
         self.list_layout.setContentsMargins(0, 0, 4, 0)
         self.list_layout.setSpacing(10)
