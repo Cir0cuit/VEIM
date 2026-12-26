@@ -3,28 +3,55 @@
 Rebuilt as a centred card list: each drive is a real bordered row with a
 capacity bar, rather than loose text with a floating "Select Drive" link and a
 large dead gap down the middle of the window.
+
+The list follows the drives: it looks for one coming or going while it is on
+screen, and changes only the cards that have to change.
 """
 import os
-from typing import Callable, List
+import platform
+import threading
+from typing import Callable, Dict, List, Optional
 
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame, QScrollArea,
     QFileDialog, QSizePolicy
 )
-from PySide6.QtCore import QSize, Qt
-from PySide6.QtGui import QCursor
+from PySide6.QtCore import QObject, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QCursor, QGuiApplication
 
 from src import __version__
+from src.core import settings
 from src.core.drive import DriveInfo, DriveDetector
 from src.core.logger import log
-from src.ui.components import CapacityBar, ElidingLabel, EmptyState, Pill, make_button
+from src.ui.components import (
+    CapacityBar, ElidingLabel, EmptyState, Pill, make_button, open_link, restyle
+)
 from src.ui.theme import ThemeButton
 from src.ui.update_button import UpdateCheckButton
+
+VENTOY_URL = "https://www.ventoy.net/"
+
+POLL_MS = 2_000
+# A new drive has a letter or a mount point before its volume can be read.
+SETTLE_MS = 1_500
+# On macOS the partition table can take longer than that to come.
+SETTLE_MACOS_MS = 6_000
+# How long the window waits for the drives to answer. They normally do within
+# it, and are then on screen at once; one that is asleep takes seconds.
+LISTING_WAIT = 0.15
+
+NO_VENTOY = "No Ventoy drive found"
+NO_VENTOY_HELP = "Plug it in, or install Ventoy on a USB drive first."
+MOUNT_HELP = "A drive has to be mounted to be listed here."
 
 
 def _short(path: str) -> str:
     """"E:" for "E:\\", and a path without its closing slash."""
     return path.rstrip("\\/") or path
+
+
+def _same_path(a: str, b: str) -> bool:
+    return os.path.normcase(os.path.normpath(a)) == os.path.normcase(os.path.normpath(b))
 
 
 def _label_beside(drive: DriveInfo) -> str:
@@ -33,6 +60,27 @@ def _label_beside(drive: DriveInfo) -> str:
     if _short(drive.label) in (_short(drive.path), os.path.basename(_short(drive.path))):
         return ""
     return drive.label
+
+
+def remember_drive(path: str):
+    """Record the drive that has been opened, for the next time it is chosen."""
+    drive = DriveDetector.inspect_path(path)
+    if drive is not None:
+        settings.set("last_drive", {"path": drive.path, "label": drive.label})
+
+
+def is_last_used(drive: DriveInfo) -> bool:
+    """Whether this is the drive opened last. By its label as well: the next
+    stick plugged in gets the same letter."""
+    last = settings.get("last_drive", {})
+    path = last.get("path")
+    return (isinstance(path, str) and bool(path) and _same_path(path, drive.path)
+            and last.get("label") == drive.label)
+
+
+class _Bridge(QObject):
+    """Carries what a worker thread found back onto the UI thread."""
+    listed = Signal(object, object)     # which look, List[DriveInfo]
 
 
 class FittedLabel(ElidingLabel):
@@ -52,13 +100,45 @@ class FittedLabel(ElidingLabel):
         return QSize(0, super().minimumSizeHint().height())
 
 
+class PickerLine(QWidget):
+    """One line above the list, with a button when something can be done."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 4, 12)
+        row.setSpacing(14)
+        self.label = QLabel()
+        self.label.setObjectName("rowDesc")
+        self.label.setWordWrap(True)
+        row.addWidget(self.label, 1)
+        self._on_action: Optional[Callable] = None
+        self.btn = make_button("", "ghost", lambda: self._on_action and self._on_action())
+        row.addWidget(self.btn, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.hide()
+
+    def say(self, text: str, action: str = "", on_action: Optional[Callable] = None,
+            error: bool = False):
+        self.label.setText(text)
+        restyle(self.label, "errorText" if error else "rowDesc")
+        self.btn.setText(action)
+        self.btn.setVisible(bool(action))
+        self._on_action = on_action
+        self.setVisible(bool(text))
+
+    def text(self) -> str:
+        return self.label.text() if not self.isHidden() else ""
+
+
 class DriveCard(QFrame):
     """One selectable drive."""
 
-    def __init__(self, drive: DriveInfo, on_select: Callable[[str], None], parent=None):
+    def __init__(self, drive: DriveInfo, on_select: Callable[[str], None],
+                 last_used: bool = False, parent=None):
         super().__init__(parent)
         self.drive = drive
         self.on_select = on_select
+        self.last_used = last_used
         self._pressed = False
         self.setObjectName("driveCard")
         self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
@@ -89,6 +169,8 @@ class DriveCard(QFrame):
             header.addWidget(Pill("Ventoy", "accent"))
         elif drive.is_removable:
             header.addWidget(Pill("Removable", "neutral"))
+        if last_used:
+            header.addWidget(Pill("Last used", "neutral"))
 
         header.addStretch()
         col.addLayout(header)
@@ -139,12 +221,45 @@ class DriveCard(QFrame):
 
 
 class DrivePickerView(QWidget):
-    """Full-window drive chooser shown before the main UI."""
+    """Full-window drive chooser shown before the main UI.
 
-    def __init__(self, on_drive_selected: Callable[[str], None], parent=None):
+    `message` stands above the list until another drive arrives.
+    """
+
+    def __init__(self, on_drive_selected: Callable[[str], None], message: str = "",
+                 parent=None):
         super().__init__(parent)
         self.on_drive_selected = on_drive_selected
+        self.cards: List[DriveCard] = []
+        self._drives: Optional[List[DriveInfo]] = None      # None before the first look
+        self._empty: Optional[EmptyState] = None
+        self._signature = ""
+        self._look: Optional[object] = None     # the look at the drives now running
+        self._look_again = False
+        self._was_away = False
+
+        # Not a child of this view, which a thread waiting for a drive
+        # can outlive.
+        self._bridge = _Bridge()
+        self._bridge.listed.connect(self._on_listed)
+
         self._build_ui()
+        self.message.say(message)
+
+        # Only while on screen, see showEvent().
+        self._poll = QTimer(self)
+        self._poll.setInterval(POLL_MS)
+        self._poll.timeout.connect(self._look_for_change)
+        self._settle = [QTimer(self)]
+        self._settle[0].setInterval(SETTLE_MS)
+        if platform.system() == "Darwin":
+            self._settle.append(QTimer(self))
+            self._settle[1].setInterval(SETTLE_MACOS_MS)
+        for timer in self._settle:
+            timer.setSingleShot(True)
+            timer.timeout.connect(self.refresh)
+        QGuiApplication.instance().applicationStateChanged.connect(self._on_app_state)
+
         self.refresh()
 
     def _build_ui(self):
@@ -202,6 +317,12 @@ class DrivePickerView(QWidget):
 
         column.addSpacing(24)
 
+        self.message = PickerLine()
+        column.addWidget(self.message)
+        self.no_ventoy = PickerLine()
+        self.no_ventoy.btn.setToolTip(VENTOY_URL)
+        column.addWidget(self.no_ventoy)
+
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -235,42 +356,158 @@ class DrivePickerView(QWidget):
         root.addLayout(centre, 0)
         root.addStretch(1)
 
+    # -- keeping up with the drives ---------------------------------------
+
     def showEvent(self, event):
         super().showEvent(event)
-        # Not the update button in the corner, whose focus ring would read as
-        # the thing this screen is asking for.
-        self.scroll.setFocus()
+        self._poll.start()
+        # Not when the window only comes back from being minimised.
+        if not event.spontaneous():
+            self._focus_default()
+            # Once the cards have their places.
+            QTimer.singleShot(0, self._show_focused)
 
-    # -- data ------------------------------------------------------------
+    def _show_focused(self):
+        card = next((c for c in self.cards if c.btn is self.focusWidget()), None)
+        if card is not None:
+            self.scroll.ensureWidgetVisible(card)
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        self._poll.stop()
+
+    def _look_for_change(self):
+        if DriveDetector.signature() != self._signature:
+            self.refresh()
+            for timer in self._settle:
+                timer.start()
+
+    def _on_app_state(self, state):
+        """Look again on coming back to VEIM. Installing Ventoy on a drive
+        changes what is on it, and can leave its letter as it was."""
+        if state != Qt.ApplicationState.ApplicationActive:
+            self._was_away = True
+        elif self._was_away:
+            self._was_away = False
+            if self.isVisible():
+                self.refresh()
 
     def refresh(self):
-        while self.list_layout.count() > 1:
-            item = self.list_layout.takeAt(0)
-            if item.widget():
-                item.widget().hide()
-                item.widget().deleteLater()
-
-        try:
-            drives: List[DriveInfo] = DriveDetector.get_drives()
-        except Exception as e:
-            log.error(f"Drive detection failed: {e}")
-            drives = []
-
-        if not drives:
-            self.list_layout.insertWidget(0, EmptyState(
-                "No removable drives found",
-                "Plug in your Ventoy USB drive and choose Refresh, "
-                "or browse to a folder directly.",
-                "Browse Folder…",
-                self._browse,
-            ))
+        """Look at the drives and bring the list up to date."""
+        if self._look is not None:
+            self._look_again = True
             return
+        # Before the drives themselves: one arriving in between is then noticed.
+        self._signature = DriveDetector.signature()
+        look = self._look = object()
+        bridge, found, done = self._bridge, [], threading.Event()
 
-        for drive in drives:
-            self.list_layout.insertWidget(
-                self.list_layout.count() - 1,
-                DriveCard(drive, self.on_drive_selected),
-            )
+        def _worker():
+            try:
+                found.extend(DriveDetector.get_drives())
+            except Exception as e:
+                log.error(f"Drive detection failed: {e}")
+            done.set()
+            bridge.listed.emit(look, found)
+
+        threading.Thread(target=_worker, name="drive-listing", daemon=True).start()
+        if done.wait(LISTING_WAIT):
+            self._on_listed(look, found)
+        elif self._drives is None:
+            self._show_empty("Looking for drives…", "")
+
+    def _on_listed(self, look, found: List[DriveInfo]):
+        if look is not self._look:
+            return              # shown already, by the refresh() that waited for it
+        self._look = None
+        # The disk the system runs from is no place to look for. Whoever keeps
+        # ISOs on it reaches it with Browse Folder.
+        drives = [d for d in found if not d.is_system]
+        last = [is_last_used(d) for d in drives]
+        order = sorted(range(len(drives)), key=lambda i: (not drives[i].is_ventoy, not last[i]))
+        self._show([drives[i] for i in order], [last[i] for i in order])
+        if self._look_again:
+            self._look_again = False
+            self.refresh()
+
+    def _show(self, drives: List[DriveInfo], last_used: List[bool]):
+        """Put these drives in the list, keeping each card that is still right,
+        so that nothing flickers and a press on one is not lost."""
+        known = {d.path for d in self._drives or []}
+        if (self._drives is not None
+                and any(d.path not in known for d in drives)):
+            self.message.say("")        # it was about a drive that left
+        self._drives = drives
+
+        focused = next((c.drive.path for c in self.cards if c.btn is self.focusWidget()), "")
+        bar = self.scroll.verticalScrollBar()
+        place = bar.value()
+        kept: Dict[str, DriveCard] = {c.drive.path: c for c in self.cards}
+        cards = []
+        for drive, last in zip(drives, last_used):
+            card = kept.get(drive.path)
+            if card is None or card.drive != drive or card.last_used != last:
+                card = DriveCard(drive, self.on_drive_selected, last)
+            else:
+                del kept[drive.path]
+            cards.append(card)
+        self._discard(self._empty, *kept.values())
+        self._empty = None
+        self.cards = cards
+        for i, card in enumerate(cards):
+            if self.list_layout.indexOf(card) != i:
+                self.list_layout.removeWidget(card)
+                self.list_layout.insertWidget(i, card)
+
+        linux = platform.system() == "Linux"
+        if not cards:
+            self.no_ventoy.say("")
+            self._show_empty(NO_VENTOY, f"{NO_VENTOY_HELP} It shows up here by itself."
+                             + (f"\n{MOUNT_HELP}" if linux else ""),
+                             "Get Ventoy", self._get_ventoy)
+        elif not any(d.is_ventoy for d in drives):
+            self.no_ventoy.say(f"{NO_VENTOY}. {NO_VENTOY_HELP}"
+                               + (f" {MOUNT_HELP}" if linux else ""),
+                               "Get Ventoy", self._get_ventoy)
+        else:
+            self.no_ventoy.say("")
+
+        if self.isVisible():
+            again = next((c for c in cards if focused and c.drive.path == focused), None)
+            if again is not None:
+                again.btn.setFocus()
+            elif focused or self.focusWidget() in (None, self.scroll):
+                # Whoever has moved on to another button stays there.
+                self._focus_default()
+            # Taking a card away hands its focus on, and scrolls to where it went.
+            bar.setValue(place)
+
+    def _show_empty(self, *content):
+        if self._empty is None:
+            self._empty = EmptyState("", "")
+            self._empty.btn.setToolTip(VENTOY_URL)
+            self.list_layout.insertWidget(0, self._empty)
+        self._empty.set_content(*content)
+
+    def _discard(self, *widgets):
+        for widget in widgets:
+            if widget is not None:
+                self.list_layout.removeWidget(widget)
+                widget.hide()
+                widget.deleteLater()
+
+    def _focus_default(self):
+        """The drive used last, one key press away from being opened again.
+        Otherwise the list, and not the update button in the corner, whose
+        focus ring would read as the thing this screen is asking for."""
+        card = next((c for c in self.cards if c.last_used), None)
+        if card is None:
+            self.scroll.setFocus()
+        else:
+            card.btn.setFocus()
+
+    def _get_ventoy(self):
+        open_link(VENTOY_URL, self)
 
     def _browse(self):
         path = QFileDialog.getExistingDirectory(self, "Select Ventoy drive or folder")
