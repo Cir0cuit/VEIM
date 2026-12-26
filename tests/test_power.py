@@ -1,8 +1,10 @@
 """Holding off idle sleep while transfers run."""
+import ctypes
 import os
 import subprocess
 import sys
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -82,6 +84,7 @@ def test_macos_ties_the_hold_to_this_process(started, monkeypatch):
     # -i is idle system sleep; -d would keep the display on.
     assert command == ["/usr/bin/caffeinate", "-i", "-w", str(os.getpid())]
     assert options["env"]["MARK"] == "1"
+    assert options["start_new_session"]     # what killpg needs to find it
     power.keep_awake(False)
     assert started.signalled == [4321]
 
@@ -134,6 +137,20 @@ def test_the_watch_ends_with_the_process_it_watches():
         running.wait(timeout=0.5)
     power._stop(running)
     assert running.returncode is not None
+
+
+def test_windows_holds_the_system_and_not_the_display(monkeypatch):
+    kernel32 = MagicMock()
+    kernel32.PowerCreateRequest.return_value = 77
+    monkeypatch.setattr(ctypes, "WinDLL", lambda *_, **__: kernel32, raising=False)
+    monkeypatch.setattr(ctypes, "get_last_error", lambda: 0, raising=False)
+    release = power._hold_windows()
+    system_required = 1     # PowerRequestSystemRequired; 0 is the display
+    kernel32.PowerSetRequest.assert_called_once_with(77, system_required)
+    kernel32.CloseHandle.assert_not_called()
+    release()
+    kernel32.PowerClearRequest.assert_called_once_with(77, system_required)
+    kernel32.CloseHandle.assert_called_once_with(77)
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows power requests")

@@ -135,6 +135,7 @@ def test_tools_run_outside_the_bundle_and_under_a_time_limit(monkeypatch):
     monkeypatch.setattr(eject.subprocess, "run", run)
     assert eject._run(["tool", "action"], 3) == (None, "")
     assert seen["env"]["MARK"] == "1" and seen["timeout"] == 3
+    assert seen["env"]["LC_ALL"] == "C"     # the answers are recognised by their text
 
 
 # ------------------------------------------------------------------- Windows
