@@ -1,0 +1,153 @@
+"""Keeping the computer awake while downloads run.
+
+Only the system's own idle sleep is held back: the display still turns off, and
+closing the lid or choosing Sleep is left to the user. Each platform's request
+is tied to this process, so it ends with VEIM even when VEIM crashes.
+"""
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+from typing import Callable, Dict, List, Optional
+
+from src.core.browser import system_environment
+from src.core.logger import log
+
+REASON = "Downloading to the USB drive"
+
+# Runs under the Linux inhibitors, which hold for as long as their command
+# does. It ends within seconds of VEIM, however VEIM ended.
+WATCH_VEIM = 'while kill -0 "$1" 2>/dev/null; do sleep 5; done'
+
+_lock = threading.Lock()
+_release: Optional[Callable[[], None]] = None
+
+
+def keep_awake(on: bool) -> None:
+    """Hold off idle sleep, or stop doing so. Repeated calls change nothing,
+    and where it cannot be done nothing happens."""
+    global _release
+    with _lock:
+        if on == (_release is not None):
+            return
+        if on:
+            try:
+                _release = _hold()
+            except Exception as e:
+                log.debug(f"Cannot hold off sleep: {e}")
+                # Counts as held: this is called as transfers come and go, and
+                # what failed once would fail every time.
+                _release = _nothing
+        else:
+            release, _release = _release, None
+            try:
+                release()
+            except Exception as e:
+                log.warning(f"Could not release the hold on sleep: {e}")
+
+
+def _nothing() -> None:
+    pass
+
+
+def _hold() -> Callable[[], None]:
+    """Start holding; returns what ends it."""
+    if sys.platform == "win32":
+        return _hold_windows()
+    env = system_environment()
+    if sys.platform == "darwin":
+        command = ["/usr/bin/caffeinate", "-i", "-w", str(os.getpid())]
+    else:
+        command = _linux_command(env)
+    if not command:
+        log.debug("Nothing on this system can hold off sleep")
+        return _nothing
+    process = subprocess.Popen(
+        command, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        # A group of its own, so the helper and its command end together.
+        start_new_session=True,
+    )
+    return lambda: _stop(process)
+
+
+def _stop(process) -> None:
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass    # already gone
+    try:
+        process.wait(timeout=2)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait(timeout=2)
+
+
+def _linux_command(env: Dict[str, str]) -> List[str]:
+    """The desktop's own inhibitor where there is one, else logind's.
+
+    GNOME and KDE take "do not suspend by yourself" as a request of its own.
+    logind knows only a lock on all sleep, which also refuses the user's own
+    Suspend until the downloads end, and its "idle" lock is no way around that:
+    KDE keeps the display on for it, and GNOME does not look at it.
+    """
+    watch = ["sh", "-c", WATCH_VEIM, "veim", str(os.getpid())]
+    logind = ["--what=sleep", "--who=VEIM", f"--why={REASON}", "--mode=block"]
+    desktops = env.get("XDG_CURRENT_DESKTOP", "").upper().split(":")
+    choices = []
+    if "KDE" in desktops:
+        choices.append(["kde-inhibit", "--power"])
+    if "GNOME" in desktops:
+        choices.append(["gnome-session-inhibit", "--inhibit", "suspend",
+                        "--app-id", "veim", "--reason", REASON])
+    choices.append(["systemd-inhibit"] + logind)
+    choices.append(["elogind-inhibit"] + logind)
+    path = env.get("PATH") or os.defpath
+    for command in choices:
+        if shutil.which(command[0], path=path):
+            return command + watch
+    return []
+
+
+def _hold_windows() -> Callable[[], None]:
+    # A power request rather than SetThreadExecutionState: that one belongs to
+    # the calling thread, and the release may well come from another.
+    import ctypes
+    from ctypes import wintypes as w
+
+    class ReasonContext(ctypes.Structure):
+        class Reason(ctypes.Union):
+            class Detailed(ctypes.Structure):
+                _fields_ = [("module", w.HMODULE), ("id", w.ULONG),
+                            ("count", w.ULONG), ("strings", ctypes.c_void_p)]
+            _fields_ = [("detailed", Detailed), ("text", w.LPWSTR)]
+        _fields_ = [("version", w.ULONG), ("flags", w.DWORD), ("reason", Reason)]
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.PowerCreateRequest.argtypes = [ctypes.POINTER(ReasonContext)]
+    kernel32.PowerCreateRequest.restype = w.HANDLE
+    kernel32.PowerSetRequest.argtypes = [w.HANDLE, ctypes.c_int]
+    kernel32.PowerClearRequest.argtypes = [w.HANDLE, ctypes.c_int]
+    kernel32.CloseHandle.argtypes = [w.HANDLE]
+
+    simple_string, system_required = 1, 1
+    context = ReasonContext(version=0, flags=simple_string)
+    context.reason.text = REASON
+    request = kernel32.PowerCreateRequest(ctypes.byref(context))
+    if request in (None, w.HANDLE(-1).value):
+        raise ctypes.WinError(ctypes.get_last_error())
+    if not kernel32.PowerSetRequest(request, system_required):
+        error = ctypes.WinError(ctypes.get_last_error())
+        kernel32.CloseHandle(request)
+        raise error
+
+    def release() -> None:
+        cleared = kernel32.PowerClearRequest(request, system_required)
+        error = ctypes.get_last_error()
+        kernel32.CloseHandle(request)
+        if not cleared:
+            raise ctypes.WinError(error)
+
+    return release
