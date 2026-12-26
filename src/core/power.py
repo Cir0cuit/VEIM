@@ -29,6 +29,7 @@ def keep_awake(on: bool) -> None:
     """Hold off idle sleep, or stop doing so. Repeated calls change nothing,
     and where it cannot be done nothing happens."""
     global _release
+    on = bool(on)       # a count of transfers will do as well
     with _lock:
         if on == (_release is not None):
             return

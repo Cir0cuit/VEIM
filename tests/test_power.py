@@ -47,6 +47,16 @@ def test_it_is_held_once_and_released_once(monkeypatch):
     assert calls == ["hold", "release", "hold"]
 
 
+def test_a_count_of_transfers_holds_once(monkeypatch):
+    held = []
+    monkeypatch.setattr(power, "_hold", lambda: held.append(1) or held.pop)
+    for count in (1, 2, 3):
+        power.keep_awake(count)
+    assert held == [1]
+    power.keep_awake(0)
+    assert held == []
+
+
 def test_failures_stay_silent_and_are_not_repeated(monkeypatch):
     tries = []
 
