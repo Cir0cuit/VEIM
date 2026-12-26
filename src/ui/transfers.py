@@ -89,8 +89,19 @@ class Transfers:
     def _new_queue(self) -> DownloadQueue:
         queue = DownloadQueue(ready=self._drive_is_there, parent=self)
         queue.turns_changed.connect(self._show_turns)
+        queue.finished.connect(self._on_round_finished)
         queue.only_aside.connect(lambda: self._ask_in_turn(self._settle_aside))
         return queue
+
+    def _on_round_finished(self, done: int, failed: int):
+        # Each was flushed before it was reported. That leaves the inventory,
+        # without which the drive does not know what it holds.
+        if done and not self.inventory_mgr.unrecorded:
+            self._landed_text = (f"{done} download{'s' if done != 1 else ''} finished and "
+                                 "written to the drive")
+            if failed:
+                self._landed_text += f"  ·  {failed} failed"
+        self._refresh_subtitle()
 
     def _show_turns(self):
         for position, ck in enumerate(self.queue.waiting, start=1):
@@ -163,6 +174,7 @@ class Transfers:
     def _enqueue(self, recipe: DistroRecipe, flavor_id: str, ck: str, unattended: bool = False):
         # A failed or paused attempt stays on screen. Asking again goes on with
         # it, and used to be swallowed because that row still held the key.
+        self._next_action()
         place = self._remove_download_card(ck)
         self._paused.pop(ck, None)
         self._kept_paths.pop(ck, None)
@@ -517,6 +529,7 @@ class Transfers:
             # Cancelled, and cleared away then. By now the same key may belong
             # to a new attempt, which this must not be mistaken for.
             if not success:
+                self._refresh_subtitle()
                 return
             # The cancel came too late, so this is an update like any other -
             # and what a new attempt would only fetch again.

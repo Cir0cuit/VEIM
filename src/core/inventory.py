@@ -527,6 +527,12 @@ class InventoryManager:
         return self._save()
 
     @property
+    def unrecorded(self) -> bool:
+        """Whether the drive's inventory lacks something that is known here:
+        a download that arrived, or the last change."""
+        return bool(self._unwritten) or self._unsaved
+
+    @property
     def behind(self) -> bool:
         """Whether the definitions in use are older than ones that have
         already sorted this drive. Until they catch up, nothing VEIM has taken

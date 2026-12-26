@@ -17,6 +17,7 @@ from src.ui.sidebar import Sidebar
 from src.ui.dashboard import DashboardView
 from src.ui.catalog_view import CatalogView
 from src.ui.drive_eject import Ejector
+from src.ui.window_progress import WindowProgress
 
 # How often the sidebar re-reads the drive. A download takes space by the
 # second; a drive that is also being written to by something else, or that
@@ -79,6 +80,9 @@ class Workspace(QWidget):
         # ...and to the sidebar, whose free-space figure they are changing.
         self.library.download_started.connect(lambda *_: self.refresh_drive())
         self.library.download_ended.connect(lambda *_: self.refresh_drive())
+        # ...and to whoever is looking elsewhere.
+        self.library.queue.progressed.connect(self._show_progress)
+        self._window_progress = WindowProgress(self, self.library.queue)
         self._poll = QTimer(self)
         self._poll.timeout.connect(self.refresh_drive)
 
@@ -171,6 +175,10 @@ class Workspace(QWidget):
         interval = POLL_BUSY_MS if busy or not connected else POLL_IDLE_MS
         if self._poll.interval() != interval or not self._poll.isActive():
             self._poll.start(interval)
+
+    def _show_progress(self):
+        if not self.library.away:
+            self.sidebar.downloads.follow(self.library.queue)
 
     def _explain_gone(self):
         path = self.drive_path

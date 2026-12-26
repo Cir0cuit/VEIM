@@ -8,6 +8,7 @@ from src.ui.theme import theme_manager, generate_stylesheet, ThemeColors
 from src.ui.drive_picker import DrivePickerView, remember_drive
 from src.ui.workspace import Workspace
 from src.ui.update_prompt import UpdateNotifier
+from src.ui.window_progress import WINDOW_TITLE
 
 # How long after the system has said that the session ends VEIM believes it.
 SESSION_END_SECONDS = 60
@@ -24,7 +25,7 @@ class VEIMMainWindow(QMainWindow):
 
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("VEIM - Ventoy Easy ISO Manager")
+        self.setWindowTitle(WINDOW_TITLE)
         self.setMinimumSize(self.MINIMUM)
         self._fit_to_screen()
 

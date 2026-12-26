@@ -554,6 +554,20 @@ def _component_stylesheet(c: ThemeColors) -> str:
         border-color: {c.border_focus};
     }}
 
+    /* ---------- Sidebar downloads ---------- */
+    QPushButton#downloadSummary {{
+        background-color: {c.bg_card};
+        border: 1px solid {c.border};
+        border-radius: 10px;
+        padding: 0;
+    }}
+    QPushButton#downloadSummary:hover {{
+        background-color: {c.row_hover};
+    }}
+    QPushButton#downloadSummary:focus {{
+        border-color: {c.border_focus};
+    }}
+
     /* ---------- Content surfaces ---------- */
     QLabel#pageTitle {{
         color: {c.text_primary};

@@ -115,6 +115,8 @@ class DashboardView(Transfers, MakingRoom, Unfinished, QWidget):
         # the view is closed, the transfer's own thread records the image.
         self._landed: Dict[DownloadTask, str] = {}
         self._ends = threading.Lock()
+        # What the last round of downloads brought, until the next action.
+        self._landed_text = ""
         # Composite key -> (distro key, flavor id), so a progress or completion
         # event can be reported back in terms the catalog understands.
         self.download_targets: Dict[str, tuple] = {}
@@ -329,6 +331,7 @@ class DashboardView(Transfers, MakingRoom, Unfinished, QWidget):
     def _apply_adoption(self, candidates: List[UnmanagedImage], choices: Dict[str, str]):
         if not self._drive_is_there():
             return
+        self._next_action()
         failed = []
         for candidate in candidates:
             if choices.get(candidate.ventoy_path, UNDECIDED) == ADOPT:
@@ -645,8 +648,15 @@ class DashboardView(Transfers, MakingRoom, Unfinished, QWidget):
         self.btn_update_all.setText(f"Update All ({waiting})")
         self.btn_update_all.setVisible(bool(waiting))
 
+    def _next_action(self):
+        """The user goes on: what the last downloads did has been read."""
+        self._landed_text = ""
+
     def _refresh_subtitle(self):
         self._sync_update_all()
+        if self._landed_text and not self._threads:
+            self.subtitle.setText(self._landed_text)
+            return
         count = len(self.inventory_mgr.items)
         if not count:
             self.subtitle.setText("The list of this drive could not be read"
@@ -767,6 +777,7 @@ class DashboardView(Transfers, MakingRoom, Unfinished, QWidget):
 
     def _handle_single_check(self, item: InventoryItem, card: DistroCard):
         ck = self._key_of(card)
+        self._next_action()
         self._refresh_subtitle()
         recipe = offered(item.key, item.flavor_id)
         if not recipe:
@@ -827,6 +838,7 @@ class DashboardView(Transfers, MakingRoom, Unfinished, QWidget):
         answer = self._ask_removal(item)
         if not answer or not self._drive_is_there():
             return
+        self._next_action()
         manager, ck = self.inventory_mgr, self._key_of(card)
         # By the row's own key: two ISOs can share a distro and flavor, and
         # looking the record up by those removed the other one's file.
@@ -864,6 +876,7 @@ class DashboardView(Transfers, MakingRoom, Unfinished, QWidget):
         name = self._ask_name(image.alias or image.filename)
         if name is None or not self._drive_is_there():
             return
+        self._next_action()
         # With no name Ventoy shows the filename, so storing that changes nothing.
         error = self.inventory_mgr.set_image_alias(
             image, "" if name.strip() == image.filename else name)
@@ -873,6 +886,7 @@ class DashboardView(Transfers, MakingRoom, Unfinished, QWidget):
     def _adopt_image(self, image: UnmanagedImage):
         if not self._drive_is_there():
             return
+        self._next_action()
         error = self._adopt(image)
         self.refresh_installed_list()
         self._say("Could not adopt", error)
@@ -886,6 +900,7 @@ class DashboardView(Transfers, MakingRoom, Unfinished, QWidget):
     def _delete_image(self, image: UnmanagedImage):
         if not self._ask_delete(image) or not self._drive_is_there():
             return
+        self._next_action()
         error = self.inventory_mgr.delete_image(image)
         if not error:
             self.listing.forget(image)

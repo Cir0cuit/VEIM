@@ -12,6 +12,7 @@ from PySide6.QtCore import Qt, Signal
 
 from src import __version__
 from src.ui.components import CapacityBar, ElidingLabel, make_button
+from src.ui.download_summary import DownloadSummary
 from src.ui.theme import ThemeButton
 
 SIDEBAR_WIDTH = 232
@@ -80,7 +81,12 @@ class Sidebar(QWidget):
 
         root.addStretch(1)
 
-        # --- Drive summary ----------------------------------------------
+        # --- Downloads, and the drive they go to -------------------------
+        self.downloads = DownloadSummary()
+        self.downloads.clicked.connect(lambda: self.navigated.emit("library"))
+        root.addWidget(self.downloads)
+        root.addSpacing(14)
+
         self.lbl_drive = ElidingLabel("No drive")
         self.lbl_drive.setObjectName("rowTitle")
         root.addWidget(self.lbl_drive)
@@ -144,6 +150,7 @@ class Sidebar(QWidget):
             self.capacity.hide()
             self.lbl_reserved.hide()
             self.lbl_problem.hide()
+            self.downloads.hide()
             self.lbl_space.setText("Not connected")
 
     def set_eject(self, offered: bool, busy: bool = False):

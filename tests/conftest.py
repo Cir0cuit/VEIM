@@ -3,6 +3,7 @@ import os
 import shutil
 import sys
 import tempfile
+from types import SimpleNamespace
 
 import pytest
 
@@ -59,6 +60,19 @@ def quiet_drive(monkeypatch):
     monkeypatch.setattr(drive_eject.Ejector, "look", lambda self: None)
     monkeypatch.setattr(drive_eject.Ejector, "start", lambda self, quiet=(): None)
     monkeypatch.setattr(image_listing, "WAIT_SECONDS", 30)
+
+
+@pytest.fixture(autouse=True)
+def awake(monkeypatch):
+    """The computer the suite runs on may go to sleep. What it was asked is
+    in the list."""
+    asked = []
+    try:
+        from src.ui import window_progress
+    except ImportError:
+        return asked
+    monkeypatch.setattr(window_progress, "power", SimpleNamespace(keep_awake=asked.append))
+    return asked
 
 
 @pytest.fixture(autouse=True)
