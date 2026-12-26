@@ -606,6 +606,12 @@ def _component_stylesheet(c: ThemeColors) -> str:
         border: 1px solid {c.accent};
         border-radius: 10px;
     }}
+    /* Pointed out for a moment, to whoever pressed its block on the map. */
+    QFrame#rowFound {{
+        background-color: {c.row_hover};
+        border: 1px solid {c.border_focus};
+        border-radius: 10px;
+    }}
     QFrame#driveCard, QFrame#notice {{
         background-color: {c.bg_card};
         border: 1px solid {c.border};
@@ -708,6 +714,29 @@ def _component_stylesheet(c: ThemeColors) -> str:
     }}
     QPushButton#moreGhostBtn:hover, QPushButton#moreBtn:focus, QPushButton#moreGhostBtn:focus {{
         border-color: {c.border_focus};
+    }}
+    /* As #themeBtn, among the quiet ones. */
+    QPushButton#sortBtn {{
+        background-color: transparent;
+        color: {c.text_secondary};
+        border: 1px solid transparent;
+        border-radius: 8px;
+        padding: 7px 10px;
+        font-size: 12px;
+        font-weight: 600;
+        text-align: left;
+    }}
+    QPushButton#sortBtn:hover {{
+        background-color: {c.bg_card_hover};
+        color: {c.text_primary};
+    }}
+    QPushButton#sortBtn:focus {{
+        border-color: {c.border_focus};
+    }}
+    QPushButton#sortBtn::menu-indicator {{
+        subcontrol-origin: padding;
+        subcontrol-position: center right;
+        right: 8px;
     }}
     QPushButton#quietBtn:hover {{
         background-color: {c.bg_card_hover};

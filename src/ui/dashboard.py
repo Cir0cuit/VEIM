@@ -21,6 +21,7 @@ from src.core.definitions import registry
 from src.core.recipe_base import DistroRecipe, is_older
 from src.core.downloader import DownloadTask, reserved_bytes
 from src.ui import questions
+from src.ui.arranging import Arranging, SortButton
 from src.ui.components import (
     DriveMap, EmptyState, MoreButton, StatusLine, SteadyFocus, make_button, open_link, take_away)
 from src.ui.checking import CHECK_ALL_TEXT, Checking
@@ -33,6 +34,7 @@ from src.ui.library_summary import summary
 from src.ui.making_room import MakingRoom
 from src.ui.notices import NoticeBoard
 from src.ui.row_actions import RowActions
+from src.ui.search import SearchField
 from src.ui.section_header import SectionHeader
 from src.ui.transfers import Transfers
 from src.ui.unfinished import Leftovers, Unfinished
@@ -68,8 +70,8 @@ STOP_SECONDS = 3.0
 CANCEL_SECONDS = 25.0
 
 
-class DashboardView(Transfers, MakingRoom, Unfinished, Checking, Verifying, RowActions,
-                    QWidget):
+class DashboardView(Transfers, MakingRoom, Unfinished, Checking, Verifying, Arranging,
+                    RowActions, QWidget):
     """Library page: new downloads on top, installed ISOs below.
 
     A transfer that replaces an ISO already on the drive is shown on that ISO's
@@ -144,6 +146,11 @@ class DashboardView(Transfers, MakingRoom, Unfinished, Checking, Verifying, RowA
         # to write), and those whose old ISO the user has said may go then.
         self._aside: Dict[str, Tuple[object, DownloadTask, int]] = {}
         self._agreed: set = set()
+        # How the list is sorted, and with updates first, which rows those are;
+        # None until that is to be looked at anew.
+        self._sort = self._saved_sort()
+        self._first: Optional[set] = None
+        self._filter_asked = False      # a short list shows the filter as well
         # Transfers the user has paused. They are over, and only their rows and
         # partial files wait to be gone on with.
         self._paused: Dict[str, DownloadTask] = {}
@@ -251,6 +258,7 @@ class DashboardView(Transfers, MakingRoom, Unfinished, Checking, Verifying, RowA
 
         # What the drive holds, to scale. Shown once the drive has been read.
         self.drive_map = DriveMap()
+        self.drive_map.clicked.connect(self.show_row)
         root.addWidget(self.drive_map)
         root.addSpacing(12)
 
@@ -279,8 +287,20 @@ class DashboardView(Transfers, MakingRoom, Unfinished, Checking, Verifying, RowA
         body_layout.addLayout(found)
         self.leftovers = Leftovers(found, self._resume_leftover, self._discard_leftover)
         self.lbl_installed, self.installed_layout = section("On this drive")
+        self.filter = SearchField()
+        self.filter.setAccessibleName("Filter the list")
+        self.filter.setToolTip("Show only the ISOs whose name has this in it")
+        self.filter.setPlaceholderText("Filter…")
+        self.filter.setFixedWidth(150)
+        self.filter.setClearButtonEnabled(True)
+        self.filter.hide()
+        self.filter.textChanged.connect(self._on_filter)
+        self.filter.scroll_by.connect(self._scroll_by)
+        self.lbl_installed.add_action(self.filter)
+        self.btn_sort = SortButton(self._sort, self._choose_sort)
+        self.lbl_installed.add_action(self.btn_sort)
         self.btn_update_all = make_button("", "primary", self._handle_update_all)
-        self._update_focus = SteadyFocus(self.btn_more)
+        self._update_focus = SteadyFocus(self.btn_sort)
         self.btn_update_all.hide()
         self.lbl_installed.add_action(self.btn_update_all)
         # Bootable files VEIM does not keep up to date. They are never checked
@@ -292,6 +312,13 @@ class DashboardView(Transfers, MakingRoom, Unfinished, Checking, Verifying, RowA
         self.lbl_reading.setContentsMargins(4, 0, 0, 0)
         self.lbl_reading.hide()
         body_layout.addWidget(self.lbl_reading)
+
+        self.lbl_nothing = QLabel()
+        self.lbl_nothing.setObjectName("rowMeta")
+        self.lbl_nothing.setContentsMargins(4, 8, 0, 0)
+        self.lbl_nothing.setTextFormat(Qt.TextFormat.PlainText)
+        self.lbl_nothing.hide()
+        body_layout.addWidget(self.lbl_nothing)
 
         body_layout.addStretch()
         self.scroll.setWidget(body)
@@ -305,6 +332,9 @@ class DashboardView(Transfers, MakingRoom, Unfinished, Checking, Verifying, RowA
     def _page_menu(self) -> QMenu:
         """What is there for the whole list, and not needed every day."""
         menu = QMenu(self)
+        # The key is only named here: Workspace listens for it.
+        menu.addAction("Refresh\tF5", self.refresh_by_hand)
+        menu.addSeparator()
         if self.verifier.is_busy:
             menu.addAction("Stop Verifying", self._stop_all_verifying)
         else:
@@ -499,8 +529,14 @@ class DashboardView(Transfers, MakingRoom, Unfinished, Checking, Verifying, RowA
 
     # ------------------------------------------------------------- listing
 
+    def refresh_by_hand(self):
+        """F5. Somebody asks for the list as it should be, so with updates
+        first it is sorted anew as well."""
+        self._look_for_updates_again()
+        self.refresh()
+
     def refresh(self):
-        """Look at the drive again: F5, or coming back to the window."""
+        """Look at the drive again, as also on coming back to the window."""
         if self._closed:
             return
         was_away = self.away
@@ -542,7 +578,7 @@ class DashboardView(Transfers, MakingRoom, Unfinished, Checking, Verifying, RowA
                 self._move_to_downloads(ck)
 
         written = self._being_written()
-        for index, (ck, it) in enumerate(records.items()):
+        for ck, it in records.items():
             card = self.cards.get(ck)
             if card is None:
                 card = DistroCard(
@@ -564,21 +600,16 @@ class DashboardView(Transfers, MakingRoom, Unfinished, Checking, Verifying, RowA
                 else manager.size_problem(it))
             if card.retired:
                 self._pending_checks.discard(ck)
-            if self.installed_layout.indexOf(card) != index:
-                self.installed_layout.removeWidget(card)
-                self.installed_layout.insertWidget(index, card)
 
-        self.drive_map.set_isos(
-            # One deleted to make room takes none any more.
-            (ck, it.key, it.display_name or it.key,
-             0 if it.filename in manager.awaiting else it.size_bytes)
-            for ck, it in records.items())
+        self._draw_rows()
         images = self._refresh_unmanaged()
 
         self._refresh_leftovers()
         has_downloads = bool(self.download_cards or self.leftovers.rows)
         self.lbl_installed.setVisible(bool(records))
         self._refresh_empty(bool(records or has_downloads or images or not self.listing.known))
+
+        self._refresh_filter()
 
         self._sync_check_all()
         self._refresh_subtitle()

@@ -4,9 +4,10 @@ Was a ~110px card with bare-text actions; now a compact row whose buttons match
 the rest of the app.
 """
 import time
-from typing import Callable, Optional, Tuple
+from typing import Callable, List, Optional, Tuple
 
-from PySide6.QtWidgets import QMenu, QProgressBar
+from PySide6.QtCore import QTimer
+from PySide6.QtWidgets import QMenu, QProgressBar, QWidget
 
 from src.core.inventory import InventoryItem
 from src.core.downloader import DownloadTask
@@ -14,6 +15,8 @@ from src.core.recipe_base import is_older
 from src.ui.components import (
     MoreButton, Pill, Row, SteadyFocus, make_button, pop_up, restyle, show_progress)
 from src.ui.verdicts import DAMAGED_HINT, DAMAGED_TEXT, how_verified
+
+POINT_OUT_MS = 1600
 
 
 def human_size(size_bytes: int) -> str:
@@ -73,6 +76,7 @@ class DistroCard(Row):
         self._verify_note = ""      # what came of that, or that it is still to be done
         self._verify_problem = ""   # why it could not be
         self._damage_seen = False   # and could not be written down on the drive
+        self._pointed_out = False
         # How the last transfer on this row ended, as (pill text, tone), and
         # the reason when it failed. Both last until the row is used again.
         self._outcome: Optional[tuple] = None
@@ -111,6 +115,10 @@ class DistroCard(Row):
         self.btn_more.setVisible(menu_for is not None)
         self.add_action(self.btn_more)
         self._focus = SteadyFocus(self.btn_more, back=[self.btn_check])
+        self._point_out_over = QTimer(self)
+        self._point_out_over.setSingleShot(True)
+        self._point_out_over.setInterval(POINT_OUT_MS)
+        self._point_out_over.timeout.connect(self._end_point_out)
 
         self.progress = QProgressBar()
         self.progress.setTextVisible(False)
@@ -160,6 +168,15 @@ class DistroCard(Row):
     def latest(self) -> str:
         """The release the last check found, "" before any."""
         return self._latest_ver
+
+    def buttons(self) -> List[QWidget]:
+        """In the order they stand in."""
+        return [self.btn_update, self.btn_check, self.btn_remove, self.btn_pause,
+                self.btn_cancel, self.btn_more]
+
+    def words(self) -> List[str]:
+        """What the row is found by."""
+        return [self.item.display_name or self.item.key, self.item.version, self.item.filename]
 
     @property
     def error(self) -> str:
@@ -337,11 +354,23 @@ class DistroCard(Row):
         self._damage_seen = damaged
         self._render()
 
+    # -- pointing it out ----------------------------------------------------
+
+    def point_out(self):
+        """Outline the row for a moment, for whoever looks for it."""
+        self._pointed_out = True
+        self._point_out_over.start()
+        self._render()
+
+    def _end_point_out(self):
+        self._pointed_out = False
+        self._render()
+
     # -- drawing ----------------------------------------------------------
 
     def _render(self):
         active = self._downloading and not self._waiting or self._verifying
-        restyle(self, "rowActive" if active else "row")
+        restyle(self, "rowActive" if active else "rowFound" if self._pointed_out else "row")
         with self._focus.kept((self.btn_update, self.btn_check, self.btn_remove,
                                self.btn_pause, self.btn_cancel)):
             self._render_buttons()

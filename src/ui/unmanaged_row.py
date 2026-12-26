@@ -6,7 +6,7 @@ no way to name one in the boot menu or delete it, and nothing at all for a
 .efi or anything outside Managed_ISOs.
 """
 import os
-from typing import Callable, Optional
+from typing import Callable, List, Optional
 
 from PySide6.QtWidgets import QMenu
 
@@ -56,6 +56,10 @@ class UnmanagedRow(Row):
     def contextMenuEvent(self, event):
         if self._menu_for:
             pop_up(self.build_menu(), event.globalPos())
+
+    def words(self) -> List[str]:
+        """What the row is found by."""
+        return [self.title.fullText(), self.image.path]
 
     def set_image(self, image: UnmanagedImage, adoptable: bool, menu_problem: str = "",
                   locked: bool = False):

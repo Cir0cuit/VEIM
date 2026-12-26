@@ -83,7 +83,10 @@ class Checking:
             card.set_status_result(version, reason)
             if not card.check_failed:
                 self._remember(card.item.key, card.item.flavor_id, version)
-        self._pending_checks.discard(ck)
+        if ck in self._pending_checks:
+            self._pending_checks.discard(ck)
+            if not self._pending_checks:
+                self._look_for_updates_again()
         self._sync_check_all()
         self._refresh_subtitle()
 

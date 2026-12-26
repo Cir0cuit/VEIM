@@ -38,7 +38,7 @@ class Verifying:
 
     def _verifiable(self) -> List[str]:
         pending = self.verifier.pending
-        return [self._key_of(card) for card in self.cards.values()
+        return [self._key_of(card) for card in self._rows_in_order()
                 if self._can_verify(card) and self._key_of(card) not in pending]
 
     def _verify(self, cks: Iterable[str]):

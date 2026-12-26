@@ -25,7 +25,7 @@ from src.ui.components import (
     set_button_kind, show_progress)
 from src.ui.editions import catalog_name
 from src.ui.explain import explain_lookup
-from src.ui.search import Query, SearchField
+from src.ui.search import Query, SearchField, scroll_list
 
 ALL = "All"
 # A filter of the view's own, beside the registry's categories.
@@ -610,9 +610,7 @@ class CatalogView(QWidget):
         self.scroll.verticalScrollBar().setValue(0)
 
     def _scroll_by(self, direction: int, page: bool):
-        bar = self.scroll.verticalScrollBar()
-        # An arrow key moves as far as one notch of the mouse wheel.
-        bar.setValue(bar.value() + direction * (bar.pageStep() if page else 3 * bar.singleStep()))
+        scroll_list(self.scroll, direction, page)
 
     def _in_category(self, row: CatalogRow) -> bool:
         if self._category == ON_DRIVE:

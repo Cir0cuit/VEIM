@@ -69,7 +69,7 @@ class Workspace(QWidget):
         self.library.browse_catalog.connect(lambda: self.go_to("catalog"))
         self.library.drive_changed.connect(self._sync_drive)
         self.library.check_drive.connect(self.refresh_drive)
-        QShortcut(QKeySequence("F5"), self, self.library.refresh)
+        QShortcut(QKeySequence("F5"), self, self.library.refresh_by_hand)
 
         # Transfers report back to the catalog so a row shows its own progress.
         self.library.download_started.connect(self.catalog.on_download_started)

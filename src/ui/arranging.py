@@ -1,0 +1,164 @@
+"""How the library's list is sorted and filtered, and finding a row in it."""
+from typing import Callable, Dict, Iterable, List
+
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QActionGroup, QCursor
+from PySide6.QtWidgets import QMenu, QWidget
+
+from src.core import settings
+from src.ui.components import Button
+from src.ui.distro_card import DistroCard
+from src.ui.search import Query, scroll_list
+
+NAME, SIZE, UPDATES = "name", "size", "updates"
+SORTS = {NAME: "Name", SIZE: "Size", UPDATES: "Updates First"}
+
+# From how many rows on the list can be filtered without asking for it: about
+# two screens of them.
+FILTER_FROM = 12
+
+
+def arranged(cards: Dict[str, DistroCard], how: str, first: Iterable[str] = ()) -> List[str]:
+    """The keys of the rows, top to bottom. `first` are those with an update,
+    as of when that was last looked at."""
+    names = {ck: ((card.item.display_name or card.item.key).casefold(), ck)
+             for ck, card in cards.items()}
+    if how == SIZE:
+        return sorted(cards, key=lambda ck: (-cards[ck].item.size_bytes, names[ck]))
+    if how == UPDATES:
+        return sorted(cards, key=lambda ck: (ck not in first, names[ck]))
+    return sorted(cards, key=lambda ck: names[ck])
+
+
+class SortButton(Button):
+    """Names the order the list is in, and offers the others."""
+
+    def __init__(self, how: str, on_choice: Callable[[str], None], parent=None):
+        super().__init__("", parent)
+        self.setObjectName("sortBtn")
+        self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.setMinimumHeight(34)
+        menu = QMenu(self)
+        group = QActionGroup(menu)
+        for key, text in SORTS.items():
+            action = menu.addAction(text)
+            action.setCheckable(True)
+            action.setChecked(key == how)
+            action.triggered.connect(lambda _=False, key=key: (self._name_it(key), on_choice(key)))
+            group.addAction(action)
+        self.setMenu(menu)
+        self._name_it(how)
+
+    def _name_it(self, how: str):
+        self.setText(f"Sort: {SORTS[how]}")
+
+
+class Arranging:
+    """The part of DashboardView that sorts and filters. Apart only to be read
+    apart, as Transfers is."""
+
+    def _saved_sort(self) -> str:
+        how = settings.get("sort", NAME)
+        return how if how in SORTS else NAME
+
+    def _choose_sort(self, how: str):
+        settings.set("sort", how)
+        self._sort, self._first = how, None
+        self._draw_rows()
+        self.scroll.verticalScrollBar().setValue(0)
+
+    def _rows_in_order(self) -> List[DistroCard]:
+        return [self.cards[ck] for ck in arranged(self.cards, self._sort, self._first or ())]
+
+    def _look_for_updates_again(self):
+        """With updates first, put the rows in that order anew. Not whenever
+        one has changed: the row somebody is about to press something on would
+        be gone from under the pointer."""
+        self._first = None
+        if self._sort == UPDATES:
+            self._draw_rows()
+
+    def _draw_rows(self):
+        """Put the rows in order, and the blocks of the drive map with them."""
+        if self._first is None:
+            self._first = {ck for ck, card in self.cards.items() if card.wants_update}
+        order = arranged(self.cards, self._sort, self._first)
+        moved = False
+        for index, ck in enumerate(order):
+            card = self.cards[ck]
+            if self.installed_layout.indexOf(card) != index:
+                self.installed_layout.removeWidget(card)
+                self.installed_layout.insertWidget(index, card)
+                moved = True
+        if moved:
+            self._chain_tabs(order)
+        awaiting = self.inventory_mgr.awaiting
+        self.drive_map.set_isos(
+            # One deleted to make room takes none any more.
+            (ck, item.key, item.display_name or item.key,
+             0 if item.filename in awaiting else item.size_bytes)
+            for ck, item in ((ck, self.cards[ck].item) for ck in order))
+
+    def _chain_tabs(self, order: List[str]):
+        """Tab goes through the rows as they stand, not as they were made."""
+        before: QWidget = self.btn_update_all
+        for ck in order:
+            for button in self.cards[ck].buttons():
+                QWidget.setTabOrder(before, button)
+                before = button
+
+    # -- filtering -------------------------------------------------------------
+
+    def focus_filter(self) -> bool:
+        """Put the keyboard into the filter, also in a list too short to have
+        shown one. False when there is no list."""
+        if not self.cards or self.away or self.scroll.isHidden():
+            return False
+        self._filter_asked = True
+        self._refresh_filter()
+        self.filter.setFocus()
+        self.filter.selectAll()
+        return True
+
+    def _refresh_filter(self):
+        """Show the rows that answer what is typed, all of them when nothing is."""
+        rows = [*self.cards.values(), *self.unmanaged_rows.values()]
+        text = self.filter.text().strip()
+        self.filter.setVisible(self._filter_asked or bool(text) or len(rows) >= FILTER_FROM)
+        found = set()
+        for loose in (False, True):
+            query = Query(text, loose)
+            found = {row for row in rows if query.matches(row.words())}
+            if found:
+                break
+        for row in rows:
+            row.setVisible(row in found)
+        self.lbl_nothing.setText(f"Nothing in this list matches “{text}”.")
+        self.lbl_nothing.setVisible(bool(text) and not found)
+        if text:
+            self.lbl_unmanaged.setVisible(
+                any(row in found for row in self.unmanaged_rows.values()))
+        elif rows:
+            self.lbl_unmanaged.setVisible(bool(self.unmanaged_rows) or not self.listing.known)
+
+    def _on_filter(self):
+        self._refresh_filter()
+        self.scroll.verticalScrollBar().setValue(0)
+
+    def _scroll_by(self, direction: int, page: bool):
+        scroll_list(self.scroll, direction, page)
+
+    # -- from the drive map ----------------------------------------------------
+
+    def show_row(self, ck: str):
+        """Bring the row of this ISO into view, and point it out."""
+        card = self.cards.get(ck)
+        if card is None:
+            return
+        if card.isHidden():
+            self.filter.clear()
+        # Where the row is after that is not known before it is laid out.
+        self.scroll.widget().layout().activate()
+        self.scroll.ensureWidgetVisible(card, 0, 24)
+        card.point_out()

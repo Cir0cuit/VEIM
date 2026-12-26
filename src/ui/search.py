@@ -2,7 +2,7 @@
 from typing import List
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QLineEdit
+from PySide6.QtWidgets import QLineEdit, QScrollArea
 
 from src.core.recipe_base import FlavorInfo
 
@@ -54,6 +54,13 @@ class Query:
             if hits > most:
                 best, most = flavor.id, hits
         return best
+
+
+def scroll_list(area: QScrollArea, direction: int, page: bool):
+    """What SearchField.scroll_by asks of the list."""
+    bar = area.verticalScrollBar()
+    # An arrow key moves as far as one notch of the mouse wheel.
+    bar.setValue(bar.value() + direction * (bar.pageStep() if page else 3 * bar.singleStep()))
 
 
 class SearchField(QLineEdit):
