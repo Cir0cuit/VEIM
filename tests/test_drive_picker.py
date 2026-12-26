@@ -7,6 +7,7 @@ import pytest
 pytest.importorskip("PySide6")
 
 from PySide6.QtCore import QPoint, Qt
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QMessageBox, QPushButton
 
 from src.core import definitions, inventory, settings
@@ -287,6 +288,21 @@ def test_a_drive_that_arrives_takes_the_focus_from_nobody(show, computer):
     picker.scroll.setFocus()
     picker.refresh()
     assert picker.focusWidget() is picker.cards[0].btn
+
+
+def test_tab_goes_down_the_list_whenever_the_drives_came(show, computer, qapp):
+    picker = show()
+    computer.plug(make_drive("/b"))
+    picker._look_for_change()
+    computer.plug(make_drive("/a", ventoy=False), make_drive("/b"), make_drive("/c"))
+    picker._look_for_change()
+    qapp.processEvents()
+    picker.scroll.setFocus()
+    order = []
+    for _ in range(4):
+        QTest.keyClick(picker.focusWidget(), Qt.Key.Key_Tab)
+        order.append(picker.focusWidget())
+    assert order[:3] == [card.btn for card in picker.cards] and order[3].text() == "Refresh"
 
 
 def test_a_drive_slow_to_answer_does_not_hold_the_window_up(show, computer, monkeypatch, qtbot):

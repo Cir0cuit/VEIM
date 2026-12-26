@@ -538,6 +538,12 @@ class DrivePickerView(QWidget):
             if self.list_layout.indexOf(card) != i:
                 self.list_layout.removeWidget(card)
                 self.list_layout.insertWidget(i, card)
+        # Tab goes down the list, and from its end to what is below it. By
+        # itself it would come to a drive plugged in later after everything else.
+        before: QWidget = self.scroll
+        for card in cards:
+            QWidget.setTabOrder(before, card.btn)
+            before = card.btn
 
         linux = platform.system() == "Linux"
         if not cards:
