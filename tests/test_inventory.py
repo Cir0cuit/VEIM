@@ -9,6 +9,7 @@ import os
 
 import pytest
 
+from src.core import inventory
 from src.core.inventory import InventoryItem, InventoryManager, UnmanagedImage
 from src.core.definitions import identify
 from src.core.ventoy_config import VentoyConfig
@@ -148,7 +149,7 @@ def test_removing_a_second_iso_of_the_same_distro_removes_that_one(drive_root, m
     by_file = {item.filename: ck for ck, item in inv.items.items()}
     assert len(by_file) == 2
 
-    assert inv.remove_entry(by_file[second])
+    assert inv.remove_entry(by_file[second]) == ""
 
     assert not os.path.exists(os.path.join(managed_dir, second))
     assert os.path.exists(os.path.join(managed_dir, first)), "the other ISO was deleted"
@@ -909,13 +910,587 @@ def test_older_definitions_keep_a_record_they_file_under_another_key(
     assert older.items["debian_netinst::standard"].filename == fname
 
 
+# ---------------------------------------------- what an update takes and leaves
+
+ARCH_1, ARCH_2, ARCH_3 = ("archlinux-2026.03.01-x86_64.iso", "archlinux-2026.09.01-x86_64.iso",
+                          "archlinux-2026.12.01-x86_64.iso")
+
+
+def _record(inv, name, version="", **kwargs):
+    return inv.add_or_update("arch", "standard", "Arch Linux", version or name[10:20], name, 16,
+                             url="https://example.invalid/" + name, **kwargs)
+
+
+def _files(folder):
+    return sorted(n for n in os.listdir(folder) if n != "veim_inventory.json")
+
+
+def _raw(managed_dir):
+    with open(os.path.join(managed_dir, "veim_inventory.json"), encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def _read_ventoy_json(drive_root):
+    with open(os.path.join(drive_root, "ventoy", "ventoy.json"), encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+@pytest.fixture
+def in_use(monkeypatch):
+    """Files that cannot be deleted, as Windows treats a mounted ISO."""
+    names, real = set(), os.remove
+
+    def remove(path, *args, **kwargs):
+        if os.path.basename(path) in names:
+            raise PermissionError(13, "in use by another program")
+        return real(path, *args, **kwargs)
+    monkeypatch.setattr(inventory.os, "remove", remove)
+    return names
+
+
+def test_an_update_takes_over_the_settings_of_the_old_iso(drive_root, managed_dir, make_iso):
+    """Regression: persistence, a boot password or a place in image_list
+    stayed with the old filename and silently stopped applying."""
+    old, new = "/Managed_ISOs/" + ARCH_1, "/Managed_ISOs/" + ARCH_2
+    inv = InventoryManager(drive_root)
+    _record(inv, make_iso(ARCH_1))
+    _put(managed_dir, ARCH_1 + ".vcfg", 5)
+    _put(managed_dir, ARCH_1 + ".sha256", 6)
+    _ventoy_json(drive_root, persistence=[{"image": old, "backend": "/p.dat"}],
+                 password={"menupwd": [{"file": old, "pwd": "x"}]}, image_list=["/x.iso", old])
+
+    assert _record(inv, make_iso(ARCH_2)) == ""
+
+    data = _read_ventoy_json(drive_root)
+    assert data["persistence"] == [{"image": new, "backend": "/p.dat"}]
+    assert data["password"] == {"menupwd": [{"file": new, "pwd": "x"}]}
+    assert data["image_list"] == ["/x.iso", new]
+    assert data["menu_alias"] == [{"image": new, "alias": "Arch Linux 2026.09.01"}]
+    assert _files(managed_dir) == [ARCH_2, ARCH_2 + ".vcfg"], "the checksum was of the old bytes"
+
+
+def test_a_vcfg_the_new_iso_has_is_not_written_over(drive_root, managed_dir, make_iso):
+    inv = InventoryManager(drive_root)
+    _record(inv, make_iso(ARCH_1))
+    _put(managed_dir, ARCH_1 + ".vcfg", 5)
+    _put(managed_dir, ARCH_2 + ".vcfg", 7)
+    _record(inv, make_iso(ARCH_2))
+    assert os.path.getsize(os.path.join(managed_dir, ARCH_2 + ".vcfg")) == 7
+    assert os.path.getsize(os.path.join(managed_dir, ARCH_1 + ".vcfg")) == 5
+
+
+def test_an_update_under_the_same_name_drops_the_old_checksum(drive_root, managed_dir, make_iso):
+    inv = InventoryManager(drive_root)
+    name = make_iso("netboot.xyz.iso")
+    inv.add_or_update("netboot", "standard", "netboot", "3.0", name, 16, url="https://x/n.iso")
+    _put(managed_dir, name + ".sha256")
+
+    inv.add_or_update("netboot", "standard", "netboot", "3.0", name, 16, url="https://x/n.iso")
+    assert name + ".sha256" in _files(managed_dir), "the same release again"
+    inv.add_or_update("netboot", "standard", "netboot", "3.1", name, 16, url="https://x/n.iso")
+    assert _files(managed_dir) == [name]
+
+
+def test_only_the_iso_a_download_replaces_is_deleted(drive_root, managed_dir, make_iso):
+    """Regression: an older ISO adopted while its edition was downloading was
+    taken for the one being replaced, and deleted."""
+    inv = InventoryManager(drive_root)
+    make_iso(ARCH_1)
+    adopt_all(inv)              # while ARCH_2 downloads, started with nothing to replace
+
+    assert _record(inv, make_iso(ARCH_2), replaces="") == ""
+
+    assert _files(managed_dir) == [ARCH_1, ARCH_2]
+    assert sorted(i.filename for i in inv.get_all_items()) == [ARCH_1, ARCH_2]
+    assert inv.items["arch::standard"].filename == ARCH_1
+
+    # The newer one's own update, whatever key it is under.
+    ck = next(ck for ck, i in inv.items.items() if i.filename == ARCH_2)
+    assert _record(inv, make_iso(ARCH_3), ck=ck, replaces=ARCH_2) == ""
+    assert _files(managed_dir) == [ARCH_1, ARCH_3]
+    assert inv.items[ck].filename == ARCH_3
+
+
+def test_the_old_iso_stays_when_the_new_one_is_not_there(drive_root, managed_dir, make_iso):
+    inv = InventoryManager(drive_root)
+    _record(inv, make_iso(ARCH_1))
+    assert "was kept" in _record(inv, ARCH_2)
+    assert _files(managed_dir) == [ARCH_1]
+    assert inv.items["arch::standard"].filename == ARCH_1
+
+
+def test_an_iso_let_go_meanwhile_is_not_deleted(drive_root, managed_dir, make_iso):
+    inv = InventoryManager(drive_root)
+    _record(inv, make_iso(ARCH_1))
+    data = _raw(managed_dir)
+    del data["arch::standard"]              # another window stopped managing it
+    with open(os.path.join(managed_dir, "veim_inventory.json"), "w", encoding="utf-8") as fh:
+        json.dump(data, fh)
+
+    assert "was kept" in _record(inv, make_iso(ARCH_2), replaces=ARCH_1)
+
+    assert _files(managed_dir) == [ARCH_1, ARCH_2]
+    assert [i.filename for i in inv.get_all_items()] == [ARCH_2]
+
+
+def test_a_new_release_differing_only_in_case_is_not_deleted_as_the_old_one(
+        drive_root, managed_dir, make_iso):
+    inv = InventoryManager(drive_root)
+    _record(inv, make_iso(ARCH_1.upper()), version="2026.03.01")
+    if not os.path.exists(os.path.join(managed_dir, ARCH_1)):
+        pytest.skip("case-sensitive filesystem: two files")
+    assert _record(inv, ARCH_1) == ""
+    assert os.path.exists(os.path.join(managed_dir, ARCH_1))
+    assert len(inv.items) == 1
+
+
+def test_an_old_iso_in_use_is_deleted_later_and_not_adopted_again(
+        drive_root, managed_dir, make_iso, in_use):
+    inv = InventoryManager(drive_root)
+    _record(inv, make_iso(ARCH_1))
+    in_use.add(ARCH_1)
+
+    problem = _record(inv, make_iso(ARCH_2))
+
+    assert ARCH_1 in problem and "in use" in problem and problem == inv.last_error
+    assert _raw(managed_dir)["_to_delete"] == [[ARCH_1, 1024]], "a list: VEIM 1.3.0 skips it"
+    assert inv.tidy_managed(lambda image: "Arch Linux", now=_LATER) == []
+    assert _files(managed_dir) == [ARCH_1, ARCH_2]
+    [old] = inv.unmanaged_images()
+    assert old.to_delete and inv.find_candidates() == []
+
+    in_use.clear()
+    later = InventoryManager(drive_root)
+    assert later.tidy_managed(lambda image: "Arch Linux", now=_LATER) == []
+    assert _files(managed_dir) == [ARCH_2]
+    assert "_to_delete" not in _raw(managed_dir)
+
+
+@pytest.mark.parametrize("wanted_again", ["downloaded", "adopted", "another file", "being written"])
+def test_a_file_wanted_again_is_not_deleted_later(drive_root, managed_dir, make_iso, in_use,
+                                                  wanted_again):
+    inv = InventoryManager(drive_root)
+    _record(inv, make_iso(ARCH_1))
+    in_use.add(ARCH_1)
+    _record(inv, make_iso(ARCH_2))
+    in_use.clear()
+
+    busy = set()
+    if wanted_again == "downloaded":
+        _record(inv, ARCH_1, replaces="")
+    elif wanted_again == "adopted":
+        assert inv.adopt(_only(inv, "/Managed_ISOs/" + ARCH_1), "Arch Linux") == ""
+    elif wanted_again == "another file":
+        make_iso(ARCH_1, 999)
+    else:
+        busy = {ARCH_1}
+    inv.tidy_managed(lambda image: "Arch Linux", busy=busy, now=_LATER)
+
+    assert ARCH_1 in _files(managed_dir)
+
+
+def test_only_a_plain_name_is_ever_deleted_later(drive_root, managed_dir):
+    _put(drive_root, "mine.iso", 3)
+    with open(os.path.join(managed_dir, "veim_inventory.json"), "w", encoding="utf-8") as fh:
+        json.dump({"_to_delete": [["../mine.iso", 3], ["x"], "y", 5]}, fh)
+    inv = InventoryManager(drive_root)
+    inv.tidy_managed(_names_for_catalog, now=_LATER)
+    assert inv.to_delete == {} and os.path.exists(os.path.join(drive_root, "mine.iso"))
+
+
+# --------------------------------------------------- deleted to make room
+
+def test_a_record_waits_for_its_replacement(drive_root, managed_dir, make_iso):
+    """Regression: coming back to the window during an update that had deleted
+    its old ISO first dropped the record; its key went to the other ISO of the
+    distro, and that one was deleted when the download landed."""
+    inv = InventoryManager(drive_root)
+    _record(inv, make_iso(ARCH_1))
+    _record(inv, make_iso(ARCH_2), replaces="")
+    assert inv.items["arch::standard"].filename == ARCH_1
+    inv.set_held("arch::standard", True)
+    _ventoy_json(drive_root, persistence=[{"image": "/Managed_ISOs/" + ARCH_1, "backend": "/p"}])
+
+    assert inv.make_room("arch::standard") == ""
+    assert inv.awaiting == {ARCH_1} and _files(managed_dir) == [ARCH_2]
+    # Another window tidies too, and forgets the record of the missing file.
+    InventoryManager(drive_root).save()
+    inv.tidy_managed(_names_for_catalog, now=_LATER)
+    assert inv.items["arch::standard"].filename == ARCH_1
+    assert inv.size_problem(inv.items["arch::standard"]) == ""
+
+    assert _record(inv, make_iso(ARCH_3), ck="arch::standard", replaces=ARCH_1) == ""
+
+    assert _files(managed_dir) == [ARCH_2, ARCH_3]
+    assert inv.items["arch::standard"].filename == ARCH_3 and len(inv.items) == 2
+    assert inv.awaiting == set()
+    assert _read_ventoy_json(drive_root)["persistence"][0]["image"] == "/Managed_ISOs/" + ARCH_3
+
+
+def test_a_replacement_that_never_came_takes_the_record_with_it(drive_root, make_iso):
+    inv = InventoryManager(drive_root)
+    _record(inv, make_iso(ARCH_1))
+    inv.make_room("arch::standard")
+    assert inv.remove_entry("arch::standard", delete_file=False) == ""
+    assert inv.items == {} and inv.awaiting == set()
+    assert InventoryManager(drive_root).items == {}
+
+
+def test_making_room_says_why_it_could_not(drive_root, managed_dir, make_iso, in_use):
+    inv = InventoryManager(drive_root)
+    _record(inv, make_iso(ARCH_1))
+    in_use.add(ARCH_1)
+    assert "in use" in inv.make_room("arch::standard")
+    assert inv.awaiting == set() and ARCH_1 in _files(managed_dir)
+
+
+# ------------------------------------------------------- two at one drive
+
+def test_two_windows_do_not_lose_each_others_changes(drive_root, managed_dir, make_iso):
+    """Regression: each wrote the whole inventory as it had last read it."""
+    make_iso("debian-13.4.0-amd64-netinst.iso")
+    a, b = InventoryManager(drive_root), InventoryManager(drive_root)
+
+    _record(a, make_iso(ARCH_1))
+    b.set_excluded("memtest86plus-8.10-x86_64.iso", True)
+    [candidate] = b.find_candidates()
+    assert b.adopt(candidate, "Debian Netinst") == ""
+    a.set_held("arch::standard", True)
+    b.add_or_update("grml", "full", "Grml Full", "2026.09", make_iso("grml-full-2026.09-amd64.iso"))
+    a.set_display_names({"arch::standard": "Arch"})
+    assert a.remove_item("debian", "netinst") == ""
+
+    now = InventoryManager(drive_root)
+    assert {ck: (i.display_name, i.held) for ck, i in now.items.items()} == {
+        "arch::standard": ("Arch", True), "grml::full": ("Grml Full", False)}
+    assert now.excluded == {"memtest86plus-8.10-x86_64.iso"}
+
+
+def test_a_key_still_means_the_same_iso_after_another_window_wrote(
+        drive_root, managed_dir, make_iso):
+    """The first ISO of a distro goes; on reading again the second would move
+    up to its key, under which a row or a transfer still means the first."""
+    for name in (ARCH_1, ARCH_2):
+        make_iso(name)
+    a = InventoryManager(drive_root)
+    adopt_all(a)
+    b = InventoryManager(drive_root)
+    first, second = (next(ck for ck, i in a.items.items() if i.filename == n)
+                     for n in (ARCH_1, ARCH_2))
+
+    assert b.remove_item("arch", "standard") == ""
+    assert _files(managed_dir) == [ARCH_2]
+
+    assert a.remove_entry(first) == "", "gone already"
+    assert _files(managed_dir) == [ARCH_2], "the other ISO was deleted"
+    assert list(a.items) == [second]
+
+
+def test_a_key_made_from_an_old_name_is_not_given_out_twice(drive_root, make_iso):
+    inv = InventoryManager(drive_root)
+    _record(inv, make_iso(ARCH_1))
+    _record(inv, make_iso(ARCH_2), replaces="")
+    ck = "arch::standard::" + ARCH_2[:-4]
+    _record(inv, make_iso(ARCH_3), ck=ck, replaces=ARCH_2)
+    _record(inv, make_iso(ARCH_2), replaces="")
+    assert sorted(i.filename for i in inv.items.values()) == [ARCH_1, ARCH_2, ARCH_3]
+
+
+# ---------------------------------------------------------- the drive is gone
+
+def test_an_unplugged_drive_keeps_its_list_and_is_not_written_to(tmp_path):
+    """Regression: a glance at VEIM while the stick was out emptied the list,
+    and the next download wrote that over the real inventory."""
+    root = tmp_path / "usb"
+    managed = root / "Managed_ISOs"
+    managed.mkdir(parents=True)
+    (managed / ARCH_1).write_bytes(b"iso")
+    (managed / ARCH_2).write_bytes(b"iso")
+    inv = InventoryManager(str(root))
+    _record(inv, ARCH_1)
+    assert inv.present()
+
+    os.rename(root, tmp_path / "away")
+    assert not inv.present()
+    assert inv.tidy_managed(_names_for_catalog, now=_LATER) == []
+    assert list(inv.items) == ["arch::standard"]
+    for failed in (_record(inv, ARCH_2), inv.set_held("arch::standard", True), inv.save(),
+                   inv.remove_entry("arch::standard"), inv.make_room("arch::standard"),
+                   inv.set_excluded("x.iso", True), inv.set_aside(),
+                   inv.show_in_menu("/x.iso"),
+                   inv.set_image_alias(UnmanagedImage("x.iso", 0, None, False, ""), "X")):
+        assert "not connected" in failed and inv.last_error
+    assert inv.release("arch::standard", exclude=True) == "" and "arch::standard" in inv.items
+    assert not root.exists(), "a folder was made where the drive had been"
+
+    os.rename(tmp_path / "away", root)
+    assert inv.present()
+    assert _record(inv, ARCH_2, replaces="") == ""
+    assert len(InventoryManager(str(root)).items) == 2
+
+
+def _volume(device=1, size=100, uuid="", is_mount=True):
+    return inventory._Volume(device, size, uuid, is_mount)
+
+
+@pytest.mark.parametrize("opened, now, there", [
+    (_volume(), None, False),
+    (_volume(), _volume(), True),
+    (_volume(), _volume(is_mount=False), False),            # only its mount point is left
+    (_volume(is_mount=False), _volume(is_mount=False), True),       # a folder was opened
+    (_volume(uuid="A"), _volume(uuid="B"), False),          # another stick, same device number
+    (_volume(uuid="A"), _volume(device=2, uuid="A"), True),         # plugged in again
+    (_volume(), _volume(device=2, size=200), False),
+])
+def test_another_volume_at_the_same_path_is_not_the_drive(
+        drive_root, monkeypatch, opened, now, there):
+    monkeypatch.setattr(inventory, "_volume_at", lambda path: opened)
+    inv = InventoryManager(drive_root)
+    monkeypatch.setattr(inventory, "_volume_at", lambda path: now)
+    assert inv.present() == there
+
+
+def test_another_stick_under_the_same_letter_is_left_alone(drive_root, managed_dir, make_iso,
+                                                           monkeypatch):
+    inv = InventoryManager(drive_root)
+    _record(inv, make_iso(ARCH_1))
+    make_iso("custom.iso")
+    monkeypatch.setattr(inventory, "_volume_at", lambda path: _volume(device=99, size=7))
+
+    assert inv.tidy_managed(_names_for_catalog, now=_LATER) == []
+    assert inv.remove_entry("arch::standard")
+    assert _files(managed_dir) == [ARCH_1, "custom.iso"]
+
+
+# --------------------------------------------------- a damaged inventory
+
+def _damage(managed_dir):
+    with open(os.path.join(managed_dir, "veim_inventory.json"), "w", encoding="utf-8") as fh:
+        fh.write('{"arch::standard": {"key": "ar')
+
+
+def test_a_damaged_inventory_refuses_every_change_and_says_so(drive_root, managed_dir, make_iso):
+    """Regression: adoptions and downloads looked as if they had worked, and
+    were gone the next time the window came to the front."""
+    make_iso(ARCH_1)
+    _damage(managed_dir)
+    inv = InventoryManager(drive_root)
+    image = _only(inv, "/Managed_ISOs/" + ARCH_1)
+
+    for failed in (inv.adopt(image, "Arch Linux"), inv.delete_image(image), inv.save(),
+                   _record(inv, make_iso(ARCH_2)), inv.set_excluded(ARCH_1, True)):
+        assert "could not be read" in failed and inv.last_error
+    assert inv.items == {} and _files(managed_dir) == [ARCH_1, ARCH_2]
+
+
+def test_setting_a_damaged_inventory_aside_starts_a_new_one(drive_root, managed_dir, make_iso):
+    make_iso("debian-13.4.0-amd64-netinst.iso")
+    _damage(managed_dir)
+    _put(drive_root, "veim_inventory.damaged.json", 1)      # from the last time
+    inv = InventoryManager(drive_root)
+
+    assert inv.set_aside() == ""
+
+    assert not inv.unreadable
+    with open(os.path.join(drive_root, "veim_inventory.damaged (2).json"), encoding="utf-8") as fh:
+        assert fh.read().startswith('{"arch::')
+    [done] = inv.tidy_managed(_names_for_catalog, now=_LATER)
+    assert done.outcome == "adopted"
+    assert list(InventoryManager(drive_root).items) == ["debian::netinst"]
+
+
+def test_damage_while_veim_is_open_loses_nothing(drive_root, managed_dir, make_iso):
+    inv = InventoryManager(drive_root)
+    _record(inv, make_iso(ARCH_1))
+    _damage(managed_dir)
+    assert inv.tidy_managed(_names_for_catalog, now=_LATER) == []
+    assert inv.unreadable and list(inv.items) == ["arch::standard"]
+    assert inv.set_aside() == ""
+    assert InventoryManager(drive_root).items["arch::standard"].url
+
+
+def test_an_inventory_that_can_be_read_after_all_is_not_set_aside(drive_root, managed_dir, make_iso):
+    inv = InventoryManager(drive_root)
+    _record(inv, make_iso(ARCH_1))
+    inv.unreadable = True                   # something held the file for a moment
+    assert inv.set_aside() == ""
+    assert not inv.unreadable and list(inv.items) == ["arch::standard"]
+    assert not [n for n in os.listdir(drive_root) if "damaged" in n]
+
+
+@pytest.fixture
+def read_only(monkeypatch):
+    """Turn on to have every write of a JSON file fail."""
+    real, on = os.replace, []
+
+    def swap(src, dst):
+        if on:
+            raise OSError(28, "No space left on device")
+        real(src, dst)
+    monkeypatch.setattr("src.core.ventoy_config.os.replace", swap)
+    return on
+
+
+def test_a_failed_write_is_told_and_not_shown_as_done(drive_root, managed_dir, make_iso, read_only):
+    inv = InventoryManager(drive_root)
+    _record(inv, make_iso(ARCH_1))
+    make_iso("debian-13.4.0-amd64-netinst.iso")
+    make_iso("custom.iso")
+    read_only.append(True)
+
+    assert "No space left" in inv.set_held("arch::standard", True)
+    assert "No space left" in inv.last_error
+    assert not inv.items["arch::standard"].held
+    [candidate] = inv.find_candidates()
+    assert "No space left" in inv.adopt(candidate, "Debian Netinst")
+    assert list(inv.items) == ["arch::standard"]
+    # What is managed cannot be recorded, so nothing is moved out as unmanaged.
+    assert inv.tidy_managed(_names_for_catalog, now=_LATER) == []
+    assert "No space left" in inv.last_error
+    assert _files(managed_dir) == [ARCH_1, "custom.iso", "debian-13.4.0-amd64-netinst.iso"]
+
+    read_only.clear()
+    assert inv.set_held("arch::standard", True) == "" and inv.last_error == ""
+
+
+def test_a_file_that_cannot_be_deleted_keeps_its_record(drive_root, managed_dir, make_iso, in_use):
+    """Regression: "Delete File" on a mounted ISO did nothing and said nothing."""
+    inv = InventoryManager(drive_root)
+    _record(inv, make_iso(ARCH_1))
+    in_use.add(ARCH_1)
+    assert "in use" in inv.remove_entry("arch::standard")
+    assert "arch::standard" in inv.items
+    in_use.clear()
+    assert inv.remove_entry("arch::standard") == "" and _files(managed_dir) == []
+
+
+# ------------------------------------------- files that belong to an image
+
+def test_a_checksum_beside_a_managed_iso_stays(drive_root, managed_dir, make_iso):
+    """Ventoy compares an image with it at boot, and looks nowhere else."""
+    inv = InventoryManager(drive_root)
+    _record(inv, make_iso(ARCH_1))
+    for suffix in (".md5", ".sha1", ".sha256", ".sha512"):
+        _put(managed_dir, ARCH_1 + suffix)
+    _put(managed_dir, "notes.sha256")
+
+    done = inv.tidy_managed(_names_for_catalog, now=_LATER)
+
+    assert [d.name for d in done] == ["notes.sha256"]
+    assert len(_files(managed_dir)) == 5
+
+
+def test_an_image_takes_its_companions_in_and_out(drive_root, managed_dir):
+    name = "debian-13.4.0-amd64-netinst.iso"
+    for n in (name, name + ".vcfg", name + ".sha256"):
+        _put(drive_root, n)
+    inv = InventoryManager(drive_root)
+    adopt_all(inv)
+    assert _files(managed_dir) == [name, name + ".sha256", name + ".vcfg"]
+    inv.release("debian::netinst", exclude=True)
+    assert _files(managed_dir) == []
+    assert os.path.exists(os.path.join(drive_root, name + ".sha256"))
+
+
+def test_a_checksum_waits_for_the_image_that_is_still_arriving(drive_root, managed_dir):
+    """Small, it is there long before its ISO, and must not be sent off alone."""
+    _put(managed_dir, "custom.iso.sha256")
+    _put(managed_dir, "custom.iso")
+    now = time.time() + 3600
+    os.utime(os.path.join(managed_dir, "custom.iso"), (now, now))
+    assert InventoryManager(drive_root).tidy_managed(_names_for_catalog, now=now) == []
+
+
+@pytest.mark.parametrize("inside, moved", [("fresh.iso", False), ("fresh.txt", False),
+                                           ("old.iso.part", True)])
+def test_a_folder_something_is_being_copied_into_is_left_alone(drive_root, managed_dir,
+                                                               inside, moved):
+    """One large file on its way does not touch the folder's own time. A
+    partial file abandoned long ago does not hold the folder."""
+    _put(managed_dir, "set/debian-13.4.0-amd64-netinst.iso")
+    path = _put(managed_dir, "set/deep/" + inside)
+    if not moved:
+        os.utime(path, (_LATER, _LATER))
+
+    done = InventoryManager(drive_root).tidy_managed(_names_for_catalog, now=_LATER)
+
+    assert bool(done) == moved
+    assert os.path.exists(path) != moved
+
+
+# ------------------------------------------------------------- left alone
+
+def test_letting_go_of_an_iso_says_nothing_about_its_twin(drive_root, managed_dir, make_iso):
+    """Regression: with a file of that name in the root, the one let go of
+    gets a new name, and the answer went to the one in the root instead."""
+    inv = InventoryManager(drive_root)
+    _record(inv, make_iso(ARCH_1))
+    _put(drive_root, ARCH_1)
+
+    assert inv.release("arch::standard", exclude=True) == f"/{ARCH_1[:-4]} (2).iso"
+
+    assert not _only(inv, "/" + ARCH_1).excluded
+    assert InventoryManager(drive_root).excluded == set()
+
+
+def test_letting_go_is_remembered_when_the_file_cannot_be_moved(drive_root, managed_dir, make_iso,
+                                                                monkeypatch):
+    inv = InventoryManager(drive_root)
+    _record(inv, make_iso(ARCH_1))
+    monkeypatch.setattr(InventoryManager, "_evict", lambda self, name: ("", "in use"))
+    assert inv.release("arch::standard", exclude=True) == ""
+    assert InventoryManager(drive_root).excluded == {ARCH_1}
+
+
+# -------------------------------------------------- what a record remembers
+
+def test_holding_skipping_and_verifying_are_remembered(drive_root, managed_dir, make_iso):
+    inv = InventoryManager(drive_root)
+    _record(inv, make_iso(ARCH_1), digest="aa")
+    assert inv.set_held("arch::standard", True) == ""
+    assert inv.skip_version("arch::standard", "2026.09.01") == ""
+    assert inv.set_verified("arch::standard", "aa") == ""
+
+    item = InventoryManager(drive_root).items["arch::standard"]
+    assert (item.held, item.skipped_version, item.digest) == (True, "2026.09.01", "aa")
+    assert item.verified_at
+
+    _record(inv, ARCH_1)                    # the same release, downloaded again
+    assert inv.items["arch::standard"].held and not inv.items["arch::standard"].verified_at
+    _record(inv, make_iso(ARCH_2))
+    item = inv.items["arch::standard"]
+    assert not item.held and item.skipped_version == "" and item.digest == ""
+
+
+@pytest.mark.parametrize("digest, sha256, url, expected", [
+    ("d", "s", "https://x/a.iso", "d"),
+    ("", "s", "https://x/a.iso", "s"),
+    ("", "s", "https://x/a.iso.zip", ""),           # the archive's, not the image's
+    ("", "s", "https://x/a.zip/download", ""),
+    ("d", "s", "https://x/a.zip", "d"),
+])
+def test_the_digest_a_file_is_checked_against(digest, sha256, url, expected):
+    assert InventoryItem("k", "f", "n", "1", "a.iso", sha256=sha256, url=url,
+                         digest=digest).expected_digest == expected
+
+
+def test_a_size_that_differs_from_the_record_is_told(drive_root, managed_dir, make_iso):
+    inv = InventoryManager(drive_root)
+    inv.add_or_update("arch", "standard", "Arch Linux", "1", make_iso(ARCH_1, 1024), 1024)
+    item = inv.items["arch::standard"]
+    assert inv.size_problem(item) == ""
+    make_iso(ARCH_1, 1000)
+    assert "1000 bytes" in inv.size_problem(item) and "1024 bytes" in inv.size_problem(item)
+    os.remove(os.path.join(managed_dir, ARCH_1))
+    assert "any more" in inv.size_problem(item)
+
+
 # ----------------------------------------------------------------- listing
 
 def test_the_listing_can_run_apart_from_the_manager(drive_root, managed_dir, make_iso):
     import threading
     inv = InventoryManager(drive_root)
-    inv.add_or_update("arch", "standard", "Arch Linux", "2026.09.01",
-                      make_iso("archlinux-2026.09.01-x86_64.iso"), url="https://x/a.iso")
+    _record(inv, make_iso(ARCH_1))
     _put(drive_root, "tools/shellx64.efi", 20)
     _ventoy_json(drive_root, menu_alias=[{"image": "/tools/shellx64.efi", "alias": "Shell"}])
     expected = inv.unmanaged_images()
@@ -929,3 +1504,39 @@ def test_the_listing_can_run_apart_from_the_manager(drive_root, managed_dir, mak
 
     assert result == [expected]
     assert [(i.path, i.size_bytes, i.alias) for i in expected] == [("tools/shellx64.efi", 20, "Shell")]
+
+
+def test_tidying_asks_nothing_about_a_managed_iso_it_leaves_alone(drive_root, managed_dir, make_iso,
+                                                                  monkeypatch):
+    inv = InventoryManager(drive_root)
+    _record(inv, make_iso(ARCH_1))
+    asked, real = [], os.path.lexists
+    monkeypatch.setattr(inventory.os.path, "lexists",
+                        lambda path: asked.append(path) or real(path))
+    inv.tidy_managed(_names_for_catalog, now=_LATER)
+    assert [p for p in asked if ARCH_1 in p] == []
+
+
+def test_the_boot_menu_settings_of_the_user_are_told_and_one_can_be_added_to(
+        drive_root, managed_dir, make_iso):
+    inv = InventoryManager(drive_root)
+    path = "/Managed_ISOs/" + make_iso(ARCH_1)
+    _record(inv, ARCH_1)
+    assert inv.menu_problem(path) == ""
+    _ventoy_json(drive_root, image_list=["/x.iso"], persistence=[{"image": path, "backend": "/p"}])
+
+    assert inv.settings_for(path) == ["persistence"]
+    assert "image_list" in inv.menu_problem(path)
+    assert inv.show_in_menu(path) == "" and inv.menu_problem(path) == ""
+    assert _read_ventoy_json(drive_root)["image_list"] == ["/x.iso", path]
+
+
+def test_nothing_is_moved_to_where_uefi_does_not_look(drive_root, managed_dir):
+    """control_uefi alone decides there: the image would leave the menu."""
+    name = "debian-13.4.0-amd64-netinst.iso"
+    _put(drive_root, "ISO/" + name)
+    _ventoy_json(drive_root, control_uefi=[{"VTOY_DEFAULT_SEARCH_ROOT": "/ISO"}])
+    inv = InventoryManager(drive_root)
+    [candidate] = inv.find_candidates()
+    assert "boot menu" in inv.adopt(candidate, "Debian Netinst")
+    assert os.path.exists(os.path.join(drive_root, "ISO", name))
