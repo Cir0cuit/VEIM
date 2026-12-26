@@ -217,3 +217,181 @@ def test_control_options_are_read_the_way_ventoy_reads_them(drive_root, control,
     _write(drive_root, {"control": control})
     cfg = VentoyConfig(drive_root)
     assert (cfg.search_root(), cfg.max_search_level(), cfg.filters_trash()) == (root, level, trash)
+
+
+# ------------------------------------------- settings that follow an update
+
+OLD, NEW = "/Managed_ISOs/old.iso", "/Managed_ISOs/new.iso"
+
+
+def test_every_entry_naming_an_image_follows_it(drive_root):
+    def settings(path):
+        return {
+            "persistence": [{"image": path, "backend": "/p.dat"}],
+            "auto_install_uefi": [{"image": path, "template": ["/a.cfg", "/b.cfg"]}],
+            "injection": [{"image": path, "archive": "/i.tar.gz"}],
+            "conf_replace": [{"iso": path, "org": "/boot/grub.cfg", "new": "/g.cfg"}],
+            "dud": [{"image": path, "dud": ["/d.iso"]}],
+            "password": {"bootpwd": "x", "menupwd": [{"file": path, "pwd": "y"}]},
+            "menu_tip": {"left": "10%", "tips": [{"image": path, "tip1": "t"}]},
+            "auto_memdisk": ["/other.iso", path],
+            "image_list": ["/first.iso", path, "/last.iso"],
+            "control_legacy": [{"VTOY_DEFAULT_IMAGE": path}],
+            "menu_alias": [{"image": path, "alias": "Mine"}],
+        }
+    _write(drive_root, settings(OLD))
+    cfg = VentoyConfig(drive_root)
+
+    assert cfg.move_alias(OLD, NEW, keep_existing=True) == ""
+
+    assert VentoyConfig(drive_root).data == settings(NEW)
+
+
+def test_an_entry_the_new_name_already_has_is_kept(drive_root):
+    _write(drive_root, {
+        "persistence": [{"image": OLD, "backend": "/old.dat"}, {"image": NEW, "backend": "/new.dat"}],
+        "injection": [{"image": OLD, "archive": "/i.zip"}],
+        "image_list": [OLD, NEW],
+        "menu_alias": [],
+    })
+    VentoyConfig(drive_root).move_alias(OLD, NEW, keep_existing=True)
+
+    data = VentoyConfig(drive_root).data
+    assert data["persistence"] == [{"image": OLD, "backend": "/old.dat"},
+                                   {"image": NEW, "backend": "/new.dat"}]
+    assert data["injection"] == [{"image": NEW, "archive": "/i.zip"}]
+    assert data["image_list"] == [OLD, NEW]
+
+
+def test_a_pattern_is_nobodys_single_image(drive_root):
+    _write(drive_root, {"persistence": [{"image": "/Managed_ISOs/*ld.iso", "backend": "/p"}]})
+    VentoyConfig(drive_root).move_alias(OLD, NEW, keep_existing=True)
+    assert VentoyConfig(drive_root).data["persistence"][0]["image"] == "/Managed_ISOs/*ld.iso"
+
+
+# ------------------------------------------------ keys for one boot mode
+
+def test_names_go_into_the_per_mode_lists_there_are(drive_root, managed_dir):
+    open(os.path.join(managed_dir, "a.iso"), "wb").close()
+    _write(drive_root, {"menu_alias_uefi": [
+        {"image": "/Managed_ISOs/a.iso", "alias": "Old"},
+        {"image": "/Managed_ISOs/gone.iso", "alias": "Gone"},
+        {"image": "/x.iso", "alias": "Theirs"}]})
+    cfg = VentoyConfig(drive_root)
+    assert cfg.alias_for("/x.iso") == "Theirs"
+
+    cfg.sync_aliases([{"filename": "a.iso", "display_name": "Arch", "version": "2"}])
+    cfg.set_alias("/y.iso", "Mine")
+
+    data = VentoyConfig(drive_root).data
+    arch = {"image": "/Managed_ISOs/a.iso", "alias": "Arch 2"}
+    mine = {"image": "/y.iso", "alias": "Mine"}
+    assert data["menu_alias_uefi"] == [{"image": "/x.iso", "alias": "Theirs"}, arch, mine]
+    assert data["menu_alias"] == [arch, mine]
+    assert "menu_alias_legacy" not in data
+
+
+# --------------------------------------------------- what the menu leaves out
+
+@pytest.mark.parametrize("settings, words", [
+    ({}, None),
+    ({"control": [{"VTOY_DEFAULT_SEARCH_ROOT": "/ISO"}]}, ["only in /ISO"]),
+    ({"control": [{"VTOY_DEFAULT_SEARCH_ROOT": "/managed_isos/"}, {"VTOY_THEME": "x"}]}, None),
+    ({"control": [{"VTOY_MAX_SEARCH_LEVEL": "0"}]}, ["how deep"]),
+    ({"control": [{"VTOY_MAX_SEARCH_LEVEL": "1"}]}, None),
+    ({"control": [{"VTOY_FILE_FLT_ISO": "1"}]}, [".iso file"]),
+    ({"control": [{"VTOY_FILE_FLT_WIM": "1"}]}, None),
+    ({"control_uefi": [{"VTOY_DEFAULT_SEARCH_ROOT": "/ISO"}]}, ["only in /ISO", "UEFI mode"]),
+    ({"image_list": ["/x.iso"]}, ["image_list"]),
+    ({"image_list": []}, ["image_list"]),
+    ({"image_list": [OLD]}, None),
+    ({"image_list": ["/Managed_ISOs/***.iso"]}, None),
+    ({"image_list": ["/Managed_ISOs/*.iso"]}, ["image_list"]),       # one character each
+    ({"image_list": ["/managed_isos/old.iso"]}, ["image_list"]),     # case counts here
+    ({"image_blacklist": [OLD]}, ["image_blacklist"]),
+    ({"image_blacklist": ["/x.iso"]}, None),
+    ({"image_list": ["/x.iso"], "image_blacklist": ["/x.iso"]}, None),   # the last one wins
+    ({"image_list": [OLD], "image_list_aa64": []}, ["image_list", "ARM64"]),
+])
+def test_why_an_image_is_not_in_the_boot_menu(drive_root, settings, words):
+    _write(drive_root, settings)
+    problem = VentoyConfig(drive_root).menu_problem(OLD)
+    assert bool(problem) == bool(words), problem
+    assert all(w in problem for w in words or [])
+
+
+def test_showing_an_image_adds_it_to_the_lists_there_are(drive_root):
+    _write(drive_root, {"image_list": ["/x.iso"], "image_list_uefi": [OLD]})
+    cfg = VentoyConfig(drive_root)
+    assert cfg.show(OLD) == ""
+    data = VentoyConfig(drive_root).data
+    assert data["image_list"] == ["/x.iso", OLD] and data["image_list_uefi"] == [OLD]
+
+
+def test_showing_an_image_never_starts_a_list(drive_root):
+    """An image_list hides everything it does not name."""
+    _write(drive_root, {"control": [{"VTOY_DEFAULT_SEARCH_ROOT": "/ISO"}]})
+    assert "only in /ISO" in VentoyConfig(drive_root).show(OLD)
+    assert VentoyConfig(drive_root).data == {"control": [{"VTOY_DEFAULT_SEARCH_ROOT": "/ISO"}]}
+
+
+def test_plugins_naming_an_image_are_told_in_words(drive_root):
+    _write(drive_root, {
+        "persistence_uefi": [{"image": OLD, "backend": "/p.dat"}],
+        "persistence": [{"image": OLD, "backend": "/p.dat"}],
+        "password": {"menupwd": [{"file": "/Managed_ISOs/ol*.iso", "pwd": "y"}]},
+        "injection": [{"image": NEW, "archive": "/i.zip"}],
+        "menu_alias": [{"image": OLD, "alias": "Mine"}],
+    })
+    assert VentoyConfig(drive_root).plugins_naming(OLD) == ["persistence", "password"]
+
+
+# ----------------------------------------------------------- failed writes
+
+def test_a_failed_write_is_reported_and_not_shown_as_done(drive_root, monkeypatch):
+    _write(drive_root, {"menu_alias": [{"image": OLD, "alias": "Before"}]})
+    cfg = VentoyConfig(drive_root)
+
+    def refuse(src, dst):
+        raise PermissionError(13, "Access is denied")
+    monkeypatch.setattr("src.core.ventoy_config.os.replace", refuse)
+
+    assert cfg.set_alias(OLD, "After") == "Could not write ventoy.json: Access is denied."
+    assert cfg.alias_for(OLD) == "Before"
+    assert os.listdir(os.path.join(drive_root, "ventoy")) == ["ventoy.json"], "a .tmp was left"
+
+
+def test_nothing_is_created_under_a_drive_that_is_gone(tmp_path):
+    root = str(tmp_path / "usb")
+    assert VentoyConfig(root).set_alias(OLD, "A")
+    assert not os.path.exists(root)
+
+
+def test_a_file_held_for_a_moment_is_not_a_damaged_one(drive_root, monkeypatch):
+    """Regression: a scanner or an editor holding ventoy.json made VEIM refuse
+    to write menu names."""
+    import builtins
+    _write(drive_root, {"menu_alias": []})
+    real, held = builtins.open, [True]
+
+    def once(path, *args, **kwargs):
+        if str(path).endswith("ventoy.json") and held:
+            held.pop()
+            raise PermissionError(13, "in use")
+        return real(path, *args, **kwargs)
+    monkeypatch.setattr(builtins, "open", once)
+
+    assert not VentoyConfig(drive_root).unreadable
+
+
+def test_names_that_are_right_already_are_not_written_again(drive_root, managed_dir):
+    open(os.path.join(managed_dir, "a.iso"), "wb").close()
+    cfg = VentoyConfig(drive_root)
+    items = [{"filename": "a.iso", "display_name": "Arch", "version": "2"}]
+    cfg.sync_aliases(items)
+    before = os.stat(cfg.config_file).st_mtime_ns
+    os.utime(cfg.config_file, ns=(before - 10**10, before - 10**10))
+
+    assert cfg.sync_aliases(items) == ""
+
+    assert os.stat(cfg.config_file).st_mtime_ns == before - 10**10
