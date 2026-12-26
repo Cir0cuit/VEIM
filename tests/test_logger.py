@@ -140,6 +140,26 @@ def test_the_user_is_told_once(hooks):
     assert told == [1]
 
 
+def test_an_error_that_keeps_coming_back_does_not_fill_the_log(log_file, hooks):
+    logger.open_log_file(str(log_file))
+    logger.catch_uncaught()
+
+    for tick in range(5000):
+        sys.excepthook(*_raise(ValueError(f"tick {tick}")))
+    for error in (KeyError("another kind"), ValueError("and one from elsewhere")):
+        try:
+            raise error
+        except (KeyError, ValueError):
+            sys.excepthook(*sys.exc_info())
+
+    text = log_file.read_text(encoding="utf-8")
+    assert text.count("Traceback") == logger.FULL_TRACEBACKS + 2
+    assert "another kind" in text and "and one from elsewhere" in text
+    for times in (10, 100, 1000):
+        assert f"for the {times}th time" in text and f"tick {times - 1}\n" in text
+    assert len(text) < 10_000
+
+
 def test_ctrl_c_is_not_an_error(log_file, hooks, monkeypatch):
     logger.open_log_file(str(log_file))
     monkeypatch.setattr(sys, "__excepthook__", lambda *_: None)

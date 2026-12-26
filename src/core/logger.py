@@ -14,6 +14,7 @@ from src.core import paths
 
 MAX_LOG_BYTES = 1024 * 1024
 OLD_LOGS = 2
+FULL_TRACEBACKS = 3         # of one error that keeps coming back
 
 FORMATTER = logging.Formatter(
     fmt="%(asctime)s [%(levelname)s] [%(name)s] %(message)s",
@@ -104,16 +105,31 @@ def catch_uncaught(report: Optional[Callable[[], None]] = None) -> None:
     printed to a terminal an installed VEIM does not have, and lost. `report`
     is called for the first one on the main thread, and only that one: whoever
     pressed the button should know that something went wrong, but not be told
-    again by every timer tick that fails the same way.
+    again by every timer tick that fails the same way. For the same reason only
+    the first few of one error are logged in full, and after them its 10th,
+    100th and so on in a line: the log is cut to size only at a start.
     """
     reported = False
+    seen = {}
+
+    def write(what, exc_type, value, traceback):
+        last = traceback
+        while last is not None and last.tb_next is not None:
+            last = last.tb_next
+        where = (f"{last.tb_frame.f_code.co_filename}:{last.tb_lineno}"
+                 if last is not None else "an unknown place")
+        times = seen[exc_type, where] = seen.get((exc_type, where), 0) + 1
+        if times <= FULL_TRACEBACKS:
+            log.critical(f"Uncaught {what}", exc_info=(exc_type, value, traceback))
+        elif str(times).strip("0") == "1":
+            log.critical(f"Uncaught {what} for the {times}th time at {where}: {value}")
 
     def uncaught(exc_type, value, traceback):
         nonlocal reported
         if issubclass(exc_type, KeyboardInterrupt):
             sys.__excepthook__(exc_type, value, traceback)
             return
-        log.critical(f"Uncaught {exc_type.__name__}", exc_info=(exc_type, value, traceback))
+        write(exc_type.__name__, exc_type, value, traceback)
         if (report is not None and not reported
                 and threading.current_thread() is threading.main_thread()):
             reported = True
@@ -124,8 +140,8 @@ def catch_uncaught(report: Optional[Callable[[], None]] = None) -> None:
             return
         name = args.thread.name if args.thread is not None else "a thread that has gone"
         # exc_value may be None, by the documentation of threading.excepthook.
-        log.critical(f"Uncaught {args.exc_type.__name__} in {name}",
-                     exc_info=(args.exc_type, args.exc_value, args.exc_traceback))
+        write(f"{args.exc_type.__name__} in {name}",
+              args.exc_type, args.exc_value, args.exc_traceback)
 
     sys.excepthook = uncaught
     threading.excepthook = uncaught_in_thread
