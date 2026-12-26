@@ -61,7 +61,7 @@ def test_five_downloads_two_at_a_time(open_workspace, asked, told, mirror, monke
     while (lib.active_tasks or lib._threads) and time.monotonic() < deadline:
         qapp.processEvents()
         assert lib.queue.running <= 2 and len(lib._threads) <= 2
-        texts.add(ws.sidebar.downloads.label.text())
+        texts.add(ws.sidebar.downloads.accessibleName())
         time.sleep(0.005)
     assert lib.active_tasks == {}
 

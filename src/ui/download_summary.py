@@ -1,12 +1,14 @@
 """The downloads in the sidebar, where they are seen from every page."""
+from typing import List
+
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QLabel, QProgressBar, QPushButton, QSizePolicy, QVBoxLayout
 
 from src.ui.download_queue import DownloadQueue, time_left
 
 
-def summary_text(queue: DownloadQueue) -> str:
-    """"2 of 5 done  ·  12 min left". One alone is not worth counting."""
+def summary_bits(queue: DownloadQueue) -> List[str]:
+    """"2 of 5 done" and "12 min left". One alone is not worth counting."""
     bits = []
     if queue.total > 1:
         bits.append(f"{queue.done} of {queue.total} done")
@@ -17,7 +19,7 @@ def summary_text(queue: DownloadQueue) -> str:
     else:
         bits.append("Downloading")
     bits.append(time_left(queue.seconds_left))
-    return "  ·  ".join(b for b in bits if b)
+    return [b for b in bits if b]
 
 
 class DownloadSummary(QPushButton):
@@ -52,9 +54,10 @@ class DownloadSummary(QPushButton):
         self.setVisible(bool(queue.running))
         if not queue.running:
             return
-        text = summary_text(queue)
-        self.label.setText(text)
-        self.setAccessibleName(text)
+        bits = summary_bits(queue)
+        # Where there is no room for all of it, a line ends between two of them.
+        self.label.setText("  ·  ".join(b.replace(" ", "\u00a0") for b in bits))
+        self.setAccessibleName("  ·  ".join(bits))
         if queue.fraction is None:
             self.bar.setRange(0, 0)
         else:

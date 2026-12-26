@@ -107,16 +107,16 @@ def test_the_sidebar_counts_them_and_leads_to_them(installed, qapp):
     _, task = run_update(installed)
     moved_on(task, 40, 100)
     lib.queue._tick.timeout.emit()
-    assert summary.isVisible() and summary.label.text() == "40% done  ·  less than a minute left"
+    assert summary.isVisible() and summary.accessibleName() == "40% done  ·  less than a minute left"
 
     press_update(installed, DEBIAN, "13.4.0")
     lib._on_catalog_install_request(registry().get_recipe("tails"), "standard")
     installed.go_to("catalog")
     land(installed, ARCH, task)
-    assert summary.label.text() == "1 of 3 done" and summary.bar.value() == 33
+    assert summary.accessibleName() == "1 of 3 done" and summary.bar.value() == 33
     lib._on_error_slot(DEBIAN, "mirror timed out")
-    assert summary.label.text() == "1 of 3 done  ·  1 failed"
-    assert summary.accessibleName() == summary.label.text()
+    assert summary.accessibleName() == "1 of 3 done  ·  1 failed"
+    assert summary.label.text().replace("\u00a0", " ") == summary.accessibleName()
 
     summary.click()
     assert installed.stack.currentWidget() is lib
