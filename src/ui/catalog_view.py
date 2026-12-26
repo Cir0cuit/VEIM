@@ -263,7 +263,7 @@ class CatalogRow(Row):
         # reason: switching editions shows that edition's state, and only its.
         self._errors: Dict[str, str] = {}
 
-        # The edition chosen before the search chose one, while it does.
+        # The edition to go back to when the search ends, while there is one.
         self._before_search: Optional[str] = None
         self._picked = False        # chosen by hand during this search
 
@@ -411,9 +411,10 @@ class CatalogRow(Row):
             self._errors.pop(flavor, None)
             self._sync_state()
             if self._adoptable(flavor):
+                self._keep_edition()
                 self.on_adopt(self.recipe, flavor)
             else:
-                self.on_install(self.recipe, flavor)
+                self._install()
 
     def look_up(self):
         """Ask what the selected edition's current release is."""
@@ -456,8 +457,15 @@ class CatalogRow(Row):
         self._pressed_text = False
 
     def _install(self):
-        """Kept for tests and callers that want to start a download directly."""
+        """Download the edition shown."""
+        self._keep_edition()
         self.on_install(self.recipe, self.current_flavor())
+
+    def _keep_edition(self):
+        """Go back to this edition when the search ends: its progress, and the
+        reason if it fails, are shown nowhere else in the catalog."""
+        if self._before_search is not None:
+            self._before_search = self.current_flavor()
 
     # -- filtering --------------------------------------------------------
 

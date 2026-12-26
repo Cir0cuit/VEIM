@@ -152,6 +152,34 @@ def test_an_edition_picked_by_hand_survives_the_search(make_view):
     assert row.combo.currentText() == "Lubuntu", "a new search is a new question"
 
 
+@pytest.mark.parametrize("act", ["button", "menu"])
+def test_an_edition_started_from_a_search_stays_on_its_row(make_view, act):
+    started = []
+
+    def install(recipe, flavor):
+        started.append(flavor)
+        view.on_download_started(recipe.key, flavor)
+
+    view = make_view(on_install=install, on_adopt=lambda r, f: None)
+    row = view.rows["ubuntu"]
+    if act == "menu":       # Download is there beside an Adopt button
+        view.on_drive_lookup = lambda k: {"kubuntu": "k.iso"} if k == "ubuntu" else {}
+        view.refresh_installed()
+    view.search.setText("kubuntu")
+    if act == "menu":
+        next(a for a in row.build_menu().actions() if a.text() == "Download").trigger()
+    else:
+        row.btn.click()
+    assert started == ["kubuntu"]
+
+    view.search.setText("lubuntu")
+    assert row.combo.currentText() == "Lubuntu", "the search still selects"
+    view.search.setText("")
+    assert row.combo.currentText() == "Kubuntu" and row.btn.text() == "Cancel"
+    view.on_download_ended("ubuntu", "kubuntu", False, "The mirror stopped responding.")
+    assert row.note.text() == "The mirror stopped responding."
+
+
 def test_a_category_that_hides_every_match_says_so(make_view):
     view = make_view()
     view._set_category("Lightweight")
@@ -383,6 +411,16 @@ def test_a_copy_on_the_drive_is_adopted_instead_of_downloaded(make_view):
     view.installed_lookup = lambda k: {"standard"} if k == "arch" else set()
     view.refresh_installed()
     assert not row.badge.isHidden() and row.btn.isHidden()
+
+
+def test_an_edition_adopted_from_a_search_stays_on_its_row(make_view):
+    view = make_view(on_drive_lookup=lambda k: {"kubuntu": "k.iso"} if k == "ubuntu" else {},
+                     on_adopt=lambda r, f: None)
+    row = view.rows["ubuntu"]
+    view.search.setText("kubuntu")
+    row.btn.click()
+    view.search.setText("")
+    assert row.combo.currentText() == "Kubuntu"
 
 
 def test_a_copy_nothing_can_adopt_leaves_download(make_view):
