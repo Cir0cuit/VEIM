@@ -1052,18 +1052,26 @@ class DownloadTask:
             # Left by a VEIM that recorded nothing. Only a published checksum
             # can tell whether these bytes belong to this release.
             return size if self.sha256 else 0
+        same_release = False
         if self.sha256 and meta["sha256"]:
             if self.sha256 != meta["sha256"]:
                 return 0
         elif meta["version"] and self.about.get("version"):
-            if meta["version"] != str(self.about["version"]):
+            same_release = meta["version"] == str(self.about["version"])
+            if not same_release:
                 return 0
         # Bytes past the last flush may be holes, if the drive was pulled out.
         usable = min(size, meta["written"])
-        if not (self.sha256 or meta["etag"] or meta["last_modified"]
-                or usable == meta["total"]):
+        if not usable:
+            return 0
+        complete = usable == meta["total"]
+        if self.sha256 or (complete and same_release):
+            return usable
+        if not (meta["etag"] or meta["last_modified"]):
             return 0            # nothing to recognise the rest of the file by
-        return usable
+        # A complete file may still be the release before this one. Asking for
+        # its last byte again makes the server name the file it has now.
+        return usable - 1 if complete else usable
 
     def _receive(self) -> None:
         """Return once every byte is in .part, flushed.
@@ -1217,6 +1225,8 @@ class DownloadTask:
 
     def _fetch(self, offset: int) -> None:
         """One attempt: ask from `offset` on, and write what comes."""
+        # What .part should grow to, or at least what it holds.
+        expected = max(self._meta["total"] if self._meta else 0, offset) if offset else 0
         resp = self._request(offset)
         try:
             if offset and resp.status_code == 416 and self._has_everything(resp, offset):
@@ -1238,6 +1248,13 @@ class DownloadTask:
                     "login page, sign in and try again; otherwise try again later.")
             if resp.status_code != 206:
                 offset = 0          # the whole file, whatever was asked for
+                length = self._announced_length(resp)
+                if 0 < length < expected // 10:
+                    # Nor does an error message sent as plain text cost it.
+                    # No release is a tenth of the one before.
+                    raise NotAnImageError(
+                        "The server sent something far too small to be the ISO. "
+                        "Try again later.")
             self._write_response(resp, offset)
         finally:
             resp.close()
@@ -1247,6 +1264,12 @@ class DownloadTask:
         """Compressed although it was asked not to be: sizes and offsets then
         count something else than the bytes that arrive here."""
         return (resp.headers.get("Content-Encoding") or "identity").lower() != "identity"
+
+    @classmethod
+    def _announced_length(cls, resp) -> int:
+        """How many bytes the body will have, or 0 when that is not known."""
+        length = str(resp.headers.get("Content-Length") or "")
+        return int(length) if length.isdigit() and not cls._is_encoded(resp) else 0
 
     @staticmethod
     def _content_range(resp) -> Optional[tuple]:
@@ -1261,8 +1284,7 @@ class DownloadTask:
         """Whether a refused range means that there is nothing left to send."""
         total = (self._content_range(resp) or (None, 0))[1]
         if total:
-            # Without a checksum an equal size alone proves nothing, but then
-            # the recorded total would have ended this before any request.
+            # Without a checksum an equal size alone proves nothing.
             return bool(self.sha256) and total == offset
         # Some servers name no size here; the checksum tells.
         return bool(self.sha256)
@@ -1290,10 +1312,8 @@ class DownloadTask:
         return bool(modified) and modified == meta["last_modified"]
 
     def _write_response(self, resp, offset: int) -> None:
-        length = resp.headers.get("Content-Length")
-        if self._is_encoded(resp):
-            length = None           # the compressed size
-        total = int(length) + offset if length and str(length).isdigit() else 0
+        length = self._announced_length(resp)
+        total = length + offset if length else 0
         if offset:
             total = (self._content_range(resp) or (None, 0))[1] or total
         self._resumed = bool(offset)

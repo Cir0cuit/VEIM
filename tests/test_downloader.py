@@ -602,6 +602,16 @@ def test_a_login_page_does_not_cost_the_partial_file(tmp_path):
     assert mirror.asked == ["bytes=16384-"]
 
 
+def test_an_error_sent_as_plain_text_does_not_cost_it_either(tmp_path):
+    payload = _iso_bytes()
+    dest = _interrupted(tmp_path, payload)
+    ok, msg, _ = _run(_task(Mirror(b"Service busy", ranges=False), dest))
+    assert not ok and "too small to be the ISO" in msg
+    mirror = Mirror(payload)
+    assert _run(_task(mirror, dest))[0]
+    assert mirror.asked == ["bytes=16384-"]
+
+
 def test_an_iso_without_a_checksum_must_look_like_one(tmp_path):
     dest = tmp_path / "x.iso"
     ok, msg, _ = _run(_task(Mirror(b"Out of order\n" * 9000), dest))
@@ -790,22 +800,61 @@ def test_a_mirror_that_cannot_resume_is_not_asked_for_ever(tmp_path, quick_retri
 
 # ------------------------------------------------- everything already there
 
-@pytest.mark.parametrize("sha", [True, False], ids=["checksum", "no-checksum"])
-def test_a_complete_partial_file_needs_no_traffic(tmp_path, sha):
-    payload = _iso_bytes()
-    sha256 = _sha(payload) if sha else ""
+def _complete(tmp_path, payload, mirror=None, **kw):
+    """Leave every byte behind, but not checked or renamed yet."""
     dest = tmp_path / "x.iso"
-    task = _task(Mirror(payload, etag="", modified=""), dest, sha256=sha256)
+    task = _task(Mirror(payload, **(mirror or {})), dest, **kw)
     task._verify = task.stop            # stopped while it was being checked
     task._place = task._check_halted
     assert _run(task)[:2] == (False, "Paused")
+    return dest
+
+
+@pytest.mark.parametrize("known_by", ["checksum", "version"])
+def test_a_complete_partial_file_needs_no_traffic(tmp_path, known_by):
+    payload = _iso_bytes()
+    kw = {"sha256": _sha(payload)} if known_by == "checksum" else {"about": {"version": "2"}}
+    dest = _complete(tmp_path, payload, dict(etag="", modified=""), **kw)
 
     mirror = Mirror(payload)
-    task = _task(mirror, dest, sha256=sha256)
+    task = _task(mirror, dest, **kw)
     assert _run(task)[0]
     assert mirror.asked == []
     assert task.digest == _sha(payload)
     assert _left(tmp_path) == ["x.iso"]
+
+
+@pytest.mark.parametrize("before, now", [({}, {}), ({}, {"version": "2"}), ({"version": "1"}, {})],
+                         ids=["neither", "now", "before"])
+def test_a_complete_file_of_an_unknown_release_is_confirmed_by_the_server(tmp_path, before, now):
+    old, current = _iso_bytes(50_000, seed=1), _iso_bytes(seed=2)
+    dest = _complete(tmp_path, old, about=before)
+    mirror = Mirror(old)
+    task = _task(mirror, dest, about=now)
+    assert _run(task)[0]
+    assert dest.read_bytes() == old and task.digest == _sha(old)
+    assert mirror.sent == 1, "its last byte is enough"
+
+    for new in (dict(payload=current, etag='"v2"', modified=DAY2),
+                dict(payload=_iso_bytes(50_000, seed=3), etag='"v2"', modified=DAY2),
+                dict(payload=current, etag="", modified="")):
+        dest.unlink()
+        _complete(tmp_path, old, about=before)
+        mirror = Mirror(**new)
+        assert _run(_task(mirror, dest, about=now))[0]
+        assert dest.read_bytes() == new["payload"]
+
+
+def test_a_record_of_nothing_written_starts_over(tmp_path):
+    """The drive was pulled out before the first flush, and the server had
+    not said how large the file is."""
+    import json
+    payload = _iso_bytes()
+    (tmp_path / "x.iso.part").write_bytes(b"\0" * 5_000)
+    (tmp_path / "x.iso.meta.part").write_text(json.dumps({"etag": '"v1"', "total": 0, "written": 0}))
+    mirror = Mirror(payload)
+    assert _run(_task(mirror, tmp_path / "x.iso"))[0]
+    assert mirror.asked == [""]
 
 
 @pytest.mark.parametrize("names_size", [True, False])
@@ -867,11 +916,11 @@ def test_an_old_iso_that_stays_in_use_fails_and_keeps_the_download(tmp_path, in_
     dest.write_bytes(b"old")
     held.add("x.iso")
     mirror = Mirror(payload)
-    ok, msg, _ = _run(_task(mirror, dest))
+    ok, msg, _ = _run(_task(mirror, dest, about={"version": "2"}))
     assert not ok and "The old ISO is in use by another program" in msg
     assert dest.read_bytes() == b"old"
     held.clear()
-    assert _run(_task(mirror, dest))[0]
+    assert _run(_task(mirror, dest, about={"version": "2"}))[0]
     assert dest.read_bytes() == payload
     assert len(mirror.asked) == 1
 
@@ -1059,12 +1108,12 @@ def test_an_archive_that_does_not_unpack_leaves_the_old_image(tmp_path, monkeypa
                         lambda p: (10 ** 9, 0, len(archive) if not (tmp_path / "x.iso.part").exists()
                                    else 1000))
     mirror = Mirror(archive)
-    ok, msg, _ = _run(_task(mirror, dest, archive="zip"))
+    ok, msg, _ = _run(_task(mirror, dest, archive="zip", about={"version": "2"}))
     assert not ok and "Not enough space" in msg
     assert dest.read_bytes() == b"old"
     monkeypatch.undo()
     monkeypatch.setattr(downloader.paths, "user_data_dir", lambda: str(tmp_path / "user"))
-    assert _run(_task(mirror, dest, archive="zip"))[0]
+    assert _run(_task(mirror, dest, archive="zip", about={"version": "2"}))[0]
     assert len(mirror.asked) == 1, "the archive was here"
 
 
