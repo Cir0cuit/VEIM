@@ -323,10 +323,9 @@ def _sync(deadline: _Deadline) -> Optional[str]:
     manifest = parse_manifest(_fetch(MANIFEST_URL, MAX_MANIFEST_BYTES, deadline))
     version = manifest["version"]
     _update_state("published", lambda _: version)
-    too_old = is_older(__version__, manifest["min_app"])
-    _update_state("needs_app", lambda _: manifest["min_app"] if too_old else "")
+    _update_state("needs_app", lambda _: manifest["min_app"])
     state = _read_state()
-    if too_old:
+    if is_older(__version__, manifest["min_app"]):
         log.info(f"Definitions {version} need VEIM {manifest['min_app']} or newer; "
                  f"this is {__version__}")
         return None
