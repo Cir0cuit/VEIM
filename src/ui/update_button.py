@@ -99,8 +99,10 @@ class UpdateCheckButton(QPushButton):
         self._state = result.state
 
         if result.update_available:
-            self._url = result.release.url
-            self.setToolTip(f"Opens the VEIM {result.latest} download page.")
+            release = result.release
+            self._url = release.download_url or release.url
+            what = "Downloads" if release.download_url else "Opens the release page of"
+            self.setToolTip(f"{what} VEIM {result.latest}.\n{app_update.next_step(release)}")
             self._set_state(f"Download {result.latest}", "primary")
             # No linger: an available release stays on offer until it is taken.
             return

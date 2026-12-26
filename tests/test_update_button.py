@@ -80,6 +80,19 @@ def test_pressing_download_opens_the_release_page(button, monkeypatch):
     assert opened == ["https://example.invalid/releases/v2.0.0"]
 
 
+def test_pressing_download_fetches_the_file_for_this_copy(button, monkeypatch):
+    opened = []
+    monkeypatch.setattr(ub, "open_link", lambda url, parent=None: opened.append(url) or True)
+    file = app_update.DOWNLOADS + "v2.0.0/VEIM-2.0.0-windows-setup.exe"
+    button._report(_result(app_update.UPDATE_AVAILABLE, latest="2.0.0",
+                           release=app_update.Release("2.0.0", "https://example.invalid", file)))
+
+    button.click()
+
+    assert opened == [file]
+    assert "Downloads VEIM 2.0.0" in button.toolTip()
+
+
 def test_the_release_stays_on_offer_when_no_browser_opens(button, monkeypatch):
     monkeypatch.setattr(ub, "open_link", lambda url, parent=None: False)
     button._report(_update("2.0.0"))

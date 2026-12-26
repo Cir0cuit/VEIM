@@ -102,6 +102,62 @@ def test_closing_it_answers_nothing(prompt, state_file):
     assert not app_update.is_muted("2.0.0")
 
 
+# ------------------------------------------------------- a key pressed too late
+
+FILE = app_update.DOWNLOADS + "v2.0.0/VEIM-2.0.0-windows-setup.exe"
+
+
+@pytest.fixture
+def opened(monkeypatch):
+    urls = []
+    monkeypatch.setattr(up, "open_link", lambda url, parent=None: urls.append(url) or True)
+    return urls
+
+
+def _press(qtbot, dialog, key):
+    """Into whatever has the keyboard once the dialog is on screen."""
+    dialog.show()
+    qtbot.waitExposed(dialog)
+    qtbot.keyClick(dialog.focusWidget() or dialog, key)
+
+
+def test_enter_never_retires_a_release(qtbot, prompt, opened):
+    """The dialog appears under the hands of somebody typing."""
+    _press(qtbot, prompt, up.Qt.Key.Key_Return)
+
+    assert opened == [RELEASE.url], "Download is what Enter means"
+    assert not app_update.is_muted("2.0.0")
+
+
+def test_space_answers_nothing(qtbot, prompt, opened):
+    _press(qtbot, prompt, up.Qt.Key.Key_Space)
+
+    assert prompt.isVisible() and not opened
+    assert not app_update.is_muted("2.0.0")
+
+
+# ---------------------------------------------------------- this copy's own file
+
+def test_download_fetches_the_file_for_this_copy(qtbot, state_file, opened, monkeypatch):
+    monkeypatch.setattr(app_update, "install_kind", lambda: app_update.SETUP)
+    dialog = UpdatePrompt(Release("2.0.0", RELEASE.url, FILE))
+    qtbot.addWidget(dialog)
+    assert not dialog.btn_notes.isHidden()
+    assert "run the downloaded installer" in dialog.lbl_step.text()
+
+    dialog.btn_notes.click()
+    assert opened == [RELEASE.url]
+    assert dialog.result() != UpdatePrompt.DialogCode.Accepted, "reading is no answer"
+
+    dialog.btn_download.click()
+    assert opened[1:] == [FILE]
+    assert dialog.result() == UpdatePrompt.DialogCode.Accepted
+
+
+def test_without_a_file_there_is_one_page_and_one_button_for_it(prompt):
+    assert prompt.btn_notes.isHidden()
+
+
 # ------------------------------------------------------------------- notifying
 
 def test_a_release_raises_the_prompt(qtbot, state_file, monkeypatch):
