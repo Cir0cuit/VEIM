@@ -4,21 +4,52 @@ Rebuilt as a centred card list: each drive is a real bordered row with a
 capacity bar, rather than loose text with a floating "Select Drive" link and a
 large dead gap down the middle of the window.
 """
+import os
 from typing import Callable, List
 
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame, QScrollArea,
     QFileDialog, QSizePolicy
 )
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QCursor
 
 from src import __version__
 from src.core.drive import DriveInfo, DriveDetector
 from src.core.logger import log
-from src.ui.components import CapacityBar, Pill, make_button, EmptyState
+from src.ui.components import CapacityBar, ElidingLabel, EmptyState, Pill, make_button
 from src.ui.theme import ThemeButton
 from src.ui.update_button import UpdateCheckButton
+
+
+def _short(path: str) -> str:
+    """"E:" for "E:\\", and a path without its closing slash."""
+    return path.rstrip("\\/") or path
+
+
+def _label_beside(drive: DriveInfo) -> str:
+    """The drive's label, unless its path says the same: what is mounted is
+    named after it, and a Windows volume without one reports its letter."""
+    if _short(drive.label) in (_short(drive.path), os.path.basename(_short(drive.path))):
+        return ""
+    return drive.label
+
+
+class FittedLabel(ElidingLabel):
+    """Takes the width its text needs, and elides when there is less."""
+
+    def __init__(self, text: str = "", parent=None):
+        super().__init__(text, parent=parent)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
+
+    def sizeHint(self) -> QSize:
+        # By the whole text: by what is shown, it could never grow back.
+        # The two pixels are the ones ElidingLabel leaves free.
+        return QSize(self.fontMetrics().horizontalAdvance(self.fullText()) + 3,
+                     super().sizeHint().height())
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(0, super().minimumSizeHint().height())
 
 
 class DriveCard(QFrame):
@@ -28,6 +59,7 @@ class DriveCard(QFrame):
         super().__init__(parent)
         self.drive = drive
         self.on_select = on_select
+        self._pressed = False
         self.setObjectName("driveCard")
         self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
 
@@ -42,13 +74,14 @@ class DriveCard(QFrame):
         header = QHBoxLayout()
         header.setSpacing(9)
 
-        title = QLabel(f"{drive.path}".rstrip("\\/") or drive.path)
-        title.setObjectName("rowTitle")
-        header.addWidget(title)
+        self.title = FittedLabel(_short(drive.path))
+        self.title.setObjectName("rowTitle")
+        header.addWidget(self.title)
 
         # Ventoy names its partition "Ventoy", which the badge already says.
-        if drive.label and not (drive.is_ventoy and drive.label.lower() == "ventoy"):
-            lbl = QLabel(drive.label)
+        label = _label_beside(drive)
+        if label and not (drive.is_ventoy and label.lower() == "ventoy"):
+            lbl = FittedLabel(label)
             lbl.setObjectName("rowMeta")
             header.addWidget(lbl)
 
@@ -82,17 +115,27 @@ class DriveCard(QFrame):
 
         # --- action ------------------------------------------------------
         # Filled for the drive this screen is looking for, not for every disk.
-        btn = make_button("Select", "primary" if drive.is_ventoy else "tonal", self._choose)
-        btn.setMinimumWidth(110)
-        outer.addWidget(btn, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.btn = make_button("Select", "primary" if drive.is_ventoy else "tonal", self._choose)
+        self.btn.setMinimumWidth(110)
+        self.btn.set_subject(f"{_short(drive.path)} {label}".strip())
+        outer.addWidget(self.btn, 0, Qt.AlignmentFlag.AlignVCenter)
 
     def _choose(self):
         self.on_select(self.drive.path)
 
-    def mouseReleaseEvent(self, event):
+    def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
-            self._choose()
+            self._pressed = True
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
         super().mouseReleaseEvent(event)
+        if event.button() == Qt.MouseButton.LeftButton:
+            pressed, self._pressed = self._pressed, False
+            # Dragging off before letting go takes a press back, as it does
+            # on a button.
+            if pressed and self.rect().contains(event.position().toPoint()):
+                self._choose()
 
 
 class DrivePickerView(QWidget):
@@ -106,7 +149,7 @@ class DrivePickerView(QWidget):
 
     def _build_ui(self):
         root = QVBoxLayout(self)
-        root.setContentsMargins(0, 0, 0, 0)
+        root.setContentsMargins(0, 0, 0, 14)
         root.setSpacing(0)
 
         # App-level controls pinned top-right: the two things on this screen
@@ -120,7 +163,8 @@ class DrivePickerView(QWidget):
         topbar.addWidget(ThemeButton())
         root.addLayout(topbar)
 
-        # Capped so cards do not stretch across a wide window.
+        # One width, so cards neither stretch across a wide window nor change
+        # with the longest path among them.
         centre = QHBoxLayout()
         centre.addStretch(1)
 
@@ -129,8 +173,7 @@ class DrivePickerView(QWidget):
         column.setSpacing(0)
 
         holder = QWidget()
-        holder.setMaximumWidth(720)
-        holder.setMinimumWidth(520)
+        holder.setFixedWidth(600)
         holder.setLayout(column)
 
         brand_row = QHBoxLayout()
