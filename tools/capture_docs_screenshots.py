@@ -25,6 +25,12 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
+from src.core import paths
+
+# Switching themes saves the choice; this run's choices are not yours.
+PREFS = tempfile.mkdtemp(prefix="veim_docs_prefs_")
+paths.isolate(PREFS)
+
 from PySide6.QtWidgets import QApplication
 
 from src.core.branding import load_fonts
@@ -194,9 +200,6 @@ def main() -> int:
     app = QApplication.instance() or QApplication(sys.argv)
     app.setStyle("Fusion")
     load_fonts()
-    # Switching themes saves the choice; this run's choices are not yours.
-    prefs = tempfile.mkdtemp(prefix="veim_docs_prefs_")
-    theme_manager.pref_file = os.path.join(prefs, "theme")
 
     # The library in every theme, named after it: theme-dark-modern.png.
     shots = [
@@ -220,7 +223,7 @@ def main() -> int:
         window.close()
         pump(app)
         shutil.rmtree(workdir, ignore_errors=True)
-    shutil.rmtree(prefs, ignore_errors=True)
+    shutil.rmtree(PREFS, ignore_errors=True)
     return 0
 
 
