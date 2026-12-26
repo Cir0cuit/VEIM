@@ -10,6 +10,7 @@ import pytest
 pytest.importorskip("PySide6")
 
 from src.core import readback
+from src.core.definitions import registry
 from src.core.inventory import InventoryManager
 from src.core.readback import Unreadable
 from src.core.recipe_base import DownloadInfo, ScrapeError
@@ -18,6 +19,7 @@ from src.ui.verifier import Job, Verdict, checksum, look_up     # before the sui
 from tests.open_drive import (  # noqa: F401 - fixtures
     ARCH, ARCH_ISO, DEBIAN, DEBIAN_ISO, asked, installed, land, new_task, open_workspace,
     press_update, run_update, told)
+from tests.test_round_of_downloads import WORKER, mirror  # noqa: F401 - fixture
 
 CONTENT = b"x" * 1000       # what `installed` puts into both
 DIGEST = hashlib.sha256(CONTENT).hexdigest()
@@ -469,3 +471,21 @@ def test_the_tooltip_says_how_sure_that_is(installed, values, says):
     card = record(installed, ARCH, **values)
     assert says in card.meta.hint and says in card.meta.toolTip()
     assert card.icon.toolTip() == card.meta.hint
+
+
+def test_a_damaged_iso_downloaded_again_for_real(installed, qapp, monkeypatch, mirror, tmp_path):
+    lib = installed.library
+    monkeypatch.setattr(type(lib), "_worker_fetch_and_start_download", WORKER)
+    recipe = registry().get_recipe("arch")
+    monkeypatch.setattr(recipe, "fetch_download_info", lambda flavor: DownloadInfo(
+        version="2026.09.01", url=f"{mirror}/arch.iso", filename=ARCH_ISO), raising=False)
+    record(installed, ARCH, digest="0" * 64)
+    card = verify(installed, qapp, ARCH)
+    assert card.btn_update.text() == "Download Again"
+
+    card.btn_update.click()
+    until(qapp, lambda: not lib.active_tasks and not lib._threads, seconds=30)
+
+    assert (tmp_path / "Managed_ISOs" / ARCH_ISO).stat().st_size > 1000
+    assert "Downloaded again" in card.meta.text() and not on_drive(installed, ARCH).damaged
+    assert "Intact" in verify(installed, qapp, ARCH).meta.text()
