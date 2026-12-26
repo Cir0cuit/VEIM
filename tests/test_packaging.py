@@ -206,6 +206,7 @@ def test_the_update_check_reads_releases_not_a_branch():
 
 def test_nothing_in_packaging_formats_a_drive():
     for folder, dirs, files in os.walk(PACKAGING):
+        dirs[:] = [d for d in dirs if d != "__pycache__"]
         for name in files:
             assert not re.search(r"\b(mkfs|diskpart|dd\s+if=)\b", read(folder, name))
 

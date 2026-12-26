@@ -12,6 +12,10 @@ import sys
 import time
 from datetime import datetime, timezone
 
+sys.path.insert(0, SPECPATH)
+import bundle_info
+
+VERSION = bundle_info.app_version()
 ROOT = os.path.abspath(os.path.join(SPECPATH, os.pardir))
 BRANDING = os.path.join(ROOT, "src", "assets", "branding")
 
@@ -117,6 +121,7 @@ exe = EXE(
     name="VEIM",
     console=False,
     icon=os.path.join(BRANDING, "veim.ico" if sys.platform == "win32" else "veim.icns"),
+    version=bundle_info.windows_version_info(VERSION) if sys.platform == "win32" else None,
 )
 
 coll = COLLECT(
@@ -132,11 +137,14 @@ if sys.platform == "darwin":
         name="VEIM.app",
         icon=os.path.join(BRANDING, "veim.icns"),
         bundle_identifier="com.github.cir0cuit.veim",
+        version=VERSION,
         info_plist={
             "CFBundleName": "VEIM",
             "CFBundleDisplayName": "VEIM",
+            "CFBundleVersion": VERSION,
             "NSHighResolutionCapable": True,
-            "LSMinimumSystemVersion": "11.0",
+            # Below it macOS says so itself, instead of Qt failing to load.
+            "LSMinimumSystemVersion": bundle_info.macos_minimum(),
             "NSRemovableVolumesUsageDescription":
                 "VEIM reads and writes the ISO files on your Ventoy USB drive.",
         },
