@@ -12,13 +12,13 @@ answer - not now - and it is asked again on the next run.
 It opens by itself, over whatever its user was typing or about to press. So
 Enter is Download, which can be taken back, and Space is nothing.
 """
-import threading
 
 from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QVBoxLayout
 
 from src import __version__
 from src.core import app_update
+from src.ui import workers
 from src.ui.components import make_button, open_link
 
 # What the dialog says a release contains. Deliberately fixed text: the notes
@@ -159,7 +159,7 @@ class UpdateNotifier(QObject):
                 # the notifier out from under this thread.
                 pass
 
-        threading.Thread(target=_worker, daemon=True).start()
+        workers.start(self._bridge, _worker)
 
     def _raise_prompt(self, release):
         UpdatePrompt(release, self._window).exec()
