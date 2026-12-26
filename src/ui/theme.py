@@ -737,6 +737,13 @@ def _component_stylesheet(c: ThemeColors) -> str:
     QPushButton#filterChip:focus {{
         border-color: {c.border_focus};
     }}
+    /* The accent already edges a checked chip, and in half the themes the
+       focus colour is the accent. Twice as thick, too: Amoled Black's
+       accent is nearly its text colour. */
+    QPushButton#filterChip:checked:focus {{
+        border: 2px solid {c.text_primary};
+        padding: 4px 13px;
+    }}
     /* Colour is kept for what wants attention. A current release reads as
        plain text; a failure is filled; an update carries the accent. */
     QLabel#statusPill, QLabel#okPill, QLabel#warnPill, QLabel#accentPill {{
