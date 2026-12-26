@@ -1,6 +1,6 @@
 """How far the downloads are, for whoever is not looking at them: in the
 window's title and on its taskbar button. And the computer stays awake for
-them, since nobody is touching it either.
+them, and while images are verified, since nobody is touching it either.
 """
 from PySide6.QtCore import QObject, Qt
 from PySide6.QtGui import QGuiApplication
@@ -19,15 +19,25 @@ class WindowProgress(QObject):
         super().__init__(view)
         self._view = view
         self._queue = queue
+        self._reading = False       # images are being verified
         self._failed = False        # said on the taskbar button until it is looked at
         queue.progressed.connect(self._show)
         queue.one_failed.connect(self._attention)
         queue.finished.connect(self._on_finished)
         QGuiApplication.instance().applicationStateChanged.connect(self._on_app_state)
 
+    def set_reading(self, reading: bool):
+        """Verifying takes as long as a download, and shows on no button: only
+        its rows wait for it."""
+        self._reading = reading
+        self._stay_awake()
+
+    def _stay_awake(self):
+        power.keep_awake(bool(self._queue.running) or self._reading)
+
     def _show(self):
         running, fraction = self._queue.running, self._queue.fraction
-        power.keep_awake(bool(running))
+        self._stay_awake()
         window = self._view.window()
         if not running:
             window.setWindowTitle(WINDOW_TITLE)

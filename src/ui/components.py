@@ -3,11 +3,12 @@
 Everything here draws itself from the active theme's tokens and carries an
 objectName the global stylesheet targets, so no view needs its own CSS.
 """
-from typing import Callable, Optional
+import contextlib
+from typing import Callable, Iterable, Optional
 
 from PySide6.QtWidgets import (
     QWidget, QFrame, QLabel, QPushButton, QComboBox, QListView, QHBoxLayout,
-    QVBoxLayout, QMessageBox, QSizePolicy, QLayout, QProgressBar,
+    QVBoxLayout, QMenu, QMessageBox, QScrollArea, QSizePolicy, QLayout, QProgressBar,
     QToolTip, QDialog, QStyle, QStyleOptionComboBox, QStylePainter,
 )
 from PySide6.QtCore import (
@@ -422,8 +423,8 @@ class StatusLine(ElidingLabel):
     shows all of it. Neither asks for a width: one long message used to make
     the list wider than its page, with every row's buttons out of reach.
 
-    text() is the whole text. The tooltip repeats it only where it is cut;
-    otherwise it is `hint`.
+    text() is the whole text. The tooltip is `hint`, after the text itself
+    where that is cut.
     """
 
     def __init__(self, text: str = "", parent=None):
@@ -448,7 +449,7 @@ class StatusLine(ElidingLabel):
         else:
             super()._relayout()
         cut = QLabel.text(self) != self._full
-        self.setToolTip(self._full if cut else self.hint)
+        self.setToolTip("\n".join(t for t in (self._full if cut else "", self.hint) if t))
 
 
 class IconChip(QLabel):
@@ -864,12 +865,15 @@ class Button(QPushButton):
 
     A list repeats "Download" once per row, which is all a screen reader heard.
     `subject` follows the label in the accessible name, also after the label
-    has changed ("Cancel Debian Net Install").
+    has changed ("Cancel Debian Net Install"). `spoken` is the label of a
+    button that shows a picture instead.
     """
 
-    def __init__(self, text: str = "", parent=None):
+    def __init__(self, text: str = "", parent=None, spoken: str = ""):
         super().__init__(text, parent)
-        self._subject = ""
+        self._subject, self._spoken = "", spoken
+        if spoken:
+            self.setAccessibleName(spoken)
 
     def setText(self, text: str):
         super().setText(text)
@@ -880,8 +884,8 @@ class Button(QPushButton):
         self._name()
 
     def _name(self):
-        self.setAccessibleName(f"{self.text().rstrip('…')} {self._subject}"
-                               if self._subject else "")
+        self.setAccessibleName(f"{(self._spoken or self.text()).rstrip('…')} {self._subject}"
+                               if self._subject else self._spoken)
 
     def keyPressEvent(self, event):
         # Space alone pressed a button outside a dialog. In one, Return
@@ -904,13 +908,114 @@ def make_button(text: str, kind: str = "ghost", on_click: Optional[Callable] = N
     """
     btn = Button(text, parent)
     btn.setObjectName(BUTTON_OBJECT_NAMES.get(kind, "ghostBtn"))
+    _dress(btn)
+    if on_click:
+        btn.clicked.connect(on_click)
+    return btn
+
+
+def _dress(btn: QPushButton):
     btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
     btn.setMinimumHeight(34)
     # Reachable with Tab, but a click leaves no focus ring behind.
     btn.setFocusPolicy(Qt.FocusPolicy.TabFocus)
-    if on_click:
-        btn.clicked.connect(on_click)
-    return btn
+
+
+class MoreButton(Button):
+    """Three dots, for what is not worth a button of its own. The menu is
+    built each time, by `build`: what can be done changes with the row."""
+
+    WIDTH = 30
+
+    def __init__(self, build: Callable[[], QMenu], bordered: bool = False, parent=None):
+        super().__init__("", parent, spoken="More")
+        _dress(self)
+        self.setObjectName("moreGhostBtn" if bordered else "moreBtn")
+        self.setFixedWidth(34 if bordered else self.WIDTH)
+        self.setToolTip("More")
+        self._build = build
+        self.clicked.connect(self._open)
+
+    def _open(self):
+        menu = self._build()
+        # In line with the button's right edge: from its left, the menu would
+        # hang out of the window.
+        corner = self.mapToGlobal(self.rect().bottomRight())
+        pop_up(menu, corner + QPoint(1 - menu.sizeHint().width(), 4))
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(Qt.PenStyle.NoPen)
+        c = theme_manager.current
+        p.setBrush(QColor(c.text_primary if self.underMouse() else c.text_secondary))
+        middle = QRectF(self.rect()).center()
+        for x in (-5.5, 0, 5.5):
+            p.drawEllipse(middle + QPointF(x, 0), 1.7, 1.7)
+        p.end()
+
+
+def pop_up(menu: QMenu, at: QPoint):
+    """Open a menu that was made for this one time."""
+    menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+    # A press outside only closes it. On the button that opened it, the same
+    # press would otherwise open it again.
+    menu.setAttribute(Qt.WidgetAttribute.WA_NoMouseReplay)
+    menu.popup(at)
+
+
+class SteadyFocus:
+    """Keeps the keyboard where it can do no harm.
+
+    When the button it is on is hidden or disabled, Qt moves it to the next
+    one, and beside Check that is Remove: whoever pressed Space once more, for
+    lack of an answer, was asked about deleting the ISO. In a `with` block it
+    goes to `neutral` instead, and once one of `back` is there again, from
+    there back to it.
+    """
+
+    def __init__(self, neutral: QWidget, back: Iterable[QWidget] = ()):
+        self._neutral = neutral
+        self._back = tuple(back)
+        self._from: Optional[QWidget] = None
+
+    @contextlib.contextmanager
+    def kept(self, within: Iterable[QWidget]):
+        """`within` are the buttons that may go away in the block."""
+        # The window's own notion of it, which holds while another is in front.
+        window = self._neutral.window()
+        had = window.focusWidget()
+        yield
+        now = window.focusWidget()
+        if had is not None and had is not now and had in within:
+            self._neutral.setFocus()
+            self._from = had if had in self._back else None
+        elif self._from is not None:
+            if now is not self._neutral:
+                self._from = None       # the user has gone elsewhere
+            elif not self._from.isHidden() and self._from.isEnabled():
+                self._from.setFocus()
+                self._from = None
+
+
+def take_away(widget: QWidget, layout: QLayout):
+    """Remove a row from its list for good.
+
+    deleteLater() is deferred, and a widget that has only been removed from its
+    layout keeps painting at its old geometry until then, so it is hidden as
+    well. The keyboard goes to the list, not to a button of the next row.
+    """
+    focused = widget.window().focusWidget()
+    if focused is not None and (focused is widget or widget.isAncestorOf(focused)):
+        area = widget.parentWidget()
+        while area is not None and not isinstance(area, QScrollArea):
+            area = area.parentWidget()
+        if area is not None:
+            area.setFocus()
+    layout.removeWidget(widget)
+    widget.hide()
+    widget.deleteLater()
 
 
 def open_link(url: str, parent=None) -> bool:
@@ -928,6 +1033,20 @@ def open_link(url: str, parent=None) -> bool:
     box.setWindowTitle("Open this page")
     box.setText("VEIM could not start a browser on this system.")
     box.setInformativeText(url)
+    box.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+    box.exec()
+    return False
+
+
+def show_file(path: str, parent=None) -> bool:
+    """Show a file in the file manager, and say where it is when that fails."""
+    if browser.show_in_folder(path):
+        return True
+    box = QMessageBox(parent)
+    box.setIcon(QMessageBox.Icon.Information)
+    box.setWindowTitle("Show in folder")
+    box.setText("VEIM could not open a file manager. The file is here:")
+    box.setInformativeText(path)
     box.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
     box.exec()
     return False

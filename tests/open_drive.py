@@ -1,5 +1,6 @@
 """A workspace on a throwaway drive, for the tests of what the library does."""
 import os
+import time
 
 import pytest
 
@@ -9,6 +10,17 @@ ARCH, DEBIAN = "arch::standard", "debian::netinst"
 ARCH_ISO = "archlinux-2026.09.01-x86_64.iso"
 NEW_ARCH_ISO = "archlinux-2026.10.01-x86_64.iso"
 DEBIAN_ISO = "debian-13.1.0-amd64-netinst.iso"
+
+
+def let_listing_end(qapp, library):
+    """Coming to the front lists the drive again, on a thread. Until that has
+    reported, a listing asked for is put off, not answered."""
+    from src.ui import image_listing
+    if image_listing.WAIT_SECONDS < 1:
+        return                  # a test of what a slow drive looks like
+    until = time.monotonic() + 10
+    while library.listing._scan is not None and time.monotonic() < until:
+        qapp.processEvents()
 
 
 @pytest.fixture
@@ -62,6 +74,7 @@ def open_workspace(qapp, tmp_path, monkeypatch, told, asked):
         ws.resize(1180, 760)
         ws.show()
         qapp.processEvents()
+        let_listing_end(qapp, ws.library)
         opened.append(ws)
         return ws
     yield open_it

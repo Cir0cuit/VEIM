@@ -1515,11 +1515,15 @@ class InventoryManager:
         """Pass over one newer version; "" takes that back."""
         return self._change(ck, skipped_version=version)
 
-    def set_verified(self, ck: str, digest: str, published: str = "") -> str:
+    def set_verified(self, ck: str, digest: str, published: str = "",
+                     size_bytes: int = 0) -> str:
         """Record that the file was read back and has this SHA-256: the
         expected one, or the first one known for it. `published` is the
-        project's own checksum, where that was found only now."""
-        found = {"sha256": published} if published else {}
+        project's own checksum, where that was found only now, and
+        `size_bytes` the size of what was read."""
+        found: Dict[str, Any] = {"sha256": published} if published else {}
+        if size_bytes:
+            found["size_bytes"] = size_bytes
         return self._change(ck, digest=digest, damaged=False,
                             verified_at=time.strftime("%Y-%m-%d %H:%M:%S"), **found)
 

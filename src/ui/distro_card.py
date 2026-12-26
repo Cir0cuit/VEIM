@@ -4,14 +4,16 @@ Was a ~110px card with bare-text actions; now a compact row whose buttons match
 the rest of the app.
 """
 import time
-from typing import Callable, Optional
+from typing import Callable, Optional, Tuple
 
-from PySide6.QtWidgets import QProgressBar
+from PySide6.QtWidgets import QMenu, QProgressBar
 
 from src.core.inventory import InventoryItem
 from src.core.downloader import DownloadTask
 from src.core.recipe_base import is_older
-from src.ui.components import Row, Pill, make_button, restyle, show_progress
+from src.ui.components import (
+    MoreButton, Pill, Row, SteadyFocus, make_button, pop_up, restyle, show_progress)
+from src.ui.verdicts import DAMAGED_HINT, DAMAGED_TEXT, how_verified
 
 
 def human_size(size_bytes: int) -> str:
@@ -46,6 +48,7 @@ class DistroCard(Row):
                  on_remove: Callable[[InventoryItem, "DistroCard"], None],
                  on_cancel: Optional[Callable[[InventoryItem, "DistroCard"], None]] = None,
                  on_pause: Optional[Callable[[InventoryItem, "DistroCard"], None]] = None,
+                 menu_for: Optional[Callable[["DistroCard"], QMenu]] = None,
                  parent=None):
         super().__init__(parent)
         self.item = item
@@ -65,6 +68,11 @@ class DistroCard(Row):
         self._paused = False
         self._retired = False       # the catalog has no such edition any more
         self._menu_problem = ""     # why Ventoy will not list it, "" when it will
+        self._size_problem = ""     # how the file is not what was recorded
+        self._verifying = False     # it is being read back
+        self._verify_note = ""      # what came of that, or that it is still to be done
+        self._verify_problem = ""   # why it could not be
+        self._damage_seen = False   # and could not be written down on the drive
         # How the last transfer on this row ended, as (pill text, tone), and
         # the reason when it failed. Both last until the row is used again.
         self._outcome: Optional[tuple] = None
@@ -98,6 +106,12 @@ class DistroCard(Row):
                                       lambda: on_cancel and on_cancel(self.item, self))
         self.add_action(self.btn_cancel)
 
+        self._menu_for = menu_for
+        self.btn_more = MoreButton(self.build_menu)
+        self.btn_more.setVisible(menu_for is not None)
+        self.add_action(self.btn_more)
+        self._focus = SteadyFocus(self.btn_more, back=[self.btn_check])
+
         self.progress = QProgressBar()
         self.progress.setTextVisible(False)
         self.progress.setFixedHeight(6)
@@ -105,10 +119,12 @@ class DistroCard(Row):
 
         self.set_item(item)
 
-    def set_item(self, item: InventoryItem, retired: bool = False, menu_problem: str = ""):
+    def set_item(self, item: InventoryItem, retired: bool = False, menu_problem: str = "",
+                 size_problem: str = ""):
         """Show a (possibly newer) inventory record without losing row state."""
         self.item = item
         self._retired, self._menu_problem = retired, menu_problem
+        self._size_problem = size_problem
         if retired:
             self._checking = False      # nobody is left to answer
         self.title.setText(item.display_name or item.key)
@@ -125,6 +141,25 @@ class DistroCard(Row):
     @property
     def is_paused(self) -> bool:
         return self._paused
+
+    @property
+    def is_verifying(self) -> bool:
+        return self._verifying
+
+    @property
+    def damaged(self) -> bool:
+        """Read back from the drive, it was not what it should be."""
+        return self.item.damaged or self._damage_seen
+
+    @property
+    def wants_replacement(self) -> bool:
+        """The file is not what VEIM put there, and the catalog has another."""
+        return (self.damaged or bool(self._size_problem)) and not self._retired
+
+    @property
+    def latest(self) -> str:
+        """The release the last check found, "" before any."""
+        return self._latest_ver
 
     @property
     def error(self) -> str:
@@ -166,6 +201,11 @@ class DistroCard(Row):
                 and self._latest_ver.strip() != self.item.skipped_version.strip())
 
     @property
+    def passed_over(self) -> bool:
+        """There is an update, and the user wants none, or not this one."""
+        return self.update_available and not self.wants_update
+
+    @property
     def is_up_to_date(self) -> bool:
         """A check answered, and with nothing newer than what is on the drive."""
         return self._answered and not self.update_available
@@ -178,9 +218,16 @@ class DistroCard(Row):
             return
         self._checking = True
         self._outcome = None
-        self._error = ""
+        self._error = self._verify_problem = ""
         self._render()
         self.on_check_update(self.item, self)
+
+    def build_menu(self) -> QMenu:
+        return self._menu_for(self) if self._menu_for else QMenu(self)
+
+    def contextMenuEvent(self, event):
+        if self._menu_for:
+            pop_up(self.build_menu(), event.globalPos())
 
     # -- state ------------------------------------------------------------
 
@@ -230,9 +277,9 @@ class DistroCard(Row):
 
     def begin_download(self):
         self._downloading = True
-        self._waiting = self._can_pause = self._paused = False
+        self._waiting = self._can_pause = self._paused = self._verifying = False
         self._outcome = None
-        self._error = ""
+        self._error = self._verify_note = self._verify_problem = ""
         self.progress.setRange(0, 0)     # indeterminate until a size is known
         self.meta.setText("Starting…")
         self._render()
@@ -249,42 +296,100 @@ class DistroCard(Row):
         if success:
             # What was just fetched is, by definition, the latest there is; the
             # old answer described the file that has now been replaced.
+            again = str(version) == str(self.item.version)
             self._latest_ver = str(version)
             self.checked_at = time.time()
             self._failure = self._reason = ""
-            self._outcome = ("Updated", "ok")
+            self._damage_seen = False
+            self._outcome = ("Downloaded again" if again else "Updated", "ok")
         elif msg:
             self._outcome = ("Download failed", "warn")
             self._error = msg
         self._render()
 
+    # -- reading it back ----------------------------------------------------
+
+    def await_verify(self):
+        """It is to be verified, after others. Until then it is a row as any."""
+        self._verify_note, self._verify_problem = "Waiting to be verified", ""
+        self._render()
+
+    def show_verify(self, fraction: Optional[float]):
+        """How much of it has been read, None while its checksum is looked up."""
+        self._verifying = True
+        self._verify_note = self._error = ""
+        self._outcome = None
+        if fraction is None:
+            self.progress.setRange(0, 0)
+            self.meta.setText("Looking up its checksum…")
+        else:
+            percent = int(fraction * 100)
+            self.progress.setRange(0, 100)
+            self.progress.setValue(percent)
+            self.meta.setText(f"Verifying  ·  {percent}%")
+        self._render()
+
+    def end_verify(self, note: str = "", problem: str = "", damaged: bool = False):
+        """`note` is what came of it, `problem` why nothing did. Neither when
+        it was called off."""
+        self._verifying = False
+        self._verify_note, self._verify_problem = note, problem
+        self._damage_seen = damaged
+        self._render()
+
     # -- drawing ----------------------------------------------------------
 
     def _render(self):
-        running, busy = self._downloading, self._downloading or self._paused
-        restyle(self, "rowActive" if running and not self._waiting else "row")
+        active = self._downloading and not self._waiting or self._verifying
+        restyle(self, "rowActive" if active else "row")
+        with self._focus.kept((self.btn_update, self.btn_check, self.btn_remove,
+                               self.btn_pause, self.btn_cancel)):
+            self._render_buttons()
+        self._render_text()
 
-        self.progress.setVisible(busy)
-        self.btn_pause.setVisible(running and self._can_pause)
-        self.btn_cancel.setVisible(busy)
-        self.btn_check.setVisible(not busy and not self._retired)
+    def _render_buttons(self):
+        busy = self._downloading or self._paused
+        shows_progress = busy or self._verifying
+        self.progress.setVisible(shows_progress)
+        self.btn_pause.setVisible(self._downloading and self._can_pause)
+        self.btn_cancel.setVisible(shows_progress)
+        self.btn_cancel.setToolTip("" if busy else "Stop verifying this ISO")
+        # What a file that is not right needs is another one, whatever a check
+        # would find - and the two together leave no room for its name.
+        self.btn_check.setVisible(not shows_progress and not self._retired
+                                  and (self._checking or not self.wants_replacement))
         self.btn_check.setEnabled(not self._checking)
         # Removing the file mid-update would be undone when the transfer lands.
-        self.btn_remove.setVisible(not busy)
-        self.btn_update.setVisible(self._paused or not busy and not self._checking and (
-            self.update_available or bool(self._error) and not self._retired))
+        self.btn_remove.setVisible(not shows_progress)
+        self.btn_update.setVisible(self._paused or not shows_progress and not self._checking and (
+            self.wants_update or self.wants_replacement
+            or bool(self._error) and not self._retired))
 
         update = f"Update to {self._latest_ver}" if self.update_available else ""
-        if self._paused or self._error or self.check_failed:
+        text, tip = update, ""
+        if self._paused:
+            text, tip = "Resume", update
+        elif self._error:
+            text, tip = "Try Again", update
+        elif self.wants_replacement and not self.wants_update:
+            text = "Download Again"
+            tip = (f"Downloads {self._latest_ver} in its place" if self.update_available
+                   else "Downloads the current release in its place")
+        elif self.check_failed or self.wants_replacement:
             # The rest of the line needs the room a long version would take.
-            self.btn_update.setText("Resume" if self._paused
-                                    else "Try Again" if self._error else "Update")
-            self.btn_update.setToolTip(update)
-        else:
-            self.btn_update.setText(update)
-            self.btn_update.setToolTip("")
+            text, tip = "Update", update
+        self.btn_update.setText(text)
+        self.btn_update.setToolTip(tip)
 
-        text, tone = ("", "neutral") if busy else self._status()
+    def _render_text(self):
+        if self._downloading or self._paused or self._verifying:
+            # Whatever shows the transfer owns the meta line.
+            self.status.hide()
+            self.meta.hint = ""
+            restyle(self.meta, "rowMeta")
+            self.meta.setWordWrap(False)
+            return
+        text, tone, reason = self._status()
         self.status.setText(text)
         self.status.set_tone(tone)
         # Only a problem is a pill beside the buttons. An update is said by the
@@ -293,33 +398,40 @@ class DistroCard(Row):
         # download, whose reason stands on the row: the two together took the
         # room its buttons need in a small window.
         self.status.setVisible(tone == "warn" and not self._error)
-        self.status.setToolTip(self._reason if tone == "warn" else "")
-
-        if busy:
-            # Whatever shows the transfer owns the meta line.
-            self.meta.hint = ""
-            restyle(self.meta, "rowMeta")
-            self.meta.setWordWrap(False)
-            return
+        self.status.setToolTip(reason)
         restyle(self.meta, "errorText" if self._error else "rowMeta")
         self.meta.setWordWrap(bool(self._error))
-        self.meta.hint = self._menu_problem
-        if self._retired:
-            self.meta.hint = (f"It still boots. There is nothing to look for updates in.\n"
-                              f"{self._menu_problem}").strip()
-        if self._error:
-            self.meta.setText(self._error)
-        else:
-            bits = [f"Version {self.item.version}"]
-            if tone == "warn" and self.update_available:
-                bits.append(f"{self._latest_ver} is available")
-            # A reason comes before what the drive map shows as well.
-            bits.append((tone == "warn" and self._reason) or human_size(self.item.size_bytes))
-            if tone in ("ok", "neutral"):
-                bits.append(text)
-            if self._menu_problem:
-                bits.append("Not in the boot menu")
-            self.meta.setText("  ·  ".join(b for b in bits if b))
+        self.meta.hint = self._hint()
+        self.icon.setToolTip(self.meta.hint)
+        self.meta.setText(self._error or self._line(text, tone, reason))
+
+    def _line(self, text: str, tone: str, reason: str) -> str:
+        """The version, and what there is to say about the ISO."""
+        version = self.item.version
+        bits = [f"Version {version}"]
+        if self.item.held:
+            bits = [f"Kept at {version}" + (f", {self._latest_ver} is available"
+                                            if self.update_available else "")]
+        elif self.passed_over:
+            bits.append(f"{self._latest_ver} skipped")
+        elif tone == "warn" and self.update_available and not self.wants_replacement:
+            bits.append(f"{self._latest_ver} is available")
+        # What was asked for just now, or a reason, comes before what the drive
+        # map shows as well: a small window has room for one of them.
+        bits.append(reason or self._verify_note or human_size(self.item.size_bytes))
+        if tone in ("ok", "neutral"):
+            bits.append(text)
+        if self._menu_problem:
+            bits.append("Not in the boot menu")
+        return "  ·  ".join(b for b in bits if b)
+
+    def _hint(self) -> str:
+        """What the line has no room for."""
+        return "\n".join(line for line in (
+            DAMAGED_HINT if self.damaged else "",
+            "It still boots. There is nothing to look for updates in." if self._retired else "",
+            self._menu_problem,
+            how_verified(self.item)) if line)
 
     def enterEvent(self, event):
         super().enterEvent(event)
@@ -331,19 +443,28 @@ class DistroCard(Row):
         if self.on_hover:
             self.on_hover(False)
 
-    def _status(self) -> tuple:
+    def _status(self) -> Tuple[str, str, str]:
+        """What is said about it now, in which tone, and the reason when that
+        is a problem."""
         if self._checking:
-            return "Checking…", "neutral"
+            return "Checking…", "neutral", ""
         if self._outcome:
-            return self._outcome
+            return (*self._outcome, "")
+        if self.damaged:
+            return "Damaged", "warn", DAMAGED_TEXT
+        if self._size_problem:
+            # Not proof of damage: somebody may have put another file there.
+            return "File changed", "warn", self._size_problem
+        if self._verify_problem:
+            return "Not verified", "warn", self._verify_problem
         if self._retired:
-            return "No longer in the catalog", "neutral"
+            return "No longer in the catalog", "neutral", ""
         if self._failure:
-            return self.CHECK_FAILURES[self._failure], "warn"
-        if not self._latest_ver:
-            return "", "neutral"
+            return self.CHECK_FAILURES[self._failure], "warn", self._reason
+        if not self._latest_ver or self.passed_over:
+            return "", "neutral", ""
         if self.update_available:
-            return f"Update to {self._latest_ver}", "accent"
+            return f"Update to {self._latest_ver}", "accent", ""
         if self.is_ahead:
-            return f"Newer than {self._latest_ver}", "neutral"
-        return "Up to date", "ok"
+            return f"Newer than {self._latest_ver}", "neutral", ""
+        return "Up to date", "ok", ""

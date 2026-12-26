@@ -16,6 +16,7 @@ from src.core.downloader import DownloadTask
 from src.core.inventory import InventoryItem
 from src.ui.unmanaged_row import UnmanagedRow
 from src.core.definitions import registry
+from tests.open_drive import let_listing_end
 
 
 @pytest.fixture(autouse=True)
@@ -454,7 +455,12 @@ def workspace(themed, qapp, tmp_path, monkeypatch):
     ws.resize(1180, 760)
     ws.show()
     qapp.processEvents()
-    return ws
+    let_listing_end(qapp, ws.library)
+    yield ws
+    # Left open, each would list its drive again whenever a later one comes up.
+    ws.library.shutdown()
+    ws._poll.stop()
+    ws.deleteLater()
 
 
 def test_downloading_keeps_you_in_the_catalog(workspace, qapp):
@@ -1645,9 +1651,9 @@ def test_delete_once_confirmed_removes_the_file_and_the_row(loose_image, qapp, t
 
 def test_menu_name_of_an_unmanaged_image_goes_into_ventoy_json(loose_image, qapp, tmp_path,
                                                                monkeypatch):
-    from src.ui import dashboard as dash
+    from src.ui import row_actions
     asked = []
-    monkeypatch.setattr(dash.QInputDialog, "getText",
+    monkeypatch.setattr(row_actions.QInputDialog, "getText",
                         lambda *a: asked.append(a[4]) or ("My Tools", True))
 
     loose_image.unmanaged_rows["/Managed_ISOs/mine.iso"].btn_rename.click()

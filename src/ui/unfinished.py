@@ -14,7 +14,7 @@ from src.core.downloader import DownloadTask, Partial, discard_partial, find_par
 from src.core.inventory import SETTLE_SECONDS
 from src.core.logger import log
 from src.core.recipe_base import is_older
-from src.ui.components import Row, make_button
+from src.ui.components import Row, make_button, take_away
 from src.ui.download_queue import GONE
 from src.ui.editions import catalog_name, offered
 
@@ -126,9 +126,7 @@ class Leftovers:
         for path, row in list(self.rows.items()):
             if wanted.get(path) != row.leftover:
                 del self.rows[path]
-                self._layout.removeWidget(row)
-                row.hide()
-                row.deleteLater()
+                take_away(row, self._layout)
         for index, (path, found) in enumerate(wanted.items()):
             if path not in self.rows:
                 self.rows[path] = LeftoverRow(found, self._on_resume, self._on_discard)

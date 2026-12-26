@@ -8,23 +8,23 @@ import time
 from typing import Callable, Dict, List, Optional, Tuple
 
 from PySide6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame, QScrollArea, QMessageBox, QDialog,
-    QInputDialog, QLineEdit
+    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame, QMenu, QScrollArea, QMessageBox, QDialog
 )
 from PySide6.QtCore import Qt, Signal, QObject, QTimer
 from PySide6.QtGui import QGuiApplication
 
 from src.core import app_update, check_memory, definitions
 from src.core.inventory import (
-    MANAGED_DIRNAME, SETTLE_SECONDS, InventoryManager, InventoryItem, Tidied, UnmanagedImage)
+    MANAGED_DIRNAME, SETTLE_SECONDS, InventoryManager, Tidied, UnmanagedImage)
 from src.core.drive import DriveDetector, DriveInfo
 from src.core.definitions import registry
 from src.core.recipe_base import DistroRecipe, is_older
 from src.core.downloader import DownloadTask, reserved_bytes
 from src.ui import questions
-from src.ui.components import make_button, DriveMap, EmptyState, StatusLine, open_link
+from src.ui.components import (
+    DriveMap, EmptyState, MoreButton, StatusLine, SteadyFocus, make_button, open_link, take_away)
 from src.ui.checking import CHECK_ALL_TEXT, Checking
-from src.ui.distro_card import DistroCard, human_size
+from src.ui.distro_card import DistroCard
 from src.ui.downloading_card import DownloadingCard
 from src.ui.adopt_dialog import AdoptDialog, ADOPT, EXCLUDE, UNDECIDED
 from src.ui.editions import catalog_name, offered
@@ -32,11 +32,13 @@ from src.ui.image_listing import ImageListing
 from src.ui.library_summary import summary
 from src.ui.making_room import MakingRoom
 from src.ui.notices import NoticeBoard
+from src.ui.row_actions import RowActions
 from src.ui.section_header import SectionHeader
 from src.ui.transfers import Transfers
 from src.ui.unfinished import Leftovers, Unfinished
 from src.ui.unmanaged_row import UnmanagedRow
 from src.ui.update_checks import UpdateChecks
+from src.ui.verifying import Verifying
 
 
 class DashboardWorkerBridge(QObject):
@@ -66,7 +68,8 @@ STOP_SECONDS = 3.0
 CANCEL_SECONDS = 25.0
 
 
-class DashboardView(Transfers, MakingRoom, Unfinished, Checking, QWidget):
+class DashboardView(Transfers, MakingRoom, Unfinished, Checking, Verifying, RowActions,
+                    QWidget):
     """Library page: new downloads on top, installed ISOs below.
 
     A transfer that replaces an ISO already on the drive is shown on that ISO's
@@ -105,6 +108,7 @@ class DashboardView(Transfers, MakingRoom, Unfinished, Checking, QWidget):
         # What the user has asked for and is not over, waiting ones included.
         self.active_tasks: Dict[str, Optional[DownloadTask]] = {}
         self.queue = self._new_queue()
+        self.verifier = self._new_verifier()
         # Every transfer whose thread has not reported its end yet, and the
         # file it set out to replace. A cancelled one is not in active_tasks
         # any more, but may have its files open for a while, or land after all.
@@ -114,7 +118,8 @@ class DashboardView(Transfers, MakingRoom, Unfinished, Checking, QWidget):
         # the view is closed, the transfer's own thread records the image.
         self._landed: Dict[DownloadTask, str] = {}
         self._ends = threading.Lock()
-        # What the last round of downloads brought, until the next action.
+        # What the last round of downloads brought, or of verifying, until the
+        # next action.
         self._landed_text = ""
         # Composite key -> (distro key, flavor id), so a progress or completion
         # event can be reported back in terms the catalog understands.
@@ -227,6 +232,10 @@ class DashboardView(Transfers, MakingRoom, Unfinished, Checking, QWidget):
 
         self.btn_add = make_button("Add Distribution", "primary", self.browse_catalog.emit)
         header.addWidget(self.btn_add)
+
+        self.btn_more = MoreButton(self._page_menu, bordered=True)
+        header.addWidget(self.btn_more)
+        self._check_focus = SteadyFocus(self.btn_more, back=[self.btn_check_all])
         root.addLayout(header)
 
         # On a line of its own: beside the buttons there is no room for all
@@ -271,6 +280,7 @@ class DashboardView(Transfers, MakingRoom, Unfinished, Checking, QWidget):
         self.leftovers = Leftovers(found, self._resume_leftover, self._discard_leftover)
         self.lbl_installed, self.installed_layout = section("On this drive")
         self.btn_update_all = make_button("", "primary", self._handle_update_all)
+        self._update_focus = SteadyFocus(self.btn_more)
         self.btn_update_all.hide()
         self.lbl_installed.add_action(self.btn_update_all)
         # Bootable files VEIM does not keep up to date. They are never checked
@@ -291,6 +301,15 @@ class DashboardView(Transfers, MakingRoom, Unfinished, Checking, QWidget):
         self.empty_container = EmptyState("", "")
         self.empty_container.hide()
         root.addWidget(self.empty_container, 1)
+
+    def _page_menu(self) -> QMenu:
+        """What is there for the whole list, and not needed every day."""
+        menu = QMenu(self)
+        if self.verifier.is_busy:
+            menu.addAction("Stop Verifying", self._stop_all_verifying)
+        else:
+            menu.addAction("Verify All", self._verify_all).setEnabled(bool(self._verifiable()))
+        return menu
 
     # -------------------------------------------------------------- drive
 
@@ -418,6 +437,7 @@ class DashboardView(Transfers, MakingRoom, Unfinished, Checking, QWidget):
             self.away = True
             self.listing.close()
             self._tidy_later.stop()
+            self._stop_all_verifying()
             return
         self.away = False
         self.listing.reopen()
@@ -432,7 +452,8 @@ class DashboardView(Transfers, MakingRoom, Unfinished, Checking, QWidget):
     def let_go(self) -> List[threading.Event]:
         """Stop using the drive, so that it can be ejected. Each event is set
         once one thread is done with it; set_away(False) takes it back."""
-        quiet = [self.listing.close(), *(task.done for task in self._threads)]
+        quiet = [self.listing.close(), *self._stop_all_verifying(),
+                 *(task.done for task in self._threads)]
         self.set_away(True)
         return quiet
 
@@ -453,6 +474,7 @@ class DashboardView(Transfers, MakingRoom, Unfinished, Checking, QWidget):
             timer.stop()
         self.checks.close()
         self.listing.close()
+        self.verifier.stop()
         for task in self._threads:
             task.stop()
         for task, ck in self._landed.items():
@@ -510,18 +532,16 @@ class DashboardView(Transfers, MakingRoom, Unfinished, Checking, QWidget):
         records = dict(manager.items)
 
         for ck in [k for k in self.cards if k not in records]:
+            self.verifier.drop(ck)
             card = self.cards.pop(ck)
-            self.installed_layout.removeWidget(card)
-            # deleteLater() is deferred, and a widget that has only been removed
-            # from its layout keeps painting at its old geometry until then.
-            card.hide()
-            card.deleteLater()
+            take_away(card, self.installed_layout)
             self._pending_checks.discard(ck)
             if self._paused.pop(ck, None):
                 self._reclaimed.discard(ck)     # its partial file is listed by itself
             elif ck in self.active_tasks:
                 self._move_to_downloads(ck)
 
+        written = self._being_written()
         for index, (ck, it) in enumerate(records.items()):
             card = self.cards.get(ck)
             if card is None:
@@ -532,12 +552,16 @@ class DashboardView(Transfers, MakingRoom, Unfinished, Checking, QWidget):
                     on_remove=self._handle_single_remove,
                     on_cancel=self._handle_single_cancel,
                     on_pause=lambda _item, card: self._pause_download(self._key_of(card)),
+                    menu_for=self._card_menu,
                 )
                 card.on_hover = lambda over, ck=ck: self.drive_map.mark(ck if over else None)
                 self.cards[ck] = card
                 self._recall(card)
-            card.set_item(it, retired=offered(it.key, it.flavor_id) is None,
-                          menu_problem=self._menu_problem(f"/{MANAGED_DIRNAME}/{it.filename}"))
+            card.set_item(
+                it, retired=offered(it.key, it.flavor_id) is None,
+                menu_problem=self._menu_problem(f"/{MANAGED_DIRNAME}/{it.filename}"),
+                size_problem="" if it.filename.lower() in written or self.away
+                else manager.size_problem(it))
             if card.retired:
                 self._pending_checks.discard(ck)
             if self.installed_layout.indexOf(card) != index:
@@ -583,10 +607,7 @@ class DashboardView(Transfers, MakingRoom, Unfinished, Checking, QWidget):
         by_path = {i.ventoy_path: i for i in images}
 
         for path in [p for p in self.unmanaged_rows if p not in by_path]:
-            row = self.unmanaged_rows.pop(path)
-            self.unmanaged_layout.removeWidget(row)
-            row.hide()
-            row.deleteLater()
+            take_away(self.unmanaged_rows.pop(path), self.unmanaged_layout)
 
         self._copies = {}
         for index, (path, image) in enumerate(by_path.items()):
@@ -603,6 +624,7 @@ class DashboardView(Transfers, MakingRoom, Unfinished, Checking, QWidget):
                     on_adopt=self._adopt_image,
                     on_rename=self._rename_image,
                     on_delete=self._delete_image,
+                    menu_for=self._image_menu,
                 )
                 self.unmanaged_rows[path] = row
             row.set_image(image, adoptable, self._menu_problem(path),
@@ -661,8 +683,9 @@ class DashboardView(Transfers, MakingRoom, Unfinished, Checking, QWidget):
 
     def _sync_update_all(self):
         waiting = len(self._updatable())
-        self.btn_update_all.setText(f"Update All ({waiting})")
-        self.btn_update_all.setVisible(bool(waiting))
+        with self._update_focus.kept([self.btn_update_all]):
+            self.btn_update_all.setText(f"Update All ({waiting})")
+            self.btn_update_all.setVisible(bool(waiting))
 
     def _next_action(self):
         """The user goes on: what the last downloads did has been read."""
@@ -672,6 +695,10 @@ class DashboardView(Transfers, MakingRoom, Unfinished, Checking, QWidget):
         self._sync_update_all()
         if self._landed_text and not self._threads:
             self.subtitle.setText(self._landed_text)
+            return
+        verifying = "" if self._pending_checks else self._verify_text()
+        if verifying:
+            self.subtitle.setText(verifying)
             return
         count = len(self.inventory_mgr.items)
         if not count:
@@ -757,96 +784,6 @@ class DashboardView(Transfers, MakingRoom, Unfinished, Checking, QWidget):
         image = self._copies.get(recipe.key, {}).get(flavor_id)
         if image is not None:
             self._adopt_image(image)
-
-    # ------------------------------------------------------------ actions
-
-    def _key_of(self, card: DistroCard) -> str:
-        return next((ck for ck, c in self.cards.items() if c is card), "")
-
-    def _handle_single_download(self, item: InventoryItem, card: DistroCard):
-        recipe = offered(item.key, item.flavor_id)
-        if recipe:
-            self._on_catalog_install_request(recipe, item.flavor_id, ck=self._key_of(card))
-
-    def _handle_single_cancel(self, item: InventoryItem, card: DistroCard):
-        self._cancel_download(self._key_of(card))
-
-    def _ask_removal(self, item: InventoryItem) -> str:
-        """"delete", "release" or "" - what Remove should do with this ISO."""
-        return questions.ask_removal(self, f"{item.display_name} ({item.version})", item.filename)
-
-    def _handle_single_remove(self, item: InventoryItem, card: DistroCard):
-        answer = self._ask_removal(item)
-        if not answer or not self._drive_is_there():
-            return
-        self._next_action()
-        manager, ck = self.inventory_mgr, self._key_of(card)
-        # By the row's own key: two ISOs can share a distro and flavor, and
-        # looking the record up by those removed the other one's file.
-        if answer == "delete":
-            error = manager.remove_entry(ck, delete_file=True)
-            self._refresh_rows()
-            self._say("Could not delete", error)
-            return
-        moved_to = manager.release(ck, exclude=True)
-        self.refresh_installed_list()
-        if moved_to:
-            self._note_problem()
-        elif ck in manager.items:
-            self._say("Could not stop managing it", manager.last_error)
-        else:
-            self._say(
-                "Could not move",
-                f"VEIM no longer manages {item.filename}, but it could not be moved "
-                "out of Managed_ISOs. VEIM will try again the next time it opens the drive.")
-
-    def _ask_name(self, current: str) -> Optional[str]:
-        """The boot-menu name typed, or None when the dialog was cancelled."""
-        if self.inventory_mgr.ventoy_config.unreadable:
-            QMessageBox.warning(
-                self, "Menu names unavailable",
-                "ventoy.json on this drive could not be read, so VEIM leaves it alone "
-                "rather than write over its settings. Fix or remove it to name images.")
-            return None
-        text, ok = QInputDialog.getText(
-            self, "Menu Name", "Name shown in the Ventoy boot menu:",
-            QLineEdit.EchoMode.Normal, current)
-        return text if ok else None
-
-    def _rename_image(self, image: UnmanagedImage):
-        name = self._ask_name(image.alias or image.filename)
-        if name is None or not self._drive_is_there():
-            return
-        self._next_action()
-        # With no name Ventoy shows the filename, so storing that changes nothing.
-        error = self.inventory_mgr.set_image_alias(
-            image, "" if name.strip() == image.filename else name)
-        self.refresh_installed_list()
-        self._say("Could not change the menu name", error)
-
-    def _adopt_image(self, image: UnmanagedImage):
-        if not self._drive_is_there():
-            return
-        self._next_action()
-        error = self._adopt(image)
-        self.refresh_installed_list()
-        self._say("Could not adopt", error)
-
-    def _ask_delete(self, image: UnmanagedImage) -> bool:
-        return questions.ask(
-            self, "Delete from drive",
-            f"Delete {image.filename} ({human_size(image.size_bytes)})?",
-            f"{image.ventoy_path}\n\nThis cannot be undone.", "Delete")
-
-    def _delete_image(self, image: UnmanagedImage):
-        if not self._ask_delete(image) or not self._drive_is_there():
-            return
-        self._next_action()
-        error = self.inventory_mgr.delete_image(image)
-        if not error:
-            self.listing.forget(image)
-        self.refresh_installed_list()
-        self._say("Could not delete", error)
 
     # ------------------------------------------------------- Managed_ISOs
 

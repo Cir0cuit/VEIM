@@ -36,6 +36,7 @@ from PySide6.QtWidgets import QApplication
 from src.core.branding import load_fonts
 from src.core.downloader import DownloadTask
 from src.core.drive import DriveDetector, DriveInfo
+from src.core.inventory import InventoryManager
 from src.ui.adopt_dialog import AdoptDialog
 from src.ui.app import VEIMMainWindow
 from src.ui.dashboard import DashboardView
@@ -111,6 +112,8 @@ def build(app, theme: str, page: str):
     # sorting out Managed_ISOs is a modal box that would stop the script.
     DashboardView._worker_fetch_and_start_download = lambda *a, **kw: None
     DashboardView._report_tidy = lambda self, done: None
+    # The ISOs on it are a few bytes, not the size their records have.
+    InventoryManager.size_problem = lambda self, item: ""
     DriveDetector.inspect_path = staticmethod(lambda path, *_: DriveInfo(
         path=DRIVE_LABEL, label="VENTOY", total_gb=DRIVE_TOTAL_GB,
         free_gb=DRIVE_FREE_GB, used_gb=DRIVE_TOTAL_GB - DRIVE_FREE_GB,

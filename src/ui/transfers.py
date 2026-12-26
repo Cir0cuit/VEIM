@@ -18,7 +18,7 @@ from src.core.inventory import MANAGED_DIRNAME
 from src.core.logger import log
 from src.core.recipe_base import DistroRecipe, ScrapeError, is_older
 from src.ui import download_queue, questions
-from src.ui.components import is_stalled
+from src.ui.components import is_stalled, take_away
 from src.ui.distro_card import DistroCard
 from src.ui.download_queue import DownloadQueue
 from src.ui.downloading_card import DownloadingCard
@@ -188,6 +188,7 @@ class Transfers:
         place = self._remove_download_card(ck)
         self._paused.pop(ck, None)
         self._kept_paths.pop(ck, None)
+        self._stop_verifying(ck)
 
         item = self.inventory_mgr.items.get(ck)
         self._replaces[ck] = item.filename if item else ""
@@ -272,7 +273,9 @@ class Transfers:
         if is_older(version, item.version):
             return (f"The mirror offers {version} now, which is older than the "
                     f"{item.version} on the drive. Try again later.")
-        if str(version).strip() == str(item.version).strip():
+        if (str(version).strip() == str(item.version).strip()
+                # The same one again is what a damaged file needs.
+                and not item.damaged and not self.inventory_mgr.size_problem(item)):
             return f"The mirror offers {version} now, which is on the drive already."
         return ""
 
@@ -378,9 +381,7 @@ class Transfers:
         place, dcard = -1, self.download_cards.pop(ck, None)
         if dcard:
             place = self.download_layout.indexOf(dcard)
-            self.download_layout.removeWidget(dcard)
-            dcard.hide()
-            dcard.deleteLater()
+            take_away(dcard, self.download_layout)
         self._sync_downloads_heading()
         return place
 
@@ -426,6 +427,7 @@ class Transfers:
             self._on_space_slot(ck, token, task, plan)
 
     def _start(self, ck: str, task: DownloadTask, needed: int):
+        self._stop_verifying_file(task.dest_path)
         self.active_tasks[ck] = task
         self.queue.attach(ck, task)
         if needed:

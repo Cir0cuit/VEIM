@@ -75,7 +75,8 @@ def test_a_page_never_loses_a_button_at_the_smallest_size(installed, qapp, monke
         if button.isVisible():
             right = button.mapTo(lib, button.rect().topRight()).x()
             assert right <= page.right() - 20, button.text()
-            assert button.width() >= button.minimumSizeHint().width(), button.text()
+            if button.text():       # the dots of More are never cut
+                assert button.width() >= button.minimumSizeHint().width(), button.text()
     assert card.status.isHidden() and card.btn_update.text() == "Try Again"
     assert "with-a-long-version" in card.btn_update.toolTip()
     assert card.title.width() > 200, "no room left for what the row is about"

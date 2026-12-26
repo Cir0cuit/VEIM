@@ -73,7 +73,17 @@ def online(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def shown(monkeypatch):
+def no_checksum_looked_up(monkeypatch):
+    """Verifying an ISO nothing is known about asks no mirror."""
+    try:
+        from src.ui import verifier
+    except ImportError:
+        return
+    monkeypatch.setattr(verifier, "look_up", lambda job: verifier.Verdict())
+
+
+@pytest.fixture(autouse=True)
+def folders_shown(monkeypatch):
     """No file manager opens. What one was asked to show is in the list."""
     from src.core import browser
     asked = []

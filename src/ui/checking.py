@@ -64,9 +64,10 @@ class Checking:
         if busy and self.btn_check_all.isVisible():
             # Hold the width so the shorter label does not shift the header.
             self.btn_check_all.setMinimumWidth(self.btn_check_all.width())
-        self.btn_check_all.setText(CHECK_ALL_BUSY_TEXT if busy else CHECK_ALL_TEXT)
-        self.btn_check_all.setEnabled(
-            not busy and any(not c.retired for c in self.cards.values()))
+        with self._check_focus.kept([self.btn_check_all]):
+            self.btn_check_all.setText(CHECK_ALL_BUSY_TEXT if busy else CHECK_ALL_TEXT)
+            self.btn_check_all.setEnabled(
+                not busy and any(not c.retired for c in self.cards.values()))
 
     # -- answers -----------------------------------------------------------------
 

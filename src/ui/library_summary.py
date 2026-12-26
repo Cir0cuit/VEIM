@@ -41,6 +41,8 @@ def summary(cards: Iterable[DistroCard], count: int, asked: int = 0, pending: in
             bits.append(f"{failed} could not be checked")
     elif cards and all(c.is_up_to_date for c in cards):
         bits.append("all up to date")
+    elif cards and all(c.is_up_to_date or c.passed_over for c in cards):
+        bits.append("nothing to update")        # but for those kept or skipped
     # The oldest of them: the others are at least as good.
     times = [c.checked_at for c in idle if c.checked_at]
     age = ago(time.time() - min(times)) if times else ""

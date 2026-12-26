@@ -9,7 +9,7 @@ import requests
 pytest.importorskip("PySide6")
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
-from PySide6.QtGui import QKeyEvent, QWheelEvent
+from PySide6.QtGui import QKeyEvent, QMouseEvent, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel, QProgressBar, QPushButton, QVBoxLayout, QWidget
 
@@ -248,7 +248,8 @@ def test_a_cut_line_is_whole_in_its_tooltip(qapp):
     line.hint = "a hint"
     line.resize(80, 20)
     line.setText("x" * 200)
-    assert line.text() == line.toolTip() == line.accessibleName() == "x" * 200
+    assert line.text() == line.accessibleName() == "x" * 200
+    assert line.toolTip() == "x" * 200 + "\na hint"
     line.setText("x")
     assert line.toolTip() == "a hint"
 
@@ -647,7 +648,12 @@ def test_pressing_an_isos_block_names_it(qapp):
     assert clicked == ["a::", "b::"]
 
     def cursor(x):
-        QTest.mouseMove(drive_map, QPoint(x, 10))
+        # Not by QTest.mouseMove(), which another window left at that place
+        # by an earlier test can take.
+        at = QPointF(x, 10)
+        QApplication.sendEvent(drive_map, QMouseEvent(
+            QEvent.Type.MouseMove, at, drive_map.mapToGlobal(at), Qt.MouseButton.NoButton,
+            Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier))
         return drive_map.cursor().shape()
     assert cursor(100) == Qt.CursorShape.PointingHandCursor
     assert cursor(590) == Qt.CursorShape.ArrowCursor, "free space does nothing"

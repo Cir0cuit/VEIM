@@ -42,9 +42,13 @@ class DownloadingCard(Row):
         self.begin_download()
 
     def _offer(self, start: str = "", pause: bool = False):
+        had_focus = self.btn_pause.hasFocus()
         self.btn_start.setText(start)
         self.btn_start.setVisible(bool(start))
         self.btn_pause.setVisible(pause)
+        if had_focus and start:
+            # Not on to Cancel, which would discard what has arrived.
+            self.btn_start.setFocus()
 
     def set_waiting(self, text: str):
         restyle(self, "row")
@@ -68,11 +72,7 @@ class DownloadingCard(Row):
 
     def pause(self, text: str, percent: int):
         restyle(self, "row")
-        had_focus = self.btn_pause.hasFocus()
         self._offer(start="Resume")
-        if had_focus:
-            # Not on to Cancel, which would discard what has arrived.
-            self.btn_start.setFocus()
         self.progress.setRange(0, 100)
         self.progress.setValue(percent)
         self.meta.setText(text)

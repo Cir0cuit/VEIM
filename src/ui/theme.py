@@ -409,6 +409,9 @@ def generate_stylesheet(c: ThemeColors) -> str:
         background-color: {c.bg_card_hover};
         color: {c.accent};
     }}
+    QMenu::item:disabled {{
+        color: {c.text_muted};
+    }}
     QMenu::separator {{
         height: 1px;
         background-color: {c.border};
@@ -689,6 +692,22 @@ def _component_stylesheet(c: ThemeColors) -> str:
     QPushButton#quietBtn, QPushButton#subtleDanger {{
         color: {c.text_secondary};
         padding: 7px 10px;
+    }}
+    /* Room for three dots, which is all it shows. */
+    QPushButton#moreBtn, QPushButton#moreGhostBtn {{
+        background-color: transparent;
+        border: 1px solid transparent;
+        border-radius: 8px;
+        padding: 0;
+    }}
+    QPushButton#moreGhostBtn {{
+        border-color: {c.border};
+    }}
+    QPushButton#moreBtn:hover, QPushButton#moreGhostBtn:hover {{
+        background-color: {c.bg_card_hover};
+    }}
+    QPushButton#moreGhostBtn:hover, QPushButton#moreBtn:focus, QPushButton#moreGhostBtn:focus {{
+        border-color: {c.border_focus};
     }}
     QPushButton#quietBtn:hover {{
         background-color: {c.bg_card_hover};

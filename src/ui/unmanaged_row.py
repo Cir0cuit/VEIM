@@ -6,10 +6,12 @@ no way to name one in the boot menu or delete it, and nothing at all for a
 .efi or anything outside Managed_ISOs.
 """
 import os
-from typing import Callable
+from typing import Callable, Optional
+
+from PySide6.QtWidgets import QMenu
 
 from src.core.inventory import UnmanagedImage
-from src.ui.components import Row, make_button
+from src.ui.components import MoreButton, Row, make_button, pop_up
 from src.ui.distro_card import human_size
 
 ImageAction = Callable[[UnmanagedImage], None]
@@ -24,7 +26,7 @@ class UnmanagedRow(Row):
 
     def __init__(self, image: UnmanagedImage, adoptable: bool,
                  on_adopt: ImageAction, on_rename: ImageAction, on_delete: ImageAction,
-                 parent=None):
+                 menu_for: Optional[Callable[[UnmanagedImage], QMenu]] = None, parent=None):
         super().__init__(parent, elide_meta=True)
 
         self.btn_adopt = make_button("Adopt", "tonal", lambda: on_adopt(self.image))
@@ -41,7 +43,19 @@ class UnmanagedRow(Row):
         self.btn_delete.setToolTip("Delete the file from the drive")
         self.add_action(self.btn_delete)
 
+        self._menu_for = menu_for
+        self.btn_more = MoreButton(self.build_menu)
+        self.btn_more.setVisible(menu_for is not None)
+        self.add_action(self.btn_more)
+
         self.set_image(image, adoptable)
+
+    def build_menu(self) -> QMenu:
+        return self._menu_for(self.image) if self._menu_for else QMenu(self)
+
+    def contextMenuEvent(self, event):
+        if self._menu_for:
+            pop_up(self.build_menu(), event.globalPos())
 
     def set_image(self, image: UnmanagedImage, adoptable: bool, menu_problem: str = "",
                   locked: bool = False):
