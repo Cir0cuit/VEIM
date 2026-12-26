@@ -41,6 +41,12 @@ jobs:
           fi
           echo "version=$declared" >>"$GITHUB_OUTPUT"
 
+  # The whole suite, on every system, for exactly what is tagged.
+  tests:
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
   build:
     needs: version
     strategy:
@@ -69,7 +75,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install dependencies
-        run: pip install -r requirements.txt pyinstaller==6.22.3
+        run: pip install -r requirements.txt pyinstaller -c packaging/constraints.txt
 
       # PyInstaller bundles the libraries Qt's xcb plugin links against only
       # when it finds them on the build host; a missing one is skipped with a
@@ -85,6 +91,28 @@ jobs:
 
       - name: Build the bundle
         run: pyinstaller --noconfirm --clean packaging/veim.spec
+
+      # A module, plugin or asset the bundle lacks shows only when it runs. This
+      # builds every screen, offscreen, and ends with 0 or 1; a hang is a failure.
+      - name: Start the bundle (Windows)
+        if: matrix.target == 'windows'
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          # A windowed program: PowerShell waits for one only when told to.
+          $test = Start-Process dist\VEIM\VEIM.exe -ArgumentList --self-test -Wait -PassThru
+          Get-Content "$env:LOCALAPPDATA\VEIM\veim.log"
+          if ($test.ExitCode -ne 0) { throw "the self-test failed with $($test.ExitCode)" }
+
+      - name: Start the bundle (Linux)
+        if: matrix.target == 'linux'
+        timeout-minutes: 5
+        run: dist/VEIM/VEIM --self-test
+
+      - name: Start the bundle (macOS)
+        if: startsWith(matrix.target, 'macos')
+        timeout-minutes: 5
+        run: dist/VEIM.app/Contents/MacOS/VEIM --self-test
 
       # --- Windows: an Inno Setup installer, plus a portable zip -----------
       - name: Build the Windows installer
@@ -135,7 +163,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: [version, build]
+    needs: [version, tests, build]
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     steps:

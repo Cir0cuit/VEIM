@@ -1,0 +1,33 @@
+# The exact versions a release is built with, for release.yml:
+#
+#   pip install -r requirements.txt pyinstaller -c packaging/constraints.txt
+#
+# A new PySide6 can raise the oldest macOS, Windows or glibc VEIM starts on, so
+# which one a release carries is decided here. Its macOS wheels are tagged with
+# the version they need, and veim.spec puts that in the app: 14.0 for 6.12.1.
+#
+# To move on: raise the versions, run the Release workflow by hand, which builds
+# and starts all four bundles without publishing them, and commit.
+PySide6==6.12.1
+PySide6_Addons==6.12.1
+PySide6_Essentials==6.12.1
+PySide6_Pdf==6.12.1.140
+PySide6_WebEngine==6.12.1.140
+shiboken6==6.12.1
+
+requests==2.34.2
+certifi==2026.11.20
+charset-normalizer==3.5.3
+idna==3.22
+urllib3==2.8.1
+
+pyinstaller==6.22.3
+pyinstaller-hooks-contrib==2026.11
+altgraph==0.17.5
+packaging==26.4
+setuptools==84.2.1
+# Windows
+pefile==2024.8.26
+pywin32-ctypes==0.2.3
+# macOS
+macholib==1.16.4

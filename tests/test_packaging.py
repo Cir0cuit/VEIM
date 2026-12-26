@@ -4,6 +4,7 @@ Neither is exercised by running the app, so nothing else notices when one of
 them rots — and a broken build is only discovered at tag time, when it is most
 expensive.
 """
+import importlib.util
 import os
 import re
 
@@ -164,7 +165,82 @@ def test_runtime_writes_go_somewhere_writable():
     assert paths.user_data_dir().endswith("VEIM")
 
 
+# --- what the bundle says about itself --------------------------------------
+
+@pytest.fixture
+def bundle_info():
+    path = os.path.join(PACKAGING, "bundle_info.py")
+    spec = importlib.util.spec_from_file_location("veim_bundle_info", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_a_bundle_carries_the_version(bundle_info):
+    """Without it Finder shows 0.0.0 and Explorer's Details tab is empty."""
+    from src import __version__
+    assert bundle_info.app_version() == __version__
+
+    spec = read(PACKAGING, "veim.spec")
+    assert "version=bundle_info.windows_version_info(VERSION)" in spec
+    assert "version=VERSION," in spec and '"CFBundleVersion": VERSION' in spec
+
+
+def test_the_oldest_macos_is_the_one_qts_wheel_names(bundle_info):
+    wheel = ("Wheel-Version: 1.0\nRoot-Is-Purelib: false\n"
+             "Tag: cp310-abi3-macosx_14_0_universal2\n")
+    assert bundle_info.macos_minimum(wheel) == "14.0"
+    assert bundle_info.macos_minimum("Tag: cp310-abi3-macosx_12_0_universal2\n") == "12.0"
+    assert bundle_info.macos_minimum(wheel + "Tag: cp310-abi3-macosx_9_3_arm64\n") == "9.3"
+    with pytest.raises(SystemExit):
+        bundle_info.macos_minimum("Tag: cp310-abi3-win_amd64\n")
+
+    assert '"LSMinimumSystemVersion": bundle_info.macos_minimum()' in read(PACKAGING, "veim.spec")
+
+
+def test_the_installer_clears_out_the_previous_version():
+    installer = read(PACKAGING, "windows", "veim.iss")
+    cleared = installer.split("[InstallDelete]")[1].split("[Files]")[0]
+    assert r'Name: "{app}\_internal"' in cleared
+    assert "localappdata" not in cleared, "what the user has saved stays"
+
+
 # --- the release pipeline ---------------------------------------------------
+
+def test_a_release_is_built_with_exactly_the_versions_named():
+    """An unpinned PySide6 can raise the oldest system VEIM starts on."""
+    assert "-c packaging/constraints.txt" in read(WORKFLOW)
+    pinned = dict(re.findall(r"^([\w-]+)==(\S+)$", read(PACKAGING, "constraints.txt"), re.M))
+    needed = re.findall(r"^([\w-]+)", read(ROOT, "requirements.txt"), re.M)
+    for name in [*needed, "PySide6_Essentials", "PySide6_Addons", "shiboken6", "pyinstaller"]:
+        assert name in pinned, name
+
+
+def test_nothing_is_published_untested():
+    """The suite has passed, and each bundle was started before it was wrapped."""
+    workflow = read(WORKFLOW)
+    publish = workflow.split("\n  publish:")[1]
+    needs = re.search(r"needs: \[(.*)\]", publish).group(1).split(", ")
+    assert {"tests", "build"} <= set(needs)
+    assert "uses: ./.github/workflows/ci.yml" in workflow
+    assert "workflow_call:" in read(ROOT, ".github", "workflows", "ci.yml")
+
+    build = workflow.split("\n  build:")[1].split("\n  publish:")[0]
+    for system in ("Windows", "Linux", "macOS"):
+        step = build.split(f"Start the bundle ({system})")[1].split("- name:")[0]
+        assert "--self-test" in step, system
+    assert build.rindex("--self-test") < build.index("Build the Windows installer")
+
+
+def test_the_files_offered_for_download_are_the_ones_built():
+    """app_update names each file; a release that names it otherwise is offered
+    without a download."""
+    from src.core import app_update
+    built = read(WORKFLOW) + read(PACKAGING, "windows", "veim.iss") + \
+        read(PACKAGING, "linux", "build-appimage.sh") + read(PACKAGING, "macos", "build-dmg.sh")
+    named = read(app_update.__file__)
+    for ending in ("-windows-setup", "-windows-portable.zip", "-x86_64.AppImage", "-macos-"):
+        assert ending in built and ending in named, ending
 
 def test_every_packaging_script_referenced_by_the_workflow_exists():
     workflow = read(WORKFLOW)
