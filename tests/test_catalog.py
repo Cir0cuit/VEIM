@@ -558,7 +558,23 @@ def test_a_deep_folder_leaves_the_answers_in_reach(adoption):
 
 def test_return_applies_the_adoption_dialog(adoption):
     row = adoption.rows[0]
+    assert adoption.focusWidget() is adoption.btn_apply
     row.btn_adopt.setFocus()
     QTest.keyClick(row.btn_adopt, Qt.Key.Key_Return)
     assert not row.btn_adopt.isChecked()
     assert adoption.result() == AdoptDialog.DialogCode.Accepted
+
+
+def test_return_on_cancel_discards_the_answers(adoption):
+    adoption.rows[0].btn_adopt.setChecked(True)
+    adoption.btn_cancel.setFocus()
+    QTest.keyClick(adoption.btn_cancel, Qt.Key.Key_Return)
+    assert not adoption.isVisible()
+    assert adoption.result() == AdoptDialog.DialogCode.Rejected
+
+
+def test_return_on_adopt_all_leaves_the_dialog_open(adoption):
+    adoption.btn_all.setFocus()
+    QTest.keyClick(adoption.btn_all, Qt.Key.Key_Return)
+    assert adoption.isVisible()
+    assert adoption.rows[0].btn_adopt.isChecked()

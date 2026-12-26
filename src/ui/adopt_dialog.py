@@ -58,6 +58,9 @@ class CandidateRow(Row):
         btn.setCheckable(True)
         btn.setCursor(Qt.CursorShape.PointingHandCursor)
         btn.setToolTip(tip)
+        # In a dialog every button is Return's by default, the first one
+        # first: that was a toggle on the first row. Return there applies.
+        btn.setAutoDefault(False)
         self.add_action(btn)
         return btn
 
@@ -142,10 +145,7 @@ class AdoptDialog(QDialog):
         actions.addWidget(self.btn_apply)
         root.addLayout(actions)
 
-        # In a dialog every button is Return's by default, the first one
-        # first: that was a toggle on the first row.
-        for btn in self.findChildren(QPushButton):
-            btn.setAutoDefault(False)
+        # Return's, unless one of the other two has the focus.
         self.btn_apply.setDefault(True)
         self.btn_apply.setFocus()
 
