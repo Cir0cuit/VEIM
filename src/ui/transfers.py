@@ -13,7 +13,6 @@ from PySide6.QtWidgets import QMessageBox
 
 from src.core.downloader import (
     DownloadTask, describe_failure, free_for_download, probe_size, reserve, too_large_for)
-from src.core.definitions import registry
 from src.core.inventory import MANAGED_DIRNAME
 from src.core.logger import log
 from src.core.recipe_base import DistroRecipe, ScrapeError, is_older
@@ -23,6 +22,7 @@ from src.ui.download_queue import DownloadQueue
 from src.ui.downloading_card import DownloadingCard
 from src.ui.editions import catalog_name, offered
 from src.ui.explain import explain_lookup
+from src.ui.unfinished import amount
 
 DISCONNECTED = "The drive was disconnected. Plug it back in and try again."
 
@@ -161,9 +161,11 @@ class Transfers:
                 self._enqueue(recipe, item.flavor_id, ck, unattended=True)
 
     def _enqueue(self, recipe: DistroRecipe, flavor_id: str, ck: str, unattended: bool = False):
-        # A failed attempt stays on screen until dismissed. Asking again is a
-        # retry, and used to be swallowed because that row still held the key.
-        self._remove_download_card(ck)
+        # A failed or paused attempt stays on screen. Asking again goes on with
+        # it, and used to be swallowed because that row still held the key.
+        place = self._remove_download_card(ck)
+        self._paused.pop(ck, None)
+        self._kept_paths.pop(ck, None)
 
         item = self.inventory_mgr.items.get(ck)
         self._replaces[ck] = item.filename if item else ""
@@ -180,7 +182,8 @@ class Transfers:
         else:
             # Named as its row will be once it lands: "Ubuntu Desktop", not
             # "Ubuntu (Ubuntu Desktop)".
-            self._add_download_card(recipe, flavor_id, ck)
+            self._add_download_card(recipe, flavor_id, ck, place)
+        self._refresh_leftovers()       # it goes on with one of them, perhaps
 
         self.queue.add(ck, lambda: self._begin(recipe, flavor_id, ck, token),
                        expected=item.size_bytes if item else 0, unattended=unattended)
@@ -311,35 +314,42 @@ class Transfers:
     def _updating_row(self, ck: str) -> Optional[DistroCard]:
         """The installed row showing this transfer, if it is shown on one."""
         row = self.cards.get(ck)
-        return row if row is not None and row.is_downloading else None
+        return row if row is not None and (row.is_downloading or row.is_paused) else None
 
     def _row_of(self, ck: str) -> Union[None, DistroCard, DownloadingCard]:
         """Where this transfer is shown."""
         return self.download_cards.get(ck) or self._updating_row(ck)
 
     def _add_download_card(self, recipe: DistroRecipe, flavor_id: str,
-                           ck: str) -> DownloadingCard:
+                           ck: str, place: int = -1) -> DownloadingCard:
         card = DownloadingCard(
             key=recipe.key,
             distro_name=catalog_name(recipe, flavor_id),
             flavor_name="",
             on_cancel=lambda: self._cancel_download(ck),
+            on_pause=lambda: self._pause_download(ck),
+            on_start=lambda: self._on_catalog_install_request(recipe, flavor_id, ck=ck),
         )
         self.download_cards[ck] = card
-        self.download_layout.addWidget(card)
-        self.lbl_downloads.show()
+        self.download_layout.insertWidget(place, card)
+        self._sync_downloads_heading()
         self.empty_container.hide()
         self.scroll.show()
         return card
 
-    def _remove_download_card(self, ck: str):
-        dcard = self.download_cards.pop(ck, None)
+    def _remove_download_card(self, ck: str) -> int:
+        """Returns where it was, -1 when there was none."""
+        place, dcard = -1, self.download_cards.pop(ck, None)
         if dcard:
+            place = self.download_layout.indexOf(dcard)
             self.download_layout.removeWidget(dcard)
             dcard.hide()
             dcard.deleteLater()
-        if not self.download_cards:
-            self.lbl_downloads.hide()
+        self._sync_downloads_heading()
+        return place
+
+    def _sync_downloads_heading(self):
+        self.lbl_downloads.setVisible(bool(self.download_cards or self.leftovers.rows))
 
     def _may_start(self, ck: str, token: object, task: DownloadTask) -> bool:
         """Whether this transfer is still wanted and possible. When it is
@@ -387,6 +397,9 @@ class Transfers:
             reserve(task, needed)
 
         self._threads[task] = self._replaces.get(ck, "")
+        row = self._row_of(ck)
+        if row is not None:
+            row.begin_transfer()
 
         def _completed(success: bool, msg: str):
             with self._ends:
@@ -420,28 +433,28 @@ class Transfers:
         """The transfer is over without an image."""
         if self._closed:
             return
+        target, task = self.download_targets.pop(ck, None), self.active_tasks.get(ck)
         self._let_go_of(ck)
+        kept = self._kept(target, task)
+        told = err_msg
+        if kept is not None:
+            self._kept_paths[ck] = kept.path
+            told = f"{err_msg} {amount(kept.size_bytes, kept.total_bytes)} kept."
 
         dcard = self.download_cards.get(ck)
         if dcard:
-            dcard.show_error(err_msg)
+            dcard.show_error(told)
         row = self._updating_row(ck)
         if row:
-            row.end_download(False, err_msg)
+            row.end_download(False, told)
             self._refresh_subtitle()
 
-        target = self.download_targets.pop(ck, None)
         if target:
             self.download_ended.emit(target[0], target[1], False, err_msg)
-        gone = self._forget_reclaimed(ck)
-        if gone or self.inventory_mgr.unreadable:
+        self._forget_reclaimed(ck, told)
+        if self.inventory_mgr.unreadable:
             self._refresh_rows()
-        recipe = registry().get_recipe(target[0]) if target else None
-        if gone and recipe and ck not in self.cards:
-            # Its row went with its record, and must not take the reason along.
-            self._add_download_card(recipe, target[1], ck).show_error(
-                f"{err_msg} The old ISO had been deleted to make room, so {gone} is no "
-                "longer on the drive.")
+        self._refresh_leftovers()
         self.queue.end(ck, download_queue.FAILED)
 
     def _let_go_of(self, ck: str):
@@ -519,7 +532,9 @@ class Transfers:
             return
 
         self._let_go_of(ck)
+        self._paused.pop(ck, None)      # when the pause came too late
         self._reclaimed.discard(ck)
+        self._discard_outdated(task)
         row = self._updating_row(ck)
         self._remove_download_card(ck)
         if row:
@@ -549,7 +564,7 @@ class Transfers:
     def _cancel_download(self, ck: str):
         # One still in line has no task: what an earlier attempt left on the
         # drive is not discarded by calling this one off.
-        task = self.active_tasks.get(ck)
+        task = self.active_tasks.get(ck) or self._paused.pop(ck, None)
         if task:
             task.cancel()
             if not task.is_cancelled:
@@ -560,6 +575,9 @@ class Transfers:
         if target:
             # Without a message: the user knows, and it is not a failure.
             self.download_ended.emit(target[0], target[1], False, "")
+        if ck in self._kept_paths:
+            # Of a failed one. It is told about again when the drive is opened.
+            self._dismissed.add(self._kept_paths.pop(ck))
         self._remove_download_card(ck)
         row = self._updating_row(ck)
         if row:

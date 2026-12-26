@@ -1,0 +1,220 @@
+"""Downloads that stopped part of the way: paused, failed, or left on the drive
+by a VEIM that was closed. What had arrived is kept, and starting the download
+again goes on from there.
+"""
+import os
+import time
+from dataclasses import dataclass
+from typing import Callable, Dict, List, Optional, Set, Tuple
+
+from PySide6.QtWidgets import QProgressBar, QVBoxLayout
+
+from src.core.definitions import identify
+from src.core.downloader import DownloadTask, Partial, discard_partial, find_partials
+from src.core.inventory import SETTLE_SECONDS
+from src.core.logger import log
+from src.core.recipe_base import is_older
+from src.ui.components import Row, make_button
+from src.ui.download_queue import GONE
+from src.ui.editions import catalog_name, offered
+
+
+def amount(done: int, total: int = 0) -> str:
+    """"3.1 of 4.9 GB", or what has arrived alone when the size is unknown."""
+    gb = 1024 ** 3
+    unit, name, digits = (gb, "GB", 1) if max(done, total) >= gb else (1024 ** 2, "MB", 0)
+    if total <= 0:
+        return f"{done / unit:.{digits}f} {name}"
+    return f"{done / unit:.{digits}f} of {total / unit:.{digits}f} {name}"
+
+
+def percent(done: int, total: int) -> int:
+    return min(100, int(done / total * 100)) if total > 0 else 0
+
+
+def how_far(word: str, done: int, total: int) -> str:
+    """"Paused at 63%  ·  3.1 of 4.9 GB"."""
+    if total <= 0:
+        return f"{word}  ·  {amount(done)}"
+    return f"{word} at {percent(done, total)}%  ·  {amount(done, total)}"
+
+
+@dataclass(frozen=True)
+class Leftover:
+    """A partial file on the drive, and the edition it belongs to."""
+    partial: Partial
+    key: str = ""               # "" when that cannot be told
+    flavor_id: str = ""
+    name: str = ""
+
+    @property
+    def edition(self) -> Tuple[str, str]:
+        return self.key, self.flavor_id
+
+
+def find_leftovers(folder: str) -> List[Leftover]:
+    """What is there to go on with, or to discard."""
+    found = []
+    for partial in find_partials(folder):
+        key, flavor_id = partial.key, partial.flavor_id
+        if not key:
+            # From a VEIM that wrote nothing down beside it - or a browser's,
+            # which is not to be offered while it is still being written.
+            try:
+                if time.time() - os.path.getmtime(partial.path) < SETTLE_SECONDS:
+                    continue
+            except OSError:
+                continue
+            identity = identify(partial.filename)
+            if identity is not None:
+                key, flavor_id = identity.key, identity.flavor_id
+        recipe = offered(key, flavor_id) if key else None
+        name = catalog_name(recipe, flavor_id) if recipe else partial.display_name
+        found.append(Leftover(partial, key, flavor_id, name or partial.filename))
+    return found
+
+
+class LeftoverRow(Row):
+    """A download that was under way when VEIM last let go of the drive."""
+
+    def __init__(self, leftover: Leftover, on_resume: Callable[[Leftover], None],
+                 on_discard: Callable[[Leftover], None], parent=None):
+        super().__init__(parent)
+        self.leftover = leftover
+        self.icon.set_distro(leftover.key)
+        if self.icon.pixmap().isNull():
+            self.icon.setText("ISO")
+        partial = leftover.partial
+        self.title.setText(leftover.name)
+        bits = [how_far("Interrupted", partial.size_bytes, partial.total_bytes)]
+        if partial.version:
+            bits.append(f"Version {partial.version}")
+        self.meta.hint = partial.filename
+        self.meta.setText("  ·  ".join(bits))
+
+        self.progress = QProgressBar()
+        self.progress.setTextVisible(False)
+        self.progress.setFixedHeight(6)
+        self.progress.setRange(0, 100)
+        self.progress.setValue(percent(partial.size_bytes, partial.total_bytes))
+        self.progress.setVisible(partial.total_bytes > 0)
+        self.text_col.addWidget(self.progress)
+
+        self.btn_resume = make_button("Resume", "tonal", lambda: on_resume(leftover))
+        self.btn_resume.setToolTip("Go on from where it stopped, or fetch the newer release "
+                                   "if there is one")
+        self.btn_resume.setVisible(offered(leftover.key, leftover.flavor_id) is not None)
+        self.add_action(self.btn_resume)
+        self.btn_discard = make_button("Discard", "danger", lambda: on_discard(leftover))
+        self.btn_discard.setToolTip("Delete what has arrived so far from the drive")
+        self.add_action(self.btn_discard)
+
+
+class Leftovers:
+    """The rows of what was found on the drive, in a layout of their own."""
+
+    def __init__(self, layout: QVBoxLayout, on_resume: Callable[[Leftover], None],
+                 on_discard: Callable[[Leftover], None]):
+        self._layout = layout
+        self._on_resume, self._on_discard = on_resume, on_discard
+        self.rows: Dict[str, LeftoverRow] = {}      # by the path of the partial file
+
+    def show(self, leftovers: List[Leftover]):
+        wanted = {found.partial.path: found for found in leftovers}
+        for path, row in list(self.rows.items()):
+            if wanted.get(path) != row.leftover:
+                del self.rows[path]
+                self._layout.removeWidget(row)
+                row.hide()
+                row.deleteLater()
+        for index, (path, found) in enumerate(wanted.items()):
+            if path not in self.rows:
+                self.rows[path] = LeftoverRow(found, self._on_resume, self._on_discard)
+                self._layout.insertWidget(index, self.rows[path])
+
+
+class Unfinished:
+    """The part of DashboardView that stops downloads and goes on with them.
+    Apart only to be read apart, as Transfers is."""
+
+    def _pause_download(self, ck: str):
+        task, row = self.active_tasks.get(ck), self._row_of(ck)
+        if task is None or row is None:
+            return
+        task.stop()
+        if not task.is_stopped:
+            return              # too late: it is on the drive, and about to be recorded
+        self._let_go_of(ck)
+        self._paused[ck] = task
+        row.pause(how_far("Paused", task.downloaded_bytes, task.total_bytes),
+                  percent(task.downloaded_bytes, task.total_bytes))
+        target = self.download_targets.pop(ck, None)
+        if target:
+            self.download_ended.emit(target[0], target[1], False, "")
+        self._refresh_rows()
+        self.queue.end(ck, GONE)
+
+    def _kept(self, target: Optional[Tuple[str, str]],
+              task: Optional[DownloadTask]) -> Optional[Partial]:
+        """What a download that has just failed left to go on with."""
+        if self.away:
+            return None
+        found = find_leftovers(self.inventory_mgr.managed_dir)
+        if task is not None:
+            found = [f for f in found if f.partial.path == task.part_path]
+        else:
+            # It never got as far as a file: that of an earlier attempt.
+            found = [f for f in found if f.edition == target]
+        return max((f.partial for f in found), key=lambda p: p.size_bytes, default=None)
+
+    def _spoken_for(self) -> Set[str]:
+        """Partial files a row already tells about, or was told not to."""
+        paths = set(self._dismissed)
+        paths |= {task.part_path for task in self._paused.values()}
+        for ck, path in self._kept_paths.items():
+            card = self.cards.get(ck)
+            if ck in self.download_cards or card is not None and card.error:
+                paths.add(path)
+        return paths
+
+    def _refresh_leftovers(self):
+        """List the partial files no transfer of this window accounts for."""
+        if not self.away:
+            paths, busy = self._spoken_for(), self._busy_editions()
+            self.leftovers.show([
+                found for found in find_leftovers(self.inventory_mgr.managed_dir)
+                if found.partial.path not in paths and found.edition not in busy])
+        self._sync_downloads_heading()
+
+    def _resume_leftover(self, leftover: Leftover):
+        recipe = offered(leftover.key, leftover.flavor_id)
+        if recipe is None:
+            return
+        # An update goes on on the row of the ISO it replaces.
+        ck = next((ck for ck, item in self.inventory_mgr.items.items()
+                   if (item.key, item.flavor_id) == leftover.edition), "")
+        self._on_catalog_install_request(recipe, leftover.flavor_id, ck=ck)
+
+    def _discard_leftover(self, leftover: Leftover):
+        if not self._drive_is_there():
+            return
+        error = discard_partial(leftover.partial)
+        self._refresh_rows()
+        self._say("Could not discard", error)
+
+    def _discard_outdated(self, task: DownloadTask):
+        """A release has arrived: what older attempts at the same edition left
+        is of no use to anybody. Only what VEIM is known to have written."""
+        about = getattr(task, "about", None) or {}
+        if not about.get("key"):
+            return
+        paused = {t.part_path for t in self._paused.values()}
+        for partial in find_partials(self.inventory_mgr.managed_dir):
+            if ((partial.key, partial.flavor_id) == (about["key"], about.get("flavor_id"))
+                    and partial.path not in paused
+                    and not is_older(about.get("version", ""), partial.version)):
+                error = discard_partial(partial)
+                if error:
+                    log.warning(error)
+                else:
+                    log.info(f"Discarded {partial.path}: {about.get('version')} has arrived")

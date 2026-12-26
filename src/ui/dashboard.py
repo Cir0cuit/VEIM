@@ -33,6 +33,7 @@ from src.ui.making_room import MakingRoom
 from src.ui.notices import NoticeBoard
 from src.ui.section_header import SectionHeader
 from src.ui.transfers import Transfers
+from src.ui.unfinished import Leftovers, Unfinished
 from src.ui.unmanaged_row import UnmanagedRow
 
 
@@ -66,7 +67,7 @@ STOP_SECONDS = 3.0
 CANCEL_SECONDS = 25.0
 
 
-class DashboardView(Transfers, MakingRoom, QWidget):
+class DashboardView(Transfers, MakingRoom, Unfinished, QWidget):
     """Library page: new downloads on top, installed ISOs below.
 
     A transfer that replaces an ISO already on the drive is shown on that ISO's
@@ -134,6 +135,13 @@ class DashboardView(Transfers, MakingRoom, QWidget):
         # to write), and those whose old ISO the user has said may go then.
         self._aside: Dict[str, Tuple[object, DownloadTask, int]] = {}
         self._agreed: set = set()
+        # Transfers the user has paused. They are over, and only their rows and
+        # partial files wait to be gone on with.
+        self._paused: Dict[str, DownloadTask] = {}
+        # The partial files the rows of failed ones tell about, and those of
+        # rows that were dismissed.
+        self._kept_paths: Dict[str, str] = {}
+        self._dismissed: set = set()
         # What opens a window of its own accord does so one at a time: the
         # answer to the first question about space decides what the second has
         # to ask. The others wait here.
@@ -244,6 +252,10 @@ class DashboardView(Transfers, MakingRoom, QWidget):
             return heading, rows
 
         self.lbl_downloads, self.download_layout = section("Downloads")
+        found = QVBoxLayout()
+        found.setSpacing(2)
+        body_layout.addLayout(found)
+        self.leftovers = Leftovers(found, self._resume_leftover, self._discard_leftover)
         self.lbl_installed, self.installed_layout = section("On this drive")
         self.btn_update_all = make_button("", "primary", self._handle_update_all)
         self.btn_update_all.hide()
@@ -396,8 +408,9 @@ class DashboardView(Transfers, MakingRoom, QWidget):
         self.away = False
         self.listing.reopen()
         self.inventory_mgr.load()
-        for ck in self._reclaimed - set(self.active_tasks):
-            self._forget_reclaimed(ck)      # could not be written down without it
+        for ck in self._reclaimed - set(self.active_tasks) - set(self._paused):
+            # Could not be written down without it.
+            self._forget_reclaimed(ck, self.cards[ck].error if ck in self.cards else "")
         self.refresh_installed_list()
         self._tidy_soon.start()
         self.queue.advance()
@@ -418,6 +431,7 @@ class DashboardView(Transfers, MakingRoom, QWidget):
             self._closed = True
         self._to_ask.clear()
         self._aside.clear()
+        self._paused.clear()
         self.queue.close()
         QGuiApplication.instance().applicationStateChanged.disconnect(self._on_app_state)
         for timer in (self._tidy_soon, self._tidy_later, self._ask_app_later):
@@ -442,7 +456,7 @@ class DashboardView(Transfers, MakingRoom, QWidget):
     def without_old_iso(self) -> List[str]:
         """The running updates that have deleted the ISO they replace."""
         items = self.inventory_mgr.items
-        return [items[ck].display_name for ck in self.running_downloads()
+        return [items[ck].display_name for ck in [*self.running_downloads(), *self._paused]
                 if ck in self._reclaimed and ck in items]
 
     # ------------------------------------------------------------- listing
@@ -487,6 +501,8 @@ class DashboardView(Transfers, MakingRoom, QWidget):
             card.hide()
             card.deleteLater()
             self._pending_checks.discard(ck)
+            if self._paused.pop(ck, None):
+                self._reclaimed.discard(ck)     # its partial file is listed by itself
 
         for index, (ck, it) in enumerate(records.items()):
             card = self.cards.get(ck)
@@ -497,6 +513,7 @@ class DashboardView(Transfers, MakingRoom, QWidget):
                     on_download=self._handle_single_download,
                     on_remove=self._handle_single_remove,
                     on_cancel=self._handle_single_cancel,
+                    on_pause=lambda _item, card: self._pause_download(self._key_of(card)),
                 )
                 card.on_hover = lambda over, ck=ck: self.drive_map.mark(ck if over else None)
                 self.cards[ck] = card
@@ -515,8 +532,8 @@ class DashboardView(Transfers, MakingRoom, QWidget):
             for ck, it in records.items())
         images = self._refresh_unmanaged()
 
-        has_downloads = bool(self.download_cards)
-        self.lbl_downloads.setVisible(has_downloads)
+        self._refresh_leftovers()
+        has_downloads = bool(self.download_cards or self.leftovers.rows)
         self.lbl_installed.setVisible(bool(records))
         self._refresh_empty(bool(records or has_downloads or images or not self.listing.known))
 
@@ -643,7 +660,8 @@ class DashboardView(Transfers, MakingRoom, QWidget):
         # read in one place instead of by scrolling the list.
         cards = [c for c in self.cards.values() if not c.retired]
         # An update already on its way is being taken, not waiting to be.
-        idle = [c for c in cards if not c.is_checking and not c.is_downloading]
+        idle = [c for c in cards
+                if not (c.is_checking or c.is_downloading or c.is_paused)]
         updates = sum(1 for c in idle if c.wants_update)
         failed = sum(1 for c in idle if c.check_failed)
         if any(c.is_checking for c in cards):
@@ -786,7 +804,7 @@ class DashboardView(Transfers, MakingRoom, QWidget):
         unless - an answer came back different.
         """
         for ck, card in list(self.cards.items()):
-            if card.is_downloading or card.retired:
+            if card.is_downloading or card.is_paused or card.retired:
                 continue
             # Registered first: a row with no recipe answers synchronously.
             self._pending_checks.add(ck)

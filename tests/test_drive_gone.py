@@ -108,12 +108,14 @@ def test_an_update_that_lost_its_old_iso_and_the_drive_leaves_no_row(installed, 
     lib._reclaimed.add(ARCH)
     plug.out()
     lib._on_complete_slot(ARCH, False, "The drive was disconnected.")
-    assert "no longer on the drive" in told[0][1]
     assert ARCH in lib.cards, "nothing could be written down yet"
 
     plug.back()
     installed.refresh_drive()
     assert set(lib.cards) == {DEBIAN} and lib._reclaimed == set()
+    text = lib.download_cards[ARCH].meta.text()
+    assert "The drive was disconnected." in text and "no longer on the drive" in text
+    assert told == []
 
 
 def test_leaving_a_drive_that_is_gone_asks_nothing(installed, plug, asked):

@@ -39,7 +39,7 @@ def drive(open_workspace, tmp_path, monkeypatch):
         return ws.capacity - used - downloader.reserved_bytes()
     monkeypatch.setattr(transfers, "free_for_download", free)
     for ck, version in NEW.items():
-        ws.library.cards[ck].set_status_result(version, "")
+        ws.library._on_check_slot(ck, version, "")
     return ws
 
 

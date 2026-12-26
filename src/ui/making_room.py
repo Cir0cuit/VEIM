@@ -10,6 +10,7 @@ from typing import Dict, List, Tuple, Union
 
 from PySide6.QtWidgets import QApplication
 
+from src.core.definitions import registry
 from src.core.downloader import DownloadTask
 from src.core.inventory import InventoryItem
 from src.ui import questions
@@ -152,15 +153,21 @@ class MakingRoom:
 
     # -- when it did not work out ---------------------------------------------
 
-    def _forget_reclaimed(self, ck: str) -> str:
+    def _forget_reclaimed(self, ck: str, reason: str = ""):
         """After a transfer whose old ISO was deleted up front ended without a
-        new one: the row has no file behind it any more. Returns the name of
-        what is not on the drive now, "" when that is not how it was."""
-        if ck not in self._reclaimed:
-            return ""
+        new one: there is no file behind its row any more, and the row goes.
+        The `reason` of a failure stays, among the downloads."""
         item = self.inventory_mgr.items.get(ck)
-        if item is not None:
-            self.inventory_mgr.remove_entry(ck, delete_file=False)
-        if self.inventory_mgr.present():
-            self._reclaimed.discard(ck)     # else set_away() does it, once it is back
-        return item.display_name if item is not None else ""
+        if ck not in self._reclaimed or item is None:
+            self._reclaimed.discard(ck)
+            return
+        self.inventory_mgr.remove_entry(ck, delete_file=False)
+        if not self.inventory_mgr.present():
+            return              # set_away() does it, once the drive is back
+        self._reclaimed.discard(ck)
+        self._refresh_rows()
+        recipe = registry().get_recipe(item.key)
+        if reason and recipe is not None:
+            self._add_download_card(recipe, item.flavor_id, ck).show_error(
+                f"{reason} The old ISO had been deleted to make room, so {item.display_name} "
+                "is no longer on the drive.")

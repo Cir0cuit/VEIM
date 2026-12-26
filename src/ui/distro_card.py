@@ -44,6 +44,7 @@ class DistroCard(Row):
                  on_download: Callable[[InventoryItem, "DistroCard"], None],
                  on_remove: Callable[[InventoryItem, "DistroCard"], None],
                  on_cancel: Optional[Callable[[InventoryItem, "DistroCard"], None]] = None,
+                 on_pause: Optional[Callable[[InventoryItem, "DistroCard"], None]] = None,
                  parent=None):
         super().__init__(parent)
         self.item = item
@@ -55,6 +56,9 @@ class DistroCard(Row):
         self._latest_ver = ""       # the last check's answer, "" before any
         self._checking = False
         self._downloading = False
+        self._waiting = False       # its turn has not come
+        self._can_pause = False     # a transfer runs, as opposed to a lookup
+        self._paused = False
         self._retired = False       # the catalog has no such edition any more
         self._menu_problem = ""     # why Ventoy will not list it, "" when it will
         # How the last transfer on this row ended, as (pill text, tone), and
@@ -80,6 +84,11 @@ class DistroCard(Row):
                                       lambda: on_remove(self.item, self))
         self.btn_remove.setToolTip("Stop managing this ISO, or delete it from the drive")
         self.add_action(self.btn_remove)
+
+        self.btn_pause = make_button("Pause", "ghost",
+                                     lambda: on_pause and on_pause(self.item, self))
+        self.btn_pause.setToolTip("Stop here, and keep what has arrived")
+        self.add_action(self.btn_pause)
 
         self.btn_cancel = make_button("Cancel", "danger",
                                       lambda: on_cancel and on_cancel(self.item, self))
@@ -108,6 +117,15 @@ class DistroCard(Row):
     @property
     def is_downloading(self) -> bool:
         return self._downloading
+
+    @property
+    def is_paused(self) -> bool:
+        return self._paused
+
+    @property
+    def error(self) -> str:
+        """Why its last download did not work out, "" when the row says none."""
+        return self._error
 
     @property
     def retired(self) -> bool:
@@ -153,7 +171,7 @@ class DistroCard(Row):
 
     def start_check(self, *_):
         """Show that a check is running, then ask for one."""
-        if self._checking or self._downloading or self._retired:
+        if self._checking or self._downloading or self._paused or self._retired:
             return
         self._checking = True
         self._outcome = None
@@ -173,9 +191,29 @@ class DistroCard(Row):
         self.progress.setRange(0, 100)
         self.progress.setValue(0)
         self.meta.setText(text)
+        self._waiting = True
+        self._render()
+
+    def begin_transfer(self):
+        """The release is known, and is being fetched."""
+        self._can_pause = True
+        self._render()
+
+    def pause(self, text: str, percent: int):
+        self._downloading = self._can_pause = False
+        self._paused = True
+        self.progress.setRange(0, 100)
+        self.progress.setValue(percent)
+        self.meta.setText(text)
+        had_focus = self.btn_pause.hasFocus()
+        self._render()
+        if had_focus:
+            # Not on to Cancel, which would discard what has arrived.
+            self.btn_update.setFocus()
 
     def begin_download(self):
         self._downloading = True
+        self._waiting = self._can_pause = self._paused = False
         self._outcome = None
         self._error = ""
         self.progress.setRange(0, 0)     # indeterminate until a size is known
@@ -190,7 +228,7 @@ class DistroCard(Row):
 
     def end_download(self, success: bool, msg: str = "", version: str = ""):
         """Back to an ordinary row. A cancelled transfer passes no message."""
-        self._downloading = False
+        self._downloading = self._waiting = self._can_pause = self._paused = False
         if success:
             # What was just fetched is, by definition, the latest there is; the
             # old answer described the file that has now been replaced.
@@ -204,23 +242,27 @@ class DistroCard(Row):
     # -- drawing ----------------------------------------------------------
 
     def _render(self):
-        busy = self._downloading
-        restyle(self, "rowActive" if busy else "row")
+        running, busy = self._downloading, self._downloading or self._paused
+        restyle(self, "rowActive" if running and not self._waiting else "row")
 
         self.progress.setVisible(busy)
+        self.btn_pause.setVisible(running and self._can_pause)
         self.btn_cancel.setVisible(busy)
         self.btn_check.setVisible(not busy and not self._retired)
         self.btn_check.setEnabled(not self._checking)
         # Removing the file mid-update would be undone when the transfer lands.
         self.btn_remove.setVisible(not busy)
-        self.btn_update.setVisible(not busy and not self._checking
-                                   and self.update_available)
+        self.btn_update.setVisible(self._paused or not busy and not self._checking and (
+            self.update_available or bool(self._error) and not self._retired))
 
-        if self.update_available:
-            # The reason of a failure needs the room a long version would take.
-            self.btn_update.setText("Try Again" if self._error
-                                    else f"Update to {self._latest_ver}")
-            self.btn_update.setToolTip(f"Update to {self._latest_ver}" if self._error else "")
+        update = f"Update to {self._latest_ver}" if self.update_available else ""
+        if self._paused or self._error:
+            # The rest of the line needs the room a long version would take.
+            self.btn_update.setText("Resume" if self._paused else "Try Again")
+            self.btn_update.setToolTip(update)
+        else:
+            self.btn_update.setText(update)
+            self.btn_update.setToolTip("")
 
         text, tone = ("", "neutral") if busy else self._status()
         self.status.setText(text)
@@ -233,7 +275,7 @@ class DistroCard(Row):
         self.status.setVisible(tone == "warn" and not self._error)
 
         if busy:
-            # begin_download() and update_progress() own the meta line.
+            # Whatever shows the transfer owns the meta line.
             self.meta.hint = ""
             restyle(self.meta, "rowMeta")
             self.meta.setWordWrap(False)
