@@ -229,3 +229,19 @@ def test_an_edition_that_is_gone_from_the_catalog_has_no_versions_to_keep(instal
     monkeypatch.setattr(dashboard, "offered", lambda key, flavor: None)
     installed.library._refresh_rows()
     assert entries(card_menu(installed)) == ["Show in Folder", "Verify", "Copy Download Link"]
+
+
+def test_an_image_in_the_root_when_ventoy_does_not_look_in_managed_isos(installed, tmp_path):
+    keep_image_list(tmp_path, "/other.iso")
+    config = tmp_path / "ventoy" / "ventoy.json"
+    config.write_text(json.dumps({**json.loads(config.read_text()),
+                                  "control": [{"VTOY_MAX_SEARCH_LEVEL": "0"}]}))
+    (tmp_path / "mine.iso").write_bytes(b"x")
+    lib = installed.library
+    lib.refresh_installed_list()
+    row = lib.unmanaged_rows["/mine.iso"]
+    assert "Not in the boot menu" in row.meta.fullText()
+    assert "Add to Boot Menu" in entries(row.build_menu())
+    # For these the page says it once, and being in that list would not help.
+    assert "boot menu" not in lib.cards[ARCH].meta.text()
+    assert "Add to Boot Menu" not in entries(card_menu(installed))

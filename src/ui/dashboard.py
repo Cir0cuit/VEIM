@@ -694,7 +694,9 @@ class DashboardView(Transfers, MakingRoom, Unfinished, Checking, Verifying, Arra
     def _menu_problem(self, path: str) -> str:
         """Why this one image is not in the boot menu. When that goes for all
         of Managed_ISOs, the page says it once instead."""
-        return "" if self._folder_problem() else self.inventory_mgr.menu_problem(path)
+        if path.startswith(f"/{MANAGED_DIRNAME}/") and self._folder_problem():
+            return ""
+        return self.inventory_mgr.menu_problem(path)
 
     def _follow_catalog_names(self):
         """Give each row the name the catalog has for its edition now.

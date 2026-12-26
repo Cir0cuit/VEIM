@@ -89,7 +89,9 @@ class RowActions:
     def _can_be_listed(self, path: str) -> bool:
         """Whether all that keeps it out of the boot menu is the user's own
         list, which it can be added to."""
-        return not self._folder_problem() and self.inventory_mgr.unlisted(path)
+        folder = path.rsplit("/", 1)[0]
+        return (not self.inventory_mgr.ventoy_config.folder_problem(folder)
+                and self.inventory_mgr.unlisted(path))
 
     def _add_to_menu(self, path: str):
         self._change("Could not add it to the boot menu",
