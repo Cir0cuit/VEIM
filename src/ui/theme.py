@@ -5,6 +5,9 @@ from PySide6.QtWidgets import QPushButton, QMenu
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QCursor, QActionGroup
 
+from src.core import settings
+from src.core.logger import log
+
 CHEVRON_DOWN_PATH = os.path.abspath(
     os.path.join(os.path.dirname(__file__), "..", "assets", "icons", "chevron_down.png")
 ).replace("\\", "/")
@@ -812,9 +815,7 @@ def _component_stylesheet(c: ThemeColors) -> str:
 
 class ThemeManager:
     def __init__(self):
-        self.pref_file = os.path.join(os.path.expanduser("~"), ".veim_theme")
-        self.selected_theme = "Dark Modern"
-        self._load_pref()
+        self.selected_theme = self._load_pref()
         self.current: ThemeColors = self._resolve_theme(self.selected_theme)
         self.listeners: List[Callable[[ThemeColors], None]] = []
 
@@ -855,28 +856,27 @@ class ThemeManager:
             return THEMES["Clean Light"] if sys_mode == "Light" else THEMES["Dark Modern"]
         return THEMES.get(theme_name, THEMES["Dark Modern"])
 
-    def _load_pref(self):
-        if os.path.exists(self.pref_file):
+    @staticmethod
+    def _load_pref() -> str:
+        chosen = settings.get("theme", "")
+        if not chosen:
+            # Where VEIM up to 1.3.0 kept it. Taken over once, and left there:
+            # an older VEIM on the same machine still goes by it.
             try:
-                with open(self.pref_file, "r", encoding="utf-8") as f:
-                    val = f.read().strip()
-                    if val in THEMES or val == "System":
-                        self.selected_theme = val
-            except Exception:
+                with open(os.path.join(os.path.expanduser("~"), ".veim_theme"),
+                          encoding="utf-8") as f:
+                    chosen = f.read().strip()
+            except (OSError, ValueError):
                 pass
-
-    def _save_pref(self):
-        try:
-            with open(self.pref_file, "w", encoding="utf-8") as f:
-                f.write(self.selected_theme)
-        except Exception:
-            pass
+            if chosen in THEMES or chosen == "System":
+                settings.set("theme", chosen)
+        return chosen if chosen in THEMES or chosen == "System" else "Dark Modern"
 
     def set_theme(self, theme_name: str):
         if theme_name in THEMES or theme_name == "System":
             self.selected_theme = theme_name
             self.current = self._resolve_theme(theme_name)
-            self._save_pref()
+            settings.set("theme", theme_name)
             self._notify()
 
     def add_listener(self, cb: Callable[[ThemeColors], None]):
@@ -886,8 +886,10 @@ class ThemeManager:
         for cb in self.listeners:
             try:
                 cb(self.current)
-            except Exception:
-                pass
+            except RuntimeError:
+                pass    # a view that has been closed since it asked to be told
+            except Exception as e:
+                log.exception(f"A view could not take the theme: {e}")
 
 theme_manager = ThemeManager()
 
