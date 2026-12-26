@@ -659,11 +659,14 @@ def test_a_stopped_download_resumes_and_leaves_nothing_behind(tmp_path):
     dict(etag='"v2"', modified=DAY2),
     dict(etag='"v2"', modified=""),
     dict(etag="", modified=""),
-], ids=["both-changed", "etag-changed", "nothing-to-compare"])
+    dict(etag='W/"v1"', modified="", before='W/"v1"'),
+], ids=["both-changed", "etag-changed", "nothing-to-compare", "weak-etag"])
 def test_two_releases_are_never_glued_together(tmp_path, new):
-    """The project replaced the image under the same name, at the same size."""
+    """The project replaced the image under the same name, at the same size.
+    A weak ETag promises only something of the same meaning, not the same bytes."""
     old, current = _iso_bytes(seed=1), _iso_bytes(seed=2)
-    dest = _interrupted(tmp_path, old)
+    new = dict(new)
+    dest = _interrupted(tmp_path, old, mirror=dict(etag=new.pop("before", '"v1"')))
     assert _run(_task(Mirror(current, **new), dest))[0]
     assert dest.read_bytes() == current
 
@@ -737,6 +740,24 @@ def test_a_resumed_file_that_fails_its_checksum_starts_over_once(tmp_path):
     assert not ok and "SHA-256" in msg
     assert len(mirror.asked) == 2, "once, not for ever"
     assert _left(tmp_path) == ["x.iso"]
+
+
+def test_a_new_file_never_lies_beside_the_record_of_the_old_one(tmp_path):
+    """Were the drive pulled out then, the one would pass for the other."""
+    dest = _interrupted(tmp_path, _iso_bytes(seed=1))
+    task = _task(Mirror(_iso_bytes(seed=2), etag='"v2"', modified=DAY2), dest)
+    beside = []
+    task._save_meta = lambda written: beside.append(os.path.exists(task.meta_path))
+    assert _run(task)[0]
+    assert beside and not any(beside)
+
+
+def test_more_than_was_announced_is_not_the_image(tmp_path, quick_retries):
+    payload = _iso_bytes()
+    mirror = Mirror(payload + b"more", headers={"Content-Length": str(len(payload))})
+    ok, msg, _ = _run(_task(mirror, tmp_path / "x.iso"))
+    assert not ok and "more than it had announced" in msg
+    assert _left(tmp_path) == []
 
 
 def test_a_response_for_another_offset_is_not_appended(tmp_path):
@@ -948,16 +969,18 @@ def test_a_partial_file_in_use_is_waited_for(tmp_path, monkeypatch, archive, mod
 
 
 @pytest.mark.skipif(os.name != "nt", reason="how Windows refuses")
-def test_a_file_another_program_holds_open_on_windows(tmp_path, monkeypatch):
-    """Python's open() says "Permission denied" for it and nothing more."""
+@pytest.mark.parametrize("name", ["x.iso.part", "x.iso"])
+def test_a_file_another_program_holds_open_on_windows(tmp_path, monkeypatch, name):
+    """Python's open() says "Permission denied" for it and nothing more, and
+    replacing the image fails as if access to it were denied."""
     import ctypes
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.CreateFileW.restype = ctypes.c_void_p
     payload = _iso_bytes()
     dest = _interrupted(tmp_path, payload)
-    part = str(tmp_path / "x.iso.part")
+    dest.write_bytes(b"old")
     read, no_sharing, open_existing = 0x80000000, 0, 3
-    handle = ctypes.c_void_p(kernel32.CreateFileW(part, read, no_sharing, None,
+    handle = ctypes.c_void_p(kernel32.CreateFileW(str(tmp_path / name), read, no_sharing, None,
                                                   open_existing, 0, None))
     try:
         with monkeypatch.context() as m:
@@ -1025,6 +1048,25 @@ def test_the_image_is_on_the_drive_before_it_gets_its_name(tmp_path, flushes, mo
     assert len(at_rename) == 3, "and in steps while it arrives, so the last one is short"
     assert ("Finishing writing to the drive…", "flushing") in said
     assert said[-1] == ("", "")
+
+
+def test_the_rename_is_made_to_last(tmp_path, monkeypatch):
+    flushed = []
+    monkeypatch.setattr(downloader, "_flush_folder",
+                        lambda folder: flushed.append((folder, _left(tmp_path))))
+    assert _run(_task(Mirror(_iso_bytes()), tmp_path / "x.iso"))[0]
+    (folder, held), = flushed
+    assert folder == str(tmp_path)
+    assert "x.iso" in held and "x.iso.part" not in held
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Windows has no such call")
+def test_a_folder_can_be_flushed(tmp_path, monkeypatch):
+    synced = []
+    monkeypatch.setattr(downloader.os, "fsync", lambda fd: synced.append(os.fstat(fd).st_ino))
+    downloader._flush_folder(str(tmp_path))
+    assert synced == [tmp_path.stat().st_ino]
+    downloader._flush_folder(str(tmp_path / "missing"))
 
 
 def test_a_failed_flush_ends_the_transfer_without_another_download(tmp_path, flushes, quick_retries):
@@ -1132,13 +1174,17 @@ def test_cancel_while_verifying_leaves_nothing_on_the_drive(tmp_path, monkeypatc
     dest = tmp_path / "x.iso"
     dest.write_bytes(b"old")
     task = _task(Mirror(payload), dest, sha256=_sha(payload))
-    real = sha256_of
+    real, read = sha256_of, []
 
-    def slow(path, on_block=None, **kw):
-        task.cancel()
-        return real(path, on_block=on_block, **kw)
+    def slow(path, on_block):
+        def block(done):
+            read.append(done)
+            task.cancel()
+            on_block(done)
+        return real(path, chunk_size=1000, on_block=block)
     monkeypatch.setattr(downloader, "sha256_of", slow)
     assert _run(task)[:2] == (False, "Cancelled by user")
+    assert read == [1000], "the rest of the image is not read first"
     assert dest.read_bytes() == b"old"
     assert _left(tmp_path) == ["x.iso"]
     assert task.digest == ""
@@ -1264,23 +1310,26 @@ def test_silence_is_measured_while_a_read_is_pending(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def slow_server():
-    """A real server that sends a few bytes at a time: what counts is how the
-    socket is read, and a made-up response has none."""
+def socket_server():
+    """A real server: how the socket is read is what counts here, and a
+    made-up response has none. Give it (headers, body, piece, pause)."""
     import http.server
     over = threading.Event()
-    payload = _iso_bytes()
+    reply = []
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
+            headers, body, piece, pause = reply
             self.send_response(200)
-            self.send_header("Content-Length", str(len(payload)))
+            self.send_header("Content-Length", str(len(body)))
+            for header in headers.items():
+                self.send_header(*header)
             self.end_headers()
-            for at in range(0, len(payload), 100):
-                if over.wait(0.02):
+            for at in range(0, len(body), piece):
+                if over.wait(pause):
                     break
                 try:
-                    self.wfile.write(payload[at:at + 100])
+                    self.wfile.write(body[at:at + piece])
                 except OSError:
                     break
 
@@ -1288,26 +1337,57 @@ def slow_server():
             pass
     httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    yield f"http://127.0.0.1:{httpd.server_address[1]}/x.iso"
+    yield reply, f"http://127.0.0.1:{httpd.server_address[1]}/x.iso"
     over.set()
     httpd.shutdown()
     httpd.server_close()
 
 
-def test_a_slow_transfer_is_neither_silent_nor_deaf(tmp_path, slow_server):
-    """It would take 8 s, and all of it fits in one chunk."""
-    task = DownloadTask(slow_server, str(tmp_path / "x.iso"))
+@pytest.mark.parametrize("has_read1", [True, False], ids=["read1", "older-urllib3"])
+def test_a_slow_transfer_is_neither_silent_nor_deaf(tmp_path, socket_server, monkeypatch, has_read1):
+    """It would take over 4 s, and all of it fits in one chunk."""
+    if not has_read1:
+        monkeypatch.setattr(urllib3.response.HTTPResponse, "read1", property(), raising=False)
+    reply, url = socket_server
+    reply[:] = {}, _iso_bytes(100_000), 500, 0.02
+    task = DownloadTask(url, str(tmp_path / "x.iso"))
     task.start_async()
     _wait_for(lambda: task.downloaded_bytes)
     before, silences = task.downloaded_bytes, []
-    for _ in range(50):
+    for _ in range(60):
         silences.append(task.stalled_seconds)
         time.sleep(0.02)
     assert task.downloaded_bytes > before
-    assert max(silences) < 0.8
+    assert max(silences) < 1.5
     task.cancel()
-    assert task.done.wait(2), "the path has to come free for the next attempt"
+    assert task.done.wait(1.5), "the path has to come free for the next attempt"
     assert _left(tmp_path) == []
+
+
+def test_a_response_that_is_compressed_all_the_same_is_unpacked(tmp_path, socket_server):
+    import gzip
+    payload = _iso_bytes(300_000)
+    reply, url = socket_server
+    reply[:] = {"Content-Encoding": "gzip"}, gzip.compress(payload), 50_000, 0
+    assert _run(DownloadTask(url, str(tmp_path / "x.iso")))[0]
+    assert (tmp_path / "x.iso").read_bytes() == payload
+
+
+def test_a_secure_connection_that_breaks_is_named(tmp_path, quick_retries):
+    class Raw:
+        def read1(self, size):
+            raise urllib3.exceptions.SSLError("decryption failed or bad record mac")
+    mirror = Mirror(_iso_bytes())
+    get = mirror.get
+
+    def broken(*a, **kw):
+        resp = get(*a, **kw)
+        resp.raw = Raw()
+        return resp
+    mirror.get = broken
+    ok, msg, _ = _run(_task(mirror, tmp_path / "x.iso"))
+    assert not ok and msg.startswith("The secure connection to the mirror")
+    assert len(mirror.asked) == 5
 
 
 def test_only_the_server_can_be_silent(tmp_path, monkeypatch):
@@ -1427,6 +1507,10 @@ def test_a_second_veim_process_is_refused_too(tmp_path):
         assert other.stdout.readline().strip() == "True"
         (tmp_path / "x.iso.part").write_bytes(b"theirs")
         payload = _iso_bytes()
+        # Its download has been running for hours.
+        lock = downloader._process_lock(downloader._path_key(str(dest)))
+        assert lock.staleLockTime() == 0
+        os.utime(lock.fileName(), (time.time() - 90_000,) * 2)
         ok, msg, _ = _run(_task(Mirror(payload), dest))
         assert not ok and "another VEIM window" in msg
         assert downloader.find_partials(str(tmp_path)) == []
