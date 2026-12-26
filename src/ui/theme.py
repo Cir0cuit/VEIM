@@ -546,6 +546,10 @@ def _component_stylesheet(c: ThemeColors) -> str:
         color: {c.text_primary};
         font-weight: 700;
     }}
+    QPushButton#navItem:disabled {{
+        background-color: transparent;
+        color: {c.text_muted};
+    }}
     QPushButton#navItem:focus {{
         border-color: {c.border_focus};
     }}

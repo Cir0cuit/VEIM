@@ -22,6 +22,7 @@ class Sidebar(QWidget):
 
     navigated = Signal(str)      # page key
     change_drive = Signal()
+    eject = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -101,9 +102,24 @@ class Sidebar(QWidget):
         self.lbl_reserved.hide()
         root.addWidget(self.lbl_reserved)
 
-        root.addSpacing(12)
+        # Why the drive could not be ejected, until that is tried again.
+        self.lbl_problem = QLabel("")
+        self.lbl_problem.setObjectName("errorText")
+        self.lbl_problem.setWordWrap(True)
+        self.lbl_problem.hide()
+        root.addSpacing(6)
+        root.addWidget(self.lbl_problem)
+
+        root.addSpacing(6)
+        drive_row = QHBoxLayout()
+        drive_row.setContentsMargins(0, 0, 0, 0)
+        drive_row.setSpacing(8)
         self.btn_change = make_button("Change Drive", "ghost", self.change_drive.emit)
-        root.addWidget(self.btn_change)
+        drive_row.addWidget(self.btn_change, 1)
+        self.btn_eject = make_button("Eject", "ghost", self.eject.emit)
+        self.btn_eject.hide()
+        drive_row.addWidget(self.btn_eject)
+        root.addLayout(drive_row)
 
         root.addSpacing(10)
         theme_row = QHBoxLayout()
@@ -119,6 +135,33 @@ class Sidebar(QWidget):
         btn = self._buttons.get(key)
         if btn:
             btn.setChecked(True)
+
+    def set_connected(self, connected: bool):
+        """Without its drive there is no page to go to, only another drive."""
+        for btn in self._buttons.values():
+            btn.setEnabled(connected)
+        if not connected:
+            self.capacity.hide()
+            self.lbl_reserved.hide()
+            self.lbl_problem.hide()
+            self.lbl_space.setText("Not connected")
+
+    def set_eject(self, offered: bool, busy: bool = False):
+        """Offer to eject the drive, which has to wait while it is `busy`."""
+        self.btn_eject.setVisible(offered)
+        self.btn_eject.setEnabled(not busy)
+        self.btn_eject.setToolTip(
+            "Not while downloads are running" if busy
+            else "Let go of the drive, so that it can be unplugged")
+
+    def set_ejecting(self, ejecting: bool, problem: str = ""):
+        """Nothing else can be done with the drive meanwhile. `problem` is
+        what kept it from being ejected."""
+        for btn in (self.btn_change, self.btn_eject, *self._buttons.values()):
+            btn.setEnabled(not ejecting)
+        self.btn_eject.setText("Ejecting…" if ejecting else "Eject")
+        self.lbl_problem.setText(problem)
+        self.lbl_problem.setVisible(bool(problem))
 
     def set_drive(self, path: str, free_gb: float = 0.0, total_gb: float = 0.0,
                   reserved_gb: float = 0.0):
