@@ -512,6 +512,9 @@ def test_browsing_into_a_ventoy_drive_offers_the_drive(show, opened, browse, ans
             box, "clickedButton", lambda: box.button(QMessageBox.StandardButton.Cancel),
             raising=False))
     browse(show(), folder)
+    if answers:
+        # A path would be cut off on it, and lose an "&".
+        assert answers[0].defaultButton().text() == "Open Drive"
     assert opened == {"drive": [stick], "folder": [folder], None: []}[expected]
 
 

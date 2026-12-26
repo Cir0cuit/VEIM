@@ -601,7 +601,7 @@ class DrivePickerView(QWidget):
         box.setInformativeText(
             "VEIM works on the whole drive. A folder opened by itself gets a list of its "
             "own, and Ventoy does not see the menu names set in it.")
-        whole = box.addButton(f"Open {_short(drive)}", QMessageBox.ButtonRole.AcceptRole)
+        whole = box.addButton("Open Drive", QMessageBox.ButtonRole.AcceptRole)
         only = box.addButton("Open Folder", QMessageBox.ButtonRole.ActionRole)
         box.addButton(QMessageBox.StandardButton.Cancel)
         box.setDefaultButton(whole)
