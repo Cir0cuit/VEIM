@@ -10,21 +10,21 @@ import time
 from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional
 
-import requests
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QScrollArea,
     QFrame, QComboBox, QButtonGroup, QPushButton, QProgressBar, QMenu
 )
 from PySide6.QtCore import QObject, Qt, Signal
 
-from src.core.downloader import DownloadError, DownloadTask, describe_failure, probe_size
+from src.core.downloader import DownloadTask, probe_size
 from src.core.logger import log
-from src.core.recipe_base import DistroRecipe, FlavorInfo, ScrapeError
+from src.core.recipe_base import DistroRecipe, FlavorInfo
 from src.core.definitions import registry
 from src.ui.components import (
     Row, FlowLayout, FlavorCombo, StatusLine, make_button, EmptyState, restyle,
     set_button_kind, show_progress)
 from src.ui.dashboard import catalog_name
+from src.ui.explain import explain_lookup
 
 ALL = "All"
 # A filter of the view's own, beside the registry's categories.
@@ -165,22 +165,7 @@ class ReleaseLookup(QObject):
             return Release(info.version, probe_size(info.url) if info.url else 0)
         except Exception as e:
             log.warning(f"Could not look up {recipe.name} ({flavor_id}): {e}")
-            return Release(error=ReleaseLookup._explain(e))
-
-    @staticmethod
-    def _explain(e: Exception) -> str:
-        """describe_failure() for what it has a sentence for. It takes any
-        other OSError for the drive's, which nothing here touches, and repeats
-        the text of the rest, which for a recipe that tripped over a changed
-        page is Python's."""
-        errors = requests.exceptions
-        if isinstance(e, (ScrapeError, DownloadError, errors.ConnectionError, errors.Timeout,
-                          errors.HTTPError, errors.TooManyRedirects)):
-            return describe_failure(e)
-        if (isinstance(e, errors.ChunkedEncodingError)
-                or isinstance(e, OSError) and not isinstance(e, errors.RequestException)):
-            return "Could not reach the mirror. Check your connection."
-        return "Could not read the project's download page."
+            return Release(error=explain_lookup(e))
 
 
 class CatalogRow(Row):
