@@ -153,10 +153,14 @@ class BringingIn:
 
     # -- in its turn -------------------------------------------------------------
 
+    @staticmethod
+    def _copy_key(dest_path: str) -> str:
+        return f"copy::{os.path.normcase(dest_path)}"
+
     def _enqueue_copy(self, incoming: Incoming):
         # Never the key of a record: an ISO that is there already stays, and
         # what arrives gets a row of its own.
-        ck = f"copy::{os.path.normcase(incoming.dest_path)}"
+        ck = self._copy_key(incoming.dest_path)
         place = self._remove_download_card(ck)      # of an attempt that failed
         self._incoming[ck] = incoming
         self.active_tasks[ck] = None

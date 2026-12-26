@@ -10,7 +10,8 @@ from typing import Callable, Dict, List, Optional, Set, Tuple
 from PySide6.QtWidgets import QProgressBar, QVBoxLayout
 
 from src.core.definitions import identify
-from src.core.downloader import DownloadTask, Partial, discard_partial, find_partials
+from src.core.downloader import (
+    PART_SUFFIX, DownloadTask, Partial, discard_partial, find_partials)
 from src.core.inventory import SETTLE_SECONDS
 from src.core.logger import log
 from src.core.recipe_base import is_older
@@ -195,10 +196,13 @@ class Unfinished:
         if not self.away:
             paths, busy = self._spoken_for(), self._busy_editions()
             manager = self.inventory_mgr
+            # One pulled out with the drive has a row of its own that says so.
+            copies = [found for found in [*find_copies(manager.managed_dir),
+                                          *find_copies(manager.menu_root())]
+                      if self._copy_key(found.partial.path[:-len(PART_SUFFIX)])
+                      not in self.download_cards]
             self.leftovers.show([
-                found for found in [*find_leftovers(manager.managed_dir),
-                                    *find_copies(manager.managed_dir),
-                                    *find_copies(manager.menu_root())]
+                found for found in [*find_leftovers(manager.managed_dir), *copies]
                 if found.partial.path not in paths and found.edition not in busy])
         self._sync_downloads_heading()
 

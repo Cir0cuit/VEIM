@@ -260,6 +260,21 @@ def test_a_copy_cut_off_by_a_crash_can_only_be_discarded(open_workspace, tmp_pat
     assert len(rows) == 1
 
 
+def test_a_copy_pulled_out_with_the_drive_is_listed_once(installed, here, monkeypatch, tmp_path):
+    held_copies(monkeypatch)
+    lib = installed.library
+    lib.add_files([here(WINDOWS_ISO)])
+    [ck] = lib.active_tasks
+    (tmp_path / f"{WINDOWS_ISO}.part").write_bytes(b"x" * 500)
+    (tmp_path / f"{WINDOWS_ISO}.meta.part").write_text('{"url": "", "total": 1000}')
+    lib._on_error_slot(ck, "The drive was disconnected.")
+    lib.refresh_installed_list()
+    assert list(lib.download_cards) == [ck] and not lib.leftovers.rows
+    lib.download_cards[ck].btn_action.click()       # Dismiss
+    [row] = lib.leftovers.rows.values()
+    assert "Copy interrupted" in row.meta.text() and not lib.download_cards
+
+
 def test_a_failed_download_of_the_same_file_gives_way(installed, here, qapp, tmp_path):
     lib = installed.library
     part = tmp_path / "Managed_ISOs" / f"{FEDORA_ISO}.part"
