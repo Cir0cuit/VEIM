@@ -112,8 +112,8 @@ class DistroCard(Row):
 
         self._menu_for = menu_for
         self.btn_more = MoreButton(self.build_menu)
-        self.btn_more.setVisible(menu_for is not None)
         self.add_action(self.btn_more)
+        self.btn_more.setVisible(menu_for is not None)
         self._focus = SteadyFocus(self.btn_more, back=[self.btn_check])
         self._point_out_over = QTimer(self)
         self._point_out_over.setSingleShot(True)

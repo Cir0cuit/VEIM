@@ -130,7 +130,6 @@ class ListDialog(QDialog):
         self.lbl_missing.setObjectName("rowMeta")
         self.lbl_missing.setWordWrap(True)
         self.lbl_missing.setTextFormat(Qt.TextFormat.PlainText)
-        self.lbl_missing.setVisible(bool(missing))
         if missing:
             shown = ", ".join(missing[:6])
             more = f" and {len(missing) - 6} more" if len(missing) > 6 else ""
@@ -139,6 +138,7 @@ class ListDialog(QDialog):
                 f"catalog: {shown}{more}.")
         root.addSpacing(8)
         root.addWidget(self.lbl_missing)
+        self.lbl_missing.setVisible(bool(missing))
 
         self.lbl_total = StatusLine()
         root.addWidget(self.lbl_total)

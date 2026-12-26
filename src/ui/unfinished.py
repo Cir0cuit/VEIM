@@ -111,15 +111,15 @@ class LeftoverRow(Row):
         self.progress.setFixedHeight(6)
         self.progress.setRange(0, 100)
         self.progress.setValue(percent(partial.size_bytes, partial.total_bytes))
-        self.progress.setVisible(partial.total_bytes > 0)
         self.text_col.addWidget(self.progress)
+        self.progress.setVisible(partial.total_bytes > 0)
 
         self.btn_resume = make_button("Resume", "tonal", lambda: on_resume(leftover))
         self.btn_resume.setToolTip("Go on from where it stopped, or fetch the newer release "
                                    "if there is one")
+        self.add_action(self.btn_resume)
         self.btn_resume.setVisible(not partial.is_copy
                                    and offered(leftover.key, leftover.flavor_id) is not None)
-        self.add_action(self.btn_resume)
         self.btn_discard = make_button("Discard", "danger", lambda: on_discard(leftover))
         self.btn_discard.setToolTip("Delete what has arrived so far from the drive")
         self.add_action(self.btn_discard)

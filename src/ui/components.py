@@ -1182,6 +1182,8 @@ class Row(QFrame):
         self.title.changed.connect(self.name_controls)
 
     def add_action(self, widget: QWidget):
+        """Before it is shown or hidden: a widget that is in no window yet
+        opens one of its own for a moment, which takes the keyboard away."""
         self.actions.addWidget(widget, 0, Qt.AlignmentFlag.AlignVCenter)
 
     # -- accessible names -------------------------------------------------

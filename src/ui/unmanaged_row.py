@@ -45,8 +45,8 @@ class UnmanagedRow(Row):
 
         self._menu_for = menu_for
         self.btn_more = MoreButton(self.build_menu)
-        self.btn_more.setVisible(menu_for is not None)
         self.add_action(self.btn_more)
+        self.btn_more.setVisible(menu_for is not None)
 
         self.set_image(image, adoptable)
 
