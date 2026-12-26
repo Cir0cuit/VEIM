@@ -30,6 +30,23 @@ def user_folder(tmp_path_factory, monkeypatch):
     return folder
 
 
+@pytest.fixture(autouse=True)
+def no_real_drives(monkeypatch):
+    """The drives of the computer the suite runs on are not looked for, and
+    the partition table under a test's folder is not read: a test that needs
+    an answer from either gives it."""
+    from src.core import disk_layout
+    monkeypatch.setattr(disk_layout, "inspect", lambda root, device: disk_layout.DiskFacts())
+    monkeypatch.setattr(disk_layout, "disks_of", lambda root, device: frozenset())
+    try:
+        from src.core import drive
+    except ImportError:         # PySide6 is missing, and with it every drive
+        return
+    monkeypatch.setattr(drive, "LINUX_MOUNT_ROOTS", ())
+    for system in ("windows", "macos"):
+        monkeypatch.setattr(drive.DriveDetector, f"_get_{system}_drives", staticmethod(lambda: []))
+
+
 @pytest.fixture
 def state_file(tmp_path, monkeypatch):
     """Every update-check answer is written here; the next check reads it back."""

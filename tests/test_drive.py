@@ -6,12 +6,15 @@ leftover directory reports the root filesystem's capacity through
 shutil.disk_usage(), so the picker filled up with phantom drives all claiming
 the system disk's free space.
 """
+import json
 import os
 from types import SimpleNamespace
 
 import pytest
 
+from src.core import disk_layout
 from src.core import drive as drive_mod
+from src.core.disk_layout import DiskFacts
 from src.core.drive import DriveDetector
 
 # Mount points are a Linux artefact and so are the paths below: these tests
@@ -66,6 +69,7 @@ def linux_media(tmp_path, monkeypatch):
         fstype, read_only = table.get(root, ("", False))
         return SimpleNamespace(isValid=lambda: bool(root), rootPath=lambda: root,
                                fileSystemType=lambda: fstype.encode(),
+                               device=lambda: b"",
                                isReadOnly=lambda: read_only, name=lambda: "")
 
     mountinfo = tmp_path / "mountinfo"
@@ -213,3 +217,153 @@ def test_inspect_path_rejects_what_is_not_a_directory(tmp_path):
     missing = tmp_path / "nowhere"
 
     assert DriveDetector.inspect_path(str(missing)) is None
+
+
+# ---------------------------------------------------- is Ventoy on this drive
+
+@pytest.fixture
+def facts(monkeypatch):
+    """What the partition table is to say about the drive under test."""
+    def set_facts(**known):
+        monkeypatch.setattr(disk_layout, "inspect", lambda root, device: DiskFacts(**known))
+    return set_facts
+
+
+def _write_ventoy_json(root, data):
+    os.makedirs(os.path.join(root, "ventoy"), exist_ok=True)
+    with open(os.path.join(root, "ventoy", "ventoy.json"), "w", encoding="utf-8") as handle:
+        handle.write(data if isinstance(data, str) else json.dumps(data))
+
+
+def test_the_partition_table_outranks_what_is_on_the_drive(drive_root, facts):
+    os.makedirs(os.path.join(drive_root, "ventoy", "theme"))
+    facts(ventoy=False, removable=True)
+    info = DriveDetector.inspect_path(drive_root)
+    assert info.ventoy is False and not info.is_ventoy
+
+
+def test_a_relabelled_stick_is_recognised_by_its_partitions(drive_root, facts):
+    facts(ventoy=True, removable=True)
+    info = DriveDetector.inspect_path(drive_root)
+    assert info.ventoy is True and info.is_ventoy and info.is_removable
+
+
+def test_what_veim_puts_on_a_drive_does_not_make_it_a_ventoy_drive(managed_dir, drive_root):
+    """An ordinary stick, after VEIM downloaded an ISO to it and named it."""
+    _write_ventoy_json(drive_root, {"menu_alias": [
+        {"image": "/Managed_ISOs/a.iso", "alias": "Arch Linux"}]})
+
+    info = DriveDetector.inspect_path(drive_root)
+
+    assert info.has_managed_folder
+    assert info.ventoy is None and not info.is_ventoy
+
+
+@pytest.mark.parametrize("settings", [
+    {"menu_alias": [], "password": [{"bootpwd": "txt#1"}]},
+    "{ somebody's settings, with a comma too many",
+])
+def test_settings_of_the_users_own_show_that_ventoy_is_there(drive_root, facts, settings):
+    facts(removable=False)
+    _write_ventoy_json(drive_root, settings)
+
+    assert DriveDetector.inspect_path(drive_root).is_ventoy
+
+
+def test_a_ventoy_folder_counts_on_a_stick_and_not_on_a_built_in_disk(drive_root, facts):
+    """D:\\ventoy is where people unpack Ventoy's installer."""
+    os.makedirs(os.path.join(drive_root, "ventoy", "theme"))
+
+    facts(removable=True)
+    assert DriveDetector.inspect_path(drive_root).is_ventoy
+    facts(removable=False)
+    assert not DriveDetector.inspect_path(drive_root).is_ventoy
+
+
+# ------------------------------------------------------------ the system disk
+
+def test_the_disk_the_system_runs_from_is_marked(drive_root, facts, monkeypatch):
+    monkeypatch.setattr(disk_layout, "disks_of", lambda root, device: frozenset({"0"}))
+
+    facts(disks=frozenset({"0"}), ventoy=False)
+    assert DriveDetector.inspect_path(drive_root).is_system
+    facts(disks=frozenset({"1"}), ventoy=False)
+    assert not DriveDetector.inspect_path(drive_root).is_system
+    facts(disks=frozenset({"0"}), ventoy=True)
+    assert not DriveDetector.inspect_path(drive_root).is_system, "a live system's own stick"
+    facts()
+    assert not DriveDetector.inspect_path(drive_root).is_system, "nothing known, nothing claimed"
+
+
+# ------------------------------------------------- which folder is the library
+
+def test_browsing_to_managed_isos_opens_the_folder_that_holds_it(drive_root):
+    managed = os.path.join(drive_root, "Managed_ISOs")
+    assert DriveDetector.library_root(managed) == drive_root
+    assert DriveDetector.library_root(managed + "/") == drive_root
+    assert DriveDetector.library_root(os.path.join(drive_root, "managed_isos")) == drive_root
+    assert DriveDetector.library_root(os.path.join(managed, "Managed_ISOs")) == drive_root, \
+        "the second library an earlier VEIM made there"
+    assert DriveDetector.library_root(drive_root) == drive_root
+
+
+@pytest.fixture
+def volume_at(monkeypatch, drive_root):
+    """`drive_root` as the root of a volume of its own."""
+    real = drive_mod.QStorageInfo
+
+    def volume(path):
+        whole = real(path)
+        return SimpleNamespace(
+            isValid=lambda: True, rootPath=lambda: os.path.realpath(drive_root).replace(os.sep, "/"),
+            fileSystemType=whole.fileSystemType, isReadOnly=lambda: False,
+            device=lambda: b"", name=lambda: "")
+    monkeypatch.setattr(drive_mod, "QStorageInfo", volume)
+    return os.path.realpath(drive_root)
+
+
+def test_a_folder_on_a_drive_with_a_library_points_to_that_library(volume_at, managed_dir):
+    inside = os.path.join(volume_at, "Linux", "old")
+    os.makedirs(inside)
+
+    assert DriveDetector.enclosing_library(inside) == volume_at
+    assert DriveDetector.enclosing_library(volume_at) == "", "that is the library"
+
+
+def test_a_folder_on_a_drive_that_boots_points_to_its_root(volume_at, facts):
+    inside = os.path.join(volume_at, "Linux")
+    os.makedirs(inside)
+    assert DriveDetector.enclosing_library(inside) == "", "a plain drive: any folder will do"
+
+    facts(ventoy=True)
+    assert DriveDetector.enclosing_library(inside) == volume_at
+
+
+def test_the_system_volume_is_never_the_library_meant(volume_at, managed_dir, monkeypatch):
+    inside = os.path.join(volume_at, "isos")
+    os.makedirs(inside)
+    monkeypatch.setattr(DriveDetector, "_is_system_volume", staticmethod(lambda root: True))
+
+    assert DriveDetector.enclosing_library(inside) == ""
+
+
+# ------------------------------------------------------- a drive comes or goes
+
+def test_the_signature_changes_with_the_drives_and_nothing_else(tmp_path, monkeypatch):
+    table = tmp_path / "mountinfo"
+    system = "25 1 259:2 / / rw shared:1 - ext4 /dev/nvme0n1p2 rw\n"
+    stick = "90 25 8:17 / /run/media/ana/Ventoy rw shared:9 - exfat /dev/sdb1 rw\n"
+    container = "95 25 0:60 / /var/lib/containers/overlay rw - overlay overlay rw\n"
+    monkeypatch.setattr(drive_mod.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(drive_mod, "MOUNTINFO_PATH", str(table))
+    monkeypatch.setattr(drive_mod, "LINUX_MOUNT_ROOTS", ("/media", "/run/media", "/mnt"))
+
+    table.write_text(system)
+    before = DriveDetector.signature()
+    table.write_text(system + container)
+    assert DriveDetector.signature() == before
+    table.write_text(system + stick)
+    assert DriveDetector.signature() != before
+
+    table.unlink()
+    assert DriveDetector.signature() == "", "never an exception"
