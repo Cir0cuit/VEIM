@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from src.core.inventory import UnmanagedImage
-from src.ui.components import Row, make_button
+from src.ui.components import Button, ElidingLabel, Row, make_button
 from src.ui.distro_card import human_size
 
 ADOPT = "adopt"
@@ -29,7 +29,7 @@ class CandidateRow(Row):
     means "ask me again"."""
 
     def __init__(self, candidate: UnmanagedImage, display_name: str, parent=None):
-        super().__init__(parent)
+        super().__init__(parent, elide_meta=True)
         self.candidate = candidate
 
         self.icon.set_distro(candidate.identity.key)
@@ -37,10 +37,11 @@ class CandidateRow(Row):
         bits = [f"Version {candidate.identity.version}", human_size(candidate.size_bytes),
                 candidate.path]
         self.meta.setText("  ·  ".join(bits))
-        self.meta.setToolTip(candidate.ventoy_path)
 
         if not candidate.in_managed:
-            note = QLabel("Adopting moves it into Managed_ISOs, where VEIM keeps what it updates.")
+            note = ElidingLabel(
+                "Adopting moves it into Managed_ISOs, where VEIM keeps what it updates.",
+                Qt.TextElideMode.ElideRight)
             note.setObjectName("rowMeta")
             self.text_col.addWidget(note)
 
@@ -52,7 +53,7 @@ class CandidateRow(Row):
         self.btn_exclude.setChecked(candidate.excluded)
 
     def _toggle(self, text: str, tip: str) -> QPushButton:
-        btn = QPushButton(text)
+        btn = Button(text)
         btn.setObjectName("filterChip")
         btn.setCheckable(True)
         btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -140,6 +141,13 @@ class AdoptDialog(QDialog):
         self.btn_apply.setMinimumWidth(120)
         actions.addWidget(self.btn_apply)
         root.addLayout(actions)
+
+        # In a dialog every button is Return's by default, the first one
+        # first: that was a toggle on the first row.
+        for btn in self.findChildren(QPushButton):
+            btn.setAutoDefault(False)
+        self.btn_apply.setDefault(True)
+        self.btn_apply.setFocus()
 
     def _adopt_all(self):
         # Not the ones already told to be left alone: that answer was given on
