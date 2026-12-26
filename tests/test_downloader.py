@@ -1123,6 +1123,81 @@ def test_silence_is_measured_while_a_read_is_pending(tmp_path, monkeypatch):
     assert task.stalled_seconds == 0
 
 
+@pytest.fixture
+def slow_server():
+    """A real server that sends a few bytes at a time: what counts is how the
+    socket is read, and a made-up response has none."""
+    import http.server
+    over = threading.Event()
+    payload = _iso_bytes()
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            for at in range(0, len(payload), 100):
+                if over.wait(0.02):
+                    break
+                try:
+                    self.wfile.write(payload[at:at + 100])
+                except OSError:
+                    break
+
+        def log_message(self, *a):
+            pass
+    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{httpd.server_address[1]}/x.iso"
+    over.set()
+    httpd.shutdown()
+    httpd.server_close()
+
+
+def test_a_slow_transfer_is_neither_silent_nor_deaf(tmp_path, slow_server):
+    """It would take 8 s, and all of it fits in one chunk."""
+    task = DownloadTask(slow_server, str(tmp_path / "x.iso"))
+    task.start_async()
+    _wait_for(lambda: task.downloaded_bytes)
+    before, silences = task.downloaded_bytes, []
+    for _ in range(50):
+        silences.append(task.stalled_seconds)
+        time.sleep(0.02)
+    assert task.downloaded_bytes > before
+    assert max(silences) < 0.8
+    task.cancel()
+    assert task.done.wait(2), "the path has to come free for the next attempt"
+    assert _left(tmp_path) == []
+
+
+def test_only_the_server_can_be_silent(tmp_path, monkeypatch):
+    """The pause before a retry and the check at the end take minutes, and
+    nobody waits for the mirror meanwhile."""
+    monkeypatch.setattr(downloader, "RETRY_DELAYS_SECONDS", (0.3, 0.3, 0.3, 0.3))
+    payload = _iso_bytes()
+    seen = {}
+    real = sha256_of
+
+    def slow(path, **kw):
+        time.sleep(0.05)
+        seen["verifying"] = task.stalled_seconds
+        return real(path, **kw)
+    monkeypatch.setattr(downloader, "sha256_of", slow)
+    # Complete but for its record, so that the server is asked first.
+    (tmp_path / "x.iso.part").write_bytes(payload)
+    task = _task(Mirror(payload, script=[requests.exceptions.ReadTimeout("slow")]),
+                 tmp_path / "x.iso", sha256=_sha(payload))
+    pause = time.sleep
+
+    def sleep(seconds):
+        pause(seconds)
+        if task.note.startswith("The mirror stopped"):
+            seen["pause"] = task.stalled_seconds
+    monkeypatch.setattr(downloader.time, "sleep", sleep)
+    assert _run(task)[0]
+    assert seen == {"pause": 0, "verifying": 0}
+
+
 # ------------------------------------------------------- one writer per path
 
 def _held(tmp_path, name="x.iso"):

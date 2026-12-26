@@ -47,6 +47,8 @@ PROGRESS_INTERVAL_SECONDS = 0.5
 ETA_SMOOTHING = 0.2
 
 CHUNK_BYTES = 128 * 1024
+# Where only a full chunk can be waited for: a slow mirror needs seconds for it.
+SMALL_CHUNK_BYTES = 8 * 1024
 BLOCK_BYTES = 1024 * 1024
 
 # Seconds to connect, and seconds of silence before a read is given up. A
@@ -751,7 +753,6 @@ class DownloadTask:
         except Exception as e:
             log.exception(f"Transfer of {self.dest_path} failed: {e}")
             outcome = (False, describe_failure(e, self.url))
-        self._read_since = None
         if not outcome[0]:
             self.digest = ""
         try:
@@ -1039,7 +1040,6 @@ class DownloadTask:
                 self._fetch(offset)
                 return
             except (requests.exceptions.RequestException, _TransferCutShort) as e:
-                self._read_since = None
                 self._check_halted()
                 if self.downloaded_bytes > self._started_at:
                     # The link dropped, but this attempt moved the file on.
@@ -1137,17 +1137,35 @@ class DownloadTask:
             raise
         except (OSError, urllib3.exceptions.HTTPError, http.client.HTTPException) as e:
             raise requests.exceptions.ConnectionError(e) from e
+        finally:
+            self._read_since = None
         self._answered = True
-        self._read_since = time.monotonic()
         return resp
 
     def _body(self, resp) -> Iterator[bytes]:
-        try:
-            yield from resp.iter_content(chunk_size=CHUNK_BYTES)
-        except requests.exceptions.RequestException:
-            raise
-        except (OSError, urllib3.exceptions.HTTPError, http.client.HTTPException) as e:
-            raise requests.exceptions.ConnectionError(e) from e
+        """The body as it arrives. Waiting for a full chunk would keep a slow
+        transfer from noticing a cancel(), and make it look silent, for as
+        long as the chunk takes."""
+        raw = getattr(resp, "raw", None)
+        if hasattr(raw, "read1") and not self._is_encoded(resp):
+            pieces = iter(lambda: raw.read1(CHUNK_BYTES) or b"", b"")
+        else:
+            pieces = iter(resp.iter_content(chunk_size=SMALL_CHUNK_BYTES))
+        while True:
+            self._read_since = time.monotonic()
+            try:
+                piece = next(pieces, None)
+            except requests.exceptions.RequestException:
+                raise
+            except urllib3.exceptions.SSLError as e:
+                raise requests.exceptions.SSLError(e) from e
+            except (OSError, urllib3.exceptions.HTTPError, http.client.HTTPException) as e:
+                raise requests.exceptions.ConnectionError(e) from e
+            finally:
+                self._read_since = None
+            if piece is None:
+                return
+            yield piece
 
     def _fetch(self, offset: int) -> None:
         """One attempt: ask from `offset` on, and write what comes."""
@@ -1279,7 +1297,6 @@ class DownloadTask:
             unflushed = 0
             try:
                 for chunk in chunks:
-                    self._read_since = None
                     self._check_halted()
                     if chunk:
                         with self._on_drive():
@@ -1293,10 +1310,7 @@ class DownloadTask:
                             self._flush(f)
                             unflushed = 0
                         self._measure()
-                    self._read_since = time.monotonic()
-                self._read_since = None
             except (_Halted, requests.exceptions.RequestException):
-                self._read_since = None
                 if not self.is_cancelled:
                     self._flush(f)      # the next attempt builds on these
                 raise
@@ -1519,10 +1533,6 @@ class CopyTask(DownloadTask):
     def __init__(self, source_path: str, dest_path: str, about: Optional[dict] = None):
         super().__init__("", dest_path, about=about)
         self.source_path = source_path
-
-    @property
-    def stalled_seconds(self) -> float:
-        return 0.0              # there is no server to wait for
 
     def _receive(self) -> None:
         name = os.path.basename(self.source_path)
