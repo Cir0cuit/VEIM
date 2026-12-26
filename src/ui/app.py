@@ -1,9 +1,10 @@
 import time
 from typing import Optional
 
-from PySide6.QtCore import QSize
+from PySide6.QtCore import QByteArray, QSize
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QMainWindow
+from src.core import settings
 from src.ui.theme import theme_manager, generate_stylesheet, ThemeColors
 from src.ui.drive_picker import DrivePickerView, remember_drive
 from src.ui.workspace import Workspace
@@ -27,7 +28,8 @@ class VEIMMainWindow(QMainWindow):
         super().__init__()
         self.setWindowTitle(WINDOW_TITLE)
         self.setMinimumSize(self.MINIMUM)
-        self._fit_to_screen()
+        if not self._restore_place():
+            self._fit_to_screen()
 
         # The automatic check raises a dialog rather than a strip across the
         # top: every button on it is an answer, including the two that stop it
@@ -59,6 +61,12 @@ class VEIMMainWindow(QMainWindow):
         frame.moveCenter(area.center())
         self.move(frame.topLeft())
 
+    def _restore_place(self) -> bool:
+        """Open where VEIM was closed last. Qt moves it onto a screen where it
+        was on one that is not there any more."""
+        saved = settings.get("window", "")
+        return bool(saved) and self.restoreGeometry(QByteArray.fromBase64(saved.encode()))
+
     # setCentralWidget() hides the view it replaces and deletes it later.
     def show_drive_picker(self, message: str = ""):
         """`message` is said above the list, about the drive just left."""
@@ -86,6 +94,8 @@ class VEIMMainWindow(QMainWindow):
                 or said is not None and time.monotonic() - said < SESSION_END_SECONDS)
 
     def closeEvent(self, event):
+        # Before anything is hidden, which a maximized window is not any more.
+        place = bytes(self.saveGeometry().toBase64()).decode()
         workspace = self.centralWidget()
         if isinstance(workspace, Workspace):
             if not workspace.leave("Quit", ask=not self._session_is_ending()):
@@ -94,4 +104,5 @@ class VEIMMainWindow(QMainWindow):
             # Not in front of a window that no longer answers.
             self.hide()
             workspace.library.wait_until_stopped(hurry=self._session_is_ending())
+        settings.set("window", place)
         super().closeEvent(event)
