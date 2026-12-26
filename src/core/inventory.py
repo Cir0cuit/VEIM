@@ -141,6 +141,19 @@ def _is_link(path: str) -> bool:
     return bool(attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
 
 
+def _entry_is_link(entry: os.DirEntry) -> bool:
+    """_is_link for an entry of a listing, which on Windows came with the
+    answer: no further look at the drive."""
+    if entry.is_symlink():
+        return True
+    if os.name != "nt":
+        return False
+    try:
+        return entry.stat(follow_symlinks=False).st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT
+    except OSError:
+        return False
+
+
 class InventoryManager:
     def __init__(self, ventoy_root: str):
         self.ventoy_root = ventoy_root
@@ -283,31 +296,50 @@ class InventoryManager:
     @staticmethod
     def _walk_images(folder: str, max_level: Optional[int] = None,
                      skip_trash: bool = True, skip_dot_underscore: bool = False) -> List[str]:
-        """Bootable files under `folder` as Ventoy finds them, as "/"-separated paths.
+        """Bootable files under `folder` as Ventoy finds them, as "/"-separated paths."""
+        return [path for path, _ in InventoryManager._list_bootable(
+            folder, max_level, skip_trash, skip_dot_underscore)]
+
+    @staticmethod
+    def _list_bootable(folder: str, max_level: Optional[int], skip_trash: bool,
+                       skip_dot_underscore: bool) -> List[Tuple[str, int]]:
+        """Bootable files under `folder` as Ventoy finds them, with their sizes.
 
         Ventoy skips a folder below `folder` that holds a .ventoyignore,
         together with everything below it; trash folders; its own plugin
         helpers; and anything more than VTOY_MAX_SEARCH_LEVEL folders deep -
         0 being `folder`'s own files.
+
+        One listing per folder says what each entry is, so nothing on a slow
+        stick is asked about twice.
         """
         found = []
-        for dirpath, dirnames, filenames in os.walk(folder):
-            if dirpath != folder and any(f.startswith(IGNORE_MARKER) for f in filenames):
-                dirnames.clear()
+        todo: List[Tuple[str, List[str]]] = [(folder, [])]
+        while todo:
+            path, parts = todo.pop()
+            try:
+                with os.scandir(path) as listing:
+                    entries = list(listing)
+            except OSError:
+                continue                # gone, or not ours to read
+            if parts and any(e.name.startswith(IGNORE_MARKER) and not e.is_dir()
+                             for e in entries):
                 continue
-            # A link or an NTFS junction leads off the drive, or round in a
-            # circle; os.walk follows junctions even with followlinks=False.
-            dirnames[:] = [d for d in dirnames
-                           if not _is_link(os.path.join(dirpath, d))
-                           and not (skip_trash and _is_trash(d))]
-            rel = os.path.relpath(dirpath, folder)
-            parts = [] if rel == os.curdir else rel.split(os.sep)
-            if max_level is not None and len(parts) >= max_level:
-                dirnames.clear()
-            found += ["/".join(parts + [f]) for f in filenames
-                      if is_bootable(f) and f not in VENTOY_HELPERS
-                      and not (skip_dot_underscore and f.startswith("._"))]
-        return sorted(found, key=str.lower)
+            for entry in entries:
+                try:
+                    if entry.is_dir():
+                        # A link or an NTFS junction leads off the drive, or
+                        # round in a circle.
+                        if ((max_level is None or len(parts) < max_level)
+                                and not (skip_trash and _is_trash(entry.name))
+                                and not _entry_is_link(entry)):
+                            todo.append((entry.path, parts + [entry.name]))
+                    elif (is_bootable(entry.name) and entry.name not in VENTOY_HELPERS
+                          and not (skip_dot_underscore and entry.name.startswith("._"))):
+                        found.append(("/".join(parts + [entry.name]), entry.stat().st_size))
+                except OSError:
+                    continue            # gone since the listing
+        return sorted(found, key=lambda f: f[0].lower())
 
     def _tracked_paths(self) -> set:
         """Tracked files as drive paths, lower-cased: FAT, exFAT and NTFS ignore
@@ -319,27 +351,23 @@ class InventoryManager:
         while a dialog about it is open."""
         return image.path.lower() in self._tracked_paths()
 
-    def _search_base(self) -> str:
+    @staticmethod
+    def _search_base(drive_root: str, config: VentoyConfig) -> str:
         """Where Ventoy starts looking: the drive root, unless the user's own
         ventoy.json names a folder on it."""
-        root = self.ventoy_config.search_root().strip("/")
-        base = os.path.abspath(os.path.join(self.ventoy_root, *root.split("/")))
-        drive = os.path.abspath(self.ventoy_root)
+        root = config.search_root().strip("/")
+        base = os.path.abspath(os.path.join(drive_root, *root.split("/")))
+        drive = os.path.abspath(drive_root)
         # A "/../elsewhere" is no folder on the drive; Ventoy finds nothing
         # there, and nothing off the drive is VEIM's to list or delete.
         if os.path.commonpath([base, drive]) != drive:
-            return self.ventoy_root
+            return drive_root
         return base
 
     def managed_in_menu(self) -> bool:
         """Whether Ventoy lists the top of Managed_ISOs, given the user's own
         search root and depth. VEIM sets neither, so normally it does."""
-        rel = os.path.relpath(self.managed_dir, self._search_base())
-        if rel.startswith(os.pardir):
-            return False                # the search root is elsewhere
-        depth = 0 if rel == os.curdir else len(rel.split(os.sep))
-        level = self.ventoy_config.max_search_level()
-        return level is None or depth <= level
+        return not self.ventoy_config.folder_problem(f"/{MANAGED_DIRNAME}")
 
     def unmanaged_images(self) -> List[UnmanagedImage]:
         """Every bootable file on the drive that VEIM does not track.
@@ -349,29 +377,35 @@ class InventoryManager:
         a file anywhere else is unmanaged even when it shares a tracked file's
         name.
         """
-        # ponytail: walks the whole drive on every refresh; cache by directory
-        # mtimes if a drive holding a great many files makes it slow.
         self.ventoy_config.load()
-        tracked = self._tracked_paths()
-        base = self._search_base()
-        prefix = os.path.relpath(base, self.ventoy_root)
-        prefix = "" if prefix == os.curdir else prefix.replace(os.sep, "/") + "/"
-        images = []
-        for rel in self._walk_images(base, self.ventoy_config.max_search_level(),
-                                     self.ventoy_config.filters_trash(),
-                                     self.ventoy_config.filters_dot_underscore()):
-            path = prefix + rel
-            if path.lower() in tracked:
-                continue
-            name = path.rsplit("/", 1)[-1]
-            try:
-                size = os.path.getsize(os.path.join(self.ventoy_root, *path.split("/")))
-            except OSError:
-                continue                # gone since the listing
-            images.append(UnmanagedImage(
-                path=path, size_bytes=size, identity=identify(name),
-                excluded=name in self.excluded, alias=self.ventoy_config.alias_for(f"/{path}")))
-        return images
+        return self.image_scan()()
+
+    def image_scan(self) -> Callable[[], List[UnmanagedImage]]:
+        """unmanaged_images() as a function that can run on another thread:
+        the walk takes seconds on a full stick. It works from a copy of what
+        is known now and touches nothing of the manager's."""
+        root = self.ventoy_root
+        tracked, excluded = self._tracked_paths(), set(self.excluded)
+
+        def scan() -> List[UnmanagedImage]:
+            config = VentoyConfig(root)
+            base = InventoryManager._search_base(root, config)
+            prefix = os.path.relpath(base, root)
+            prefix = "" if prefix == os.curdir else prefix.replace(os.sep, "/") + "/"
+            images = []
+            for rel, size in InventoryManager._list_bootable(
+                    base, config.max_search_level(), config.filters_trash(),
+                    config.filters_dot_underscore()):
+                path = prefix + rel
+                if path.lower() in tracked:
+                    continue
+                name = path.rsplit("/", 1)[-1]
+                images.append(UnmanagedImage(
+                    path=path, size_bytes=size, identity=identify(name),
+                    excluded=name in excluded, alias=config.alias_for(f"/{path}")))
+            return images
+
+        return scan
 
     def find_candidates(self, include_excluded: bool = False) -> List[UnmanagedImage]:
         """Unmanaged images named exactly like a download the catalog offers.

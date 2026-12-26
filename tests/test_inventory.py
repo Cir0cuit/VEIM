@@ -907,3 +907,25 @@ def test_older_definitions_keep_a_record_they_file_under_another_key(
     older = InventoryManager(drive_root)
 
     assert older.items["debian_netinst::standard"].filename == fname
+
+
+# ----------------------------------------------------------------- listing
+
+def test_the_listing_can_run_apart_from_the_manager(drive_root, managed_dir, make_iso):
+    import threading
+    inv = InventoryManager(drive_root)
+    inv.add_or_update("arch", "standard", "Arch Linux", "2026.09.01",
+                      make_iso("archlinux-2026.09.01-x86_64.iso"), url="https://x/a.iso")
+    _put(drive_root, "tools/shellx64.efi", 20)
+    _ventoy_json(drive_root, menu_alias=[{"image": "/tools/shellx64.efi", "alias": "Shell"}])
+    expected = inv.unmanaged_images()
+
+    scan, result = inv.image_scan(), []
+    inv.items.clear()                   # what happens to the manager is no concern of it
+    inv.ventoy_config = None
+    thread = threading.Thread(target=lambda: result.append(scan()))
+    thread.start()
+    thread.join()
+
+    assert result == [expected]
+    assert [(i.path, i.size_bytes, i.alias) for i in expected] == [("tools/shellx64.efi", 20, "Shell")]
