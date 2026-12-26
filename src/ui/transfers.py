@@ -101,10 +101,12 @@ class Transfers:
             return
         if not self._drive_is_there():
             return
-        if self.inventory_mgr.unreadable:
-            self.inventory_mgr.load()
+        self.inventory_mgr.load()
+        if ck in self.cards and ck not in self.inventory_mgr.items:
+            self._refresh_rows()        # its file is gone, and so is its row
         if self.inventory_mgr.unreadable:
             # Before gigabytes arrive that could not be recorded.
+            self._refresh_rows()
             self.download_ended.emit(
                 recipe.key, flavor_id, False,
                 "VEIM's list of the ISOs on this drive could not be read. The Installed "
@@ -437,7 +439,7 @@ class Transfers:
         target = self.download_targets.pop(ck, None)
         if target:
             self.download_ended.emit(target[0], target[1], False, err_msg)
-        if self._forget_reclaimed(ck, err_msg):
+        if self._forget_reclaimed(ck, err_msg) or self.inventory_mgr.unreadable:
             self._refresh_rows()
 
     def _record(self, ck: str, task: Optional[DownloadTask], replaces: Optional[str]) -> str:

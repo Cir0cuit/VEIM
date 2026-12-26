@@ -150,6 +150,26 @@ def test_nothing_is_downloaded_that_could_not_be_recorded(damaged):
     assert row.note.objectName() == "errorText"
 
 
+def test_a_list_that_got_damaged_meanwhile_stops_the_update_at_once(installed, tmp_path):
+    """Regression: found only once the whole ISO had been downloaded."""
+    lib = installed.library
+    (tmp_path / "Managed_ISOs" / "veim_inventory.json").write_text("{broken", encoding="utf-8")
+    card = lib.cards[ARCH]
+    card.set_status_result("2026.10.01", "")
+    card.btn_update.click()
+    assert lib.active_tasks == {} and not card.is_downloading
+    assert "could not be read" in lib.notices.text("inventory")
+
+
+def test_a_list_that_is_damaged_when_the_download_lands_has_a_way_out(installed, tmp_path):
+    lib = installed.library
+    card, task = run_update(installed)
+    (tmp_path / "Managed_ISOs" / "veim_inventory.json").write_text("{broken", encoding="utf-8")
+    land(installed, ARCH, task)
+    assert "could not be read" in card.meta.text()
+    assert "could not be read" in lib.notices.text("inventory")
+
+
 def test_a_new_list_is_started_only_when_told_what_is_lost(damaged, asked, tmp_path):
     lib = damaged.library
     start = lib.notices.notice("inventory").btn_action

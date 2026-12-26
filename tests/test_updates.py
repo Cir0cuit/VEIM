@@ -326,6 +326,15 @@ def test_a_late_image_that_cannot_be_recorded_is_said(installed, monkeypatch):
     assert installed.library.notices.text("problem") == "It is locked."
 
 
+def test_an_update_of_an_iso_that_is_gone_is_a_download(installed, tmp_path):
+    lib = installed.library
+    os.remove(tmp_path / "Managed_ISOs" / ARCH_ISO)
+    press_update(installed)
+    assert ARCH not in lib.cards and ARCH in lib.download_cards
+    lib._refresh_rows()
+    assert ARCH in lib.download_cards
+
+
 # ------------------------------------------------------- the worker
 
 class _Recipe:
