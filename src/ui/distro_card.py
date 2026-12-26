@@ -73,7 +73,7 @@ class DistroCard(Row):
         self.status = Pill("", "neutral")
         self.add_action(self.status)
 
-        self.btn_update = make_button("Update", "primary", lambda: on_download(self.item, self))
+        self.btn_update = make_button("Update", "tonal", lambda: on_download(self.item, self))
         self.add_action(self.btn_update)
 
         self.btn_check = make_button("Check", "quiet", self.start_check)
