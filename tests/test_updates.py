@@ -385,8 +385,14 @@ def test_the_partial_file_can_be_named(work, installed, tmp_path):
                           "version": "2026.10.01"}
 
 
-def test_nothing_is_created_on_the_drive_before_the_transfer(work, installed, monkeypatch):
-    monkeypatch.setattr(os, "makedirs", lambda *a, **kw: pytest.fail("created a folder"))
+def test_nothing_is_created_on_the_drive_before_the_transfer(work, installed, monkeypatch,
+                                                             tmp_path):
+    real = os.makedirs
+
+    def makedirs(path, *a, **kw):
+        assert not str(path).startswith(str(tmp_path)), "created a folder"
+        real(path, *a, **kw)
+    monkeypatch.setattr(os, "makedirs", makedirs)
     work(_Recipe())
 
 

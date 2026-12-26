@@ -72,6 +72,7 @@ class Workspace(QWidget):
 
         # Transfers report back to the catalog so a row shows its own progress.
         self.library.download_started.connect(self.catalog.on_download_started)
+        self.library.download_waiting.connect(self.catalog.on_download_waiting)
         self.library.download_progress.connect(self.catalog.on_download_progress)
         self.library.download_ended.connect(self.catalog.on_download_ended)
 
@@ -187,7 +188,7 @@ class Workspace(QWidget):
     def leave(self, yes: str, ask: bool = True) -> bool:
         """Give the drive up, stopping what is downloading. False when the
         user would rather stay. `yes` is the button that leaves."""
-        running = len(self.library.active_tasks)
+        running = len(self.library.running_downloads())
         # With the drive gone they are over already.
         if running and ask and not self.library.away and not self.library.ask_first(
                 lambda: self._ask_leave(running, yes)):
@@ -204,6 +205,9 @@ class Workspace(QWidget):
         else:
             text = f"{running} downloads are running."
             detail = "They stop, and resume from where they stopped when you start them again."
+        waiting = len(self.library.active_tasks) - running
+        if waiting:
+            detail += f" {waiting} more {'is' if waiting == 1 else 'are'} waiting and will not start."
         names = self.library.without_old_iso()
         if names:
             it = "it is" if len(names) == 1 else "they are"

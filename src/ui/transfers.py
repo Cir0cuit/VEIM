@@ -7,7 +7,7 @@ thread, which is the only one that knows what the user has said meanwhile.
 import os
 import threading
 from dataclasses import dataclass
-from typing import Callable, Optional, Set, Tuple, Union
+from typing import Callable, List, Optional, Set, Tuple, Union
 
 from PySide6.QtWidgets import QMessageBox
 
@@ -16,8 +16,9 @@ from src.core.downloader import (
 from src.core.inventory import MANAGED_DIRNAME, InventoryItem
 from src.core.logger import log
 from src.core.recipe_base import DistroRecipe, ScrapeError, is_older
-from src.ui import questions
+from src.ui import download_queue, questions
 from src.ui.distro_card import DistroCard
+from src.ui.download_queue import DownloadQueue
 from src.ui.downloading_card import DownloadingCard
 from src.ui.editions import catalog_name
 from src.ui.explain import explain_lookup
@@ -77,6 +78,29 @@ class Transfers:
             self._ask_next()
         return yes
 
+    # -------------------------------------------------------- whose turn it is
+
+    def _new_queue(self) -> DownloadQueue:
+        queue = DownloadQueue(ready=self._drive_is_there, parent=self)
+        queue.turns_changed.connect(self._show_turns)
+        return queue
+
+    def _show_turns(self):
+        for position, ck in enumerate(self.queue.waiting, start=1):
+            self._show_waiting(ck, download_queue.waiting_text(position))
+
+    def _show_waiting(self, ck: str, text: str):
+        row = self._row_of(ck)
+        if row is not None:
+            row.set_waiting(text)
+        target = self.download_targets.get(ck)
+        if target:
+            self.download_waiting.emit(*target, text)
+
+    def running_downloads(self) -> List[str]:
+        """The keys of those that have had their turn: what leaving would stop."""
+        return [ck for ck in self.active_tasks if not self.queue.is_waiting(ck)]
+
     def _busy_editions(self) -> Set[Tuple[str, str]]:
         """The editions being downloaded, as (distro key, flavor id)."""
         return {self.download_targets[ck] for ck in self.active_tasks
@@ -84,16 +108,13 @@ class Transfers:
 
     def _on_catalog_install_request(self, recipe: DistroRecipe, flavor_id: str,
                                     ck: str = ""):
-        """Start a download. `ck` names the installed row it replaces.
+        """Put a download in line. `ck` names the installed row it replaces.
 
         The catalog knows only a distro and a flavor, which is the plain
         composite key. A row passes its own key, because a second ISO of the
         same distro and flavor is filed under a longer one - and its update
         used to run on, and then overwrite, the first ISO's row instead.
         """
-        flavor_name = next((f.name for f in recipe.get_flavors() if f.id == flavor_id),
-                           flavor_id.title())
-        dname = catalog_name(recipe, flavor_id)
         ck = ck or self.inventory_mgr._composite_key(recipe.key, flavor_id)
 
         if ck in self.active_tasks:
@@ -112,6 +133,9 @@ class Transfers:
                 "VEIM's list of the ISOs on this drive could not be read. The Installed "
                 "page has the way out.")
             return
+        self._enqueue(recipe, flavor_id, ck)
+
+    def _enqueue(self, recipe: DistroRecipe, flavor_id: str, ck: str):
         # A failed attempt stays on screen until dismissed. Asking again is a
         # retry, and used to be swallowed because that row still held the key.
         self._remove_download_card(ck)
@@ -131,22 +155,22 @@ class Transfers:
         else:
             # Named as its row will be once it lands: "Ubuntu Desktop", not
             # "Ubuntu (Ubuntu Desktop)".
-            card = DownloadingCard(
-                key=recipe.key,
-                distro_name=dname,
-                flavor_name="",
-                on_cancel=lambda k=ck: self._cancel_download(k),
-            )
-            self.download_cards[ck] = card
-            self.download_layout.addWidget(card)
+            self._add_download_card(recipe, flavor_id, ck)
 
-            self.lbl_downloads.show()
-            self.empty_container.hide()
-            self.scroll.show()
+        self.queue.add(ck, lambda: self._begin(recipe, flavor_id, ck, token),
+                       expected=item.size_bytes if item else 0)
 
+    def _begin(self, recipe: DistroRecipe, flavor_id: str, ck: str, token: object):
+        """Its turn has come: find out what the release is, and fetch it."""
+        row = self._row_of(ck)
+        if row is not None:
+            row.begin_download()
+        self.download_waiting.emit(recipe.key, flavor_id, "")
+        flavor_name = next((f.name for f in recipe.get_flavors() if f.id == flavor_id),
+                           flavor_id.title())
         threading.Thread(
             target=self._worker_fetch_and_start_download,
-            args=(recipe, flavor_id, flavor_name, dname, ck, token),
+            args=(recipe, flavor_id, flavor_name, catalog_name(recipe, flavor_id), ck, token),
             daemon=True,
         ).start()
 
@@ -263,6 +287,23 @@ class Transfers:
         row = self.cards.get(ck)
         return row if row is not None and row.is_downloading else None
 
+    def _row_of(self, ck: str) -> Union[None, DistroCard, DownloadingCard]:
+        """Where this transfer is shown."""
+        return self.download_cards.get(ck) or self._updating_row(ck)
+
+    def _add_download_card(self, recipe: DistroRecipe, flavor_id: str, ck: str):
+        card = DownloadingCard(
+            key=recipe.key,
+            distro_name=catalog_name(recipe, flavor_id),
+            flavor_name="",
+            on_cancel=lambda: self._cancel_download(ck),
+        )
+        self.download_cards[ck] = card
+        self.download_layout.addWidget(card)
+        self.lbl_downloads.show()
+        self.empty_container.hide()
+        self.scroll.show()
+
     def _remove_download_card(self, ck: str):
         dcard = self.download_cards.pop(ck, None)
         if dcard:
@@ -312,6 +353,7 @@ class Transfers:
 
     def _start(self, ck: str, task: DownloadTask, needed: int):
         self.active_tasks[ck] = task
+        self.queue.attach(ck, task)
         if needed:
             # Before the thread does it: the next plan is made on this one.
             reserve(task, needed)
@@ -406,11 +448,8 @@ class Transfers:
     def _on_progress_slot(self, ck: str, task: DownloadTask):
         if self._closed or task.is_cancelled:
             return
-        dcard = self.download_cards.get(ck)
-        if dcard:
-            dcard.update_progress(task)
-        row = self._updating_row(ck)
-        if row:
+        row = self._row_of(ck)
+        if row is not None:
             row.update_progress(task)
 
         target = self.download_targets.get(ck)
@@ -422,11 +461,7 @@ class Transfers:
         """The transfer is over without an image."""
         if self._closed:
             return
-        # Leaving the key behind made a retry look like a download that was
-        # already running.
-        self.active_tasks.pop(ck, None)
-        self._download_tokens.pop(ck, None)
-        self._replaces.pop(ck, None)
+        self._let_go_of(ck)
 
         dcard = self.download_cards.get(ck)
         if dcard:
@@ -441,6 +476,14 @@ class Transfers:
             self.download_ended.emit(target[0], target[1], False, err_msg)
         if self._forget_reclaimed(ck, err_msg) or self.inventory_mgr.unreadable:
             self._refresh_rows()
+        self.queue.end(ck, download_queue.FAILED)
+
+    def _let_go_of(self, ck: str):
+        """The key is free again. Leaving it behind made a retry look like a
+        download that was already running."""
+        self.active_tasks.pop(ck, None)
+        self._download_tokens.pop(ck, None)
+        self._replaces.pop(ck, None)
 
     def _record(self, ck: str, task: Optional[DownloadTask], replaces: Optional[str]) -> str:
         """Put an image that has arrived into the inventory. Returns why it is
@@ -507,9 +550,7 @@ class Transfers:
                 self._note_problem()    # there may be no row to say it on
             return
 
-        self.active_tasks.pop(ck, None)
-        self._download_tokens.pop(ck, None)
-        self._replaces.pop(ck, None)
+        self._let_go_of(ck)
         self._reclaimed.discard(ck)
         row = self._updating_row(ck)
         self._remove_download_card(ck)
@@ -526,6 +567,7 @@ class Transfers:
             self.refresh_installed_list()       # an old ISO may still be there
         else:
             self._refresh_rows()
+        self.queue.end(ck, download_queue.DONE)
 
     def cancel_by_flavor(self, key: str, flavor_id: str):
         """Cancel a transfer addressed the way the catalog knows it."""
@@ -537,14 +579,14 @@ class Transfers:
             self._cancel_download(ck)
 
     def _cancel_download(self, ck: str):
+        # One still in line has no task: what an earlier attempt left on the
+        # drive is not discarded by calling this one off.
         task = self.active_tasks.get(ck)
         if task:
             task.cancel()
             if not task.is_cancelled:
                 return          # too late: it is on the drive, and about to be recorded
-        self.active_tasks.pop(ck, None)
-        self._download_tokens.pop(ck, None)
-        self._replaces.pop(ck, None)
+        self._let_go_of(ck)
 
         target = self.download_targets.pop(ck, None)
         if target:
@@ -557,6 +599,7 @@ class Transfers:
         # Cancelled on purpose, after being told what that would leave.
         self._forget_reclaimed(ck)
         self._refresh_rows()
+        self.queue.end(ck, download_queue.GONE)
 
     # ----------------------------------------------- the user's image_list
 

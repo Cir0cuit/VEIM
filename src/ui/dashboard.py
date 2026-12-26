@@ -80,6 +80,7 @@ class DashboardView(Transfers, QWidget):
     # the inventory's composite key, so any view can follow a transfer
     # without knowing how the inventory names things.
     download_started = Signal(str, str)                    # key, flavor_id
+    download_waiting = Signal(str, str, str)               # key, flavor_id, "" or its place
     download_progress = Signal(str, str, object)           # key, flavor, DownloadTask
     # key, flavor, ok, message. The message is empty when the user cancelled.
     download_ended = Signal(str, str, bool, str)
@@ -100,7 +101,9 @@ class DashboardView(Transfers, QWidget):
         self.unmanaged_rows: Dict[str, UnmanagedRow] = {}
         # Those of them the catalog could update: distro key -> flavor id -> image.
         self._copies: Dict[str, Dict[str, UnmanagedImage]] = {}
+        # What the user has asked for and is not over, waiting ones included.
         self.active_tasks: Dict[str, Optional[DownloadTask]] = {}
+        self.queue = self._new_queue()
         # Every transfer whose thread has not reported its end yet, and the
         # file it set out to replace. A cancelled one is not in active_tasks
         # any more, but may have its files open for a while, or land after all.
@@ -389,6 +392,7 @@ class DashboardView(Transfers, QWidget):
             self._forget_reclaimed(ck)      # could not be written down without it
         self.refresh_installed_list()
         self._tidy_soon.start()
+        self.queue.advance()
 
     def let_go(self) -> List[threading.Event]:
         """Stop using the drive, so that it can be ejected. Each event is set
@@ -405,6 +409,7 @@ class DashboardView(Transfers, QWidget):
                 return
             self._closed = True
         self._to_ask.clear()
+        self.queue.close()
         QGuiApplication.instance().applicationStateChanged.disconnect(self._on_app_state)
         for timer in (self._tidy_soon, self._tidy_later, self._ask_app_later):
             timer.stop()
@@ -428,7 +433,7 @@ class DashboardView(Transfers, QWidget):
     def without_old_iso(self) -> List[str]:
         """The running updates that have deleted the ISO they replace."""
         items = self.inventory_mgr.items
-        return [items[ck].display_name for ck in self.active_tasks
+        return [items[ck].display_name for ck in self.running_downloads()
                 if ck in self._reclaimed and ck in items]
 
     # ------------------------------------------------------------- listing

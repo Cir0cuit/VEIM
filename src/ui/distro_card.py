@@ -162,6 +162,12 @@ class DistroCard(Row):
         self._latest_ver = str(latest_ver)
         self._render()
 
+    def set_waiting(self, text: str):
+        """An update that has been asked for and is not running yet."""
+        self.progress.setRange(0, 100)
+        self.progress.setValue(0)
+        self.meta.setText(text)
+
     def begin_download(self):
         self._downloading = True
         self._outcome = None

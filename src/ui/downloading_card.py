@@ -22,17 +22,25 @@ class DownloadingCard(Row):
         self.icon.set_distro(key)
 
         self.title.setText(f"{distro_name} ({flavor_name})" if flavor_name else distro_name)
-        self.meta.setText("Starting…")
 
         self.progress = QProgressBar()
         self.progress.setTextVisible(False)
         self.progress.setFixedHeight(6)
-        self.progress.setRange(0, 0)     # indeterminate until a size is known
         self.text_col.addWidget(self.progress)
 
         # Also how a failed transfer is dismissed; see show_error().
         self.btn_action = make_button("Cancel", "danger", lambda: on_cancel and on_cancel())
         self.add_action(self.btn_action)
+        self.begin_download()
+
+    def set_waiting(self, text: str):
+        self.progress.setRange(0, 100)
+        self.progress.setValue(0)
+        self.meta.setText(text)
+
+    def begin_download(self):
+        self.progress.setRange(0, 0)     # indeterminate until a size is known
+        self.meta.setText("Starting…")
 
     def update_progress(self, task: DownloadTask):
         show_progress(self.progress, self.meta, task, lead="")

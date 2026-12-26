@@ -255,6 +255,8 @@ class CatalogRow(Row):
         # looked up. Keyed per flavor so the selector always shows the state of
         # the edition on screen.
         self._downloading: Dict[str, Optional[DownloadTask]] = {}
+        # Those of them whose turn has not come: what to say about that.
+        self._waiting: Dict[str, str] = {}
         # flavor id -> why its last download failed. Per flavor for the same
         # reason: switching editions shows that edition's state, and only its.
         self._errors: Dict[str, str] = {}
@@ -294,7 +296,12 @@ class CatalogRow(Row):
             task = self._downloading[flavor]
             self.badge.hide()
             self.progress.show()
-            if task is None:
+            waiting = self._waiting.get(flavor, "")
+            if task is None and waiting:
+                self.progress.setRange(0, 100)
+                self.progress.setValue(0)
+                self.note.setText(waiting)
+            elif task is None:
                 # Looking the release up, or connecting: nothing has arrived.
                 self.progress.setRange(0, 0)
                 self.note.setText("Starting…")
@@ -395,8 +402,15 @@ class CatalogRow(Row):
         if flavor_id == self.current_flavor():
             self._sync_state()
 
+    def set_waiting(self, flavor_id: str, text: str):
+        """Say where in line it is, "" once its turn has come."""
+        self._waiting[flavor_id] = text
+        if flavor_id == self.current_flavor():
+            self._sync_state()
+
     def clear_downloading(self, flavor_id: str, message: str = ""):
         self._downloading.pop(flavor_id, None)
+        self._waiting.pop(flavor_id, None)
         if message:
             self._errors[flavor_id] = message
         else:
@@ -733,6 +747,11 @@ class CatalogView(QWidget):
         row = self.rows.get(key)
         if row:
             row.set_downloading(flavor_id)
+
+    def on_download_waiting(self, key: str, flavor_id: str, text: str):
+        row = self.rows.get(key)
+        if row:
+            row.set_waiting(flavor_id, text)
 
     def on_download_progress(self, key: str, flavor_id: str, task: DownloadTask):
         row = self.rows.get(key)
