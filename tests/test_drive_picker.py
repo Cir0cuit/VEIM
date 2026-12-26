@@ -9,7 +9,7 @@ pytest.importorskip("PySide6")
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtWidgets import QMessageBox, QPushButton
 
-from src.core import definitions, settings
+from src.core import definitions, inventory, settings
 from src.core.drive import DriveDetector, DriveInfo
 from src.ui import drive_picker
 from src.ui.drive_picker import DrivePickerView, is_last_used, remember_drive
@@ -414,6 +414,39 @@ def test_a_drive_that_is_gone_is_not_opened(show, opened, computer, stick):
     assert opened == []
     assert picker.message.text().endswith("is no longer connected.")
     assert picker.cards == []
+
+
+def test_a_drive_pulled_during_the_question_is_not_opened(show, opened, computer, stick,
+                                                          as_drive, monkeypatch):
+    definitions.get()
+    picker = show(as_drive(make_drive(stick, "STICK", ventoy=False)))
+
+    def pulled(box):
+        os.rmdir(stick)
+        computer.drives = []
+        anyway = next(b for b in box.buttons() if b.text() == "Open Anyway")
+        monkeypatch.setattr(box, "clickedButton", lambda: anyway, raising=False)
+    monkeypatch.setattr(QMessageBox, "exec", pulled)
+    picker.cards[0].btn.click()
+    assert opened == [] and picker.cards == []
+    assert picker.message.text().endswith("is no longer connected.")
+
+
+@pytest.mark.parametrize("left", [
+    pytest.param({"device": 1, "is_mount": False}, id="its mount point stays behind"),
+    pytest.param({"device": 2, "is_mount": True}, id="another drive has its letter"),
+])
+def test_what_is_at_the_path_of_a_drive_that_left_is_not_opened(show, opened, stick, monkeypatch,
+                                                                left):
+    definitions.get()
+    there = {"device": 1, "is_mount": True}
+    monkeypatch.setattr(inventory, "_volume_at", lambda path: inventory._Volume(
+        size=there["device"], uuid="", **there))
+    picker = show(make_drive(stick))
+    there = left
+    picker.cards[0].btn.click()
+    assert opened == []
+    assert picker.message.text().endswith("is no longer connected.")
 
 
 @pytest.fixture

@@ -20,7 +20,7 @@ from PySide6.QtCore import QEvent, QObject, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QCursor, QGuiApplication
 
 from src import __version__
-from src.core import definitions, settings
+from src.core import definitions, inventory, settings
 from src.core.drive import DriveInfo, DriveDetector
 from src.core.logger import log
 from src.ui.components import (
@@ -97,7 +97,7 @@ def _load_definitions() -> str:
 
 class _Bridge(QObject):
     """Carries what a worker thread found back onto the UI thread."""
-    listed = Signal(object, object)     # which look, List[DriveInfo]
+    listed = Signal(object, object)     # which look, List[(DriveInfo, its volume)]
     loaded = Signal(str)                # why there are no definitions, "" if there are
 
 
@@ -285,7 +285,9 @@ class DrivePickerView(QWidget):
         self._signature = ""
         self._look: Optional[object] = None     # the look at the drives now running
         self._look_again = False
+        self._volumes: Dict[str, object] = {}   # what was mounted at each path when listed
         self._opening = ""                      # the drive chosen and not open yet
+        self._opening_volume = None
         self._loading = False
         self._was_away = False
 
@@ -456,7 +458,8 @@ class DrivePickerView(QWidget):
 
         def _worker():
             try:
-                found.extend(DriveDetector.get_drives())
+                found.extend((drive, inventory._volume_at(drive.path))
+                             for drive in DriveDetector.get_drives())
             except Exception as e:
                 log.error(f"Drive detection failed: {e}")
             done.set()
@@ -468,13 +471,14 @@ class DrivePickerView(QWidget):
         elif self._drives is None:
             self._show_empty("Looking for drives…", "")
 
-    def _on_listed(self, look, found: List[DriveInfo]):
+    def _on_listed(self, look, found: list):
         if look is not self._look:
             return              # shown already, by the refresh() that waited for it
         self._look = None
         # The disk the system runs from is no place to look for. Whoever keeps
         # ISOs on it reaches it with Browse Folder.
-        drives = [d for d in found if not d.is_system]
+        drives = [d for d, _ in found if not d.is_system]
+        self._volumes = {d.path: volume for d, volume in found}
         last = [is_last_used(d) for d in drives]
         order = sorted(range(len(drives)), key=lambda i: (not drives[i].is_ventoy, not last[i]))
         self._show([drives[i] for i in order], [last[i] for i in order])
@@ -597,16 +601,20 @@ class DrivePickerView(QWidget):
             return
         self._set_opening("")
         self.message.say("")
-        if not os.path.isdir(path):
+        # For a card what was there when it was listed: by now the drive may
+        # have left its mount point behind, or its letter to another one.
+        volume = self._volumes.get(path) or inventory._volume_at(path)
+        if not self._is_still_there(path, volume):
             self._say_gone(path)
             return
         if not self._without_ventoy(path):
             return
         if definitions.loaded() is not None:
-            self._finish(path)
+            self._finish(path, volume)
             return
         # Loading takes a moment, and a check for newer ones may still run.
         self._set_opening(path)
+        self._opening_volume = volume
         if not any(self._is_opening(card.drive) for card in self.cards):
             self.message.say(f"Opening {_short(path)}…")
         if not self._loading:
@@ -623,17 +631,23 @@ class DrivePickerView(QWidget):
         if problem:
             self._set_opening("")
             self.message.say(problem, "Try Again", lambda: self._try_again(path), error=True)
-        elif not os.path.isdir(path):
-            self._set_opening("")
-            self._say_gone(path)
         else:
-            self._finish(path)
+            self._finish(path, self._opening_volume)
 
     def _try_again(self, path: str):
         definitions.retry()
         self._open(path)
 
-    def _finish(self, path: str):
+    @staticmethod
+    def _is_still_there(path: str, volume) -> bool:
+        return volume is not None and volume.is_still(inventory._volume_at(path))
+
+    def _finish(self, path: str, volume):
+        # It can have been pulled during the question or the loading.
+        if not self._is_still_there(path, volume):
+            self._set_opening("")
+            self._say_gone(path)
+            return
         try:
             self.on_drive_selected(path)
         finally:
