@@ -1,4 +1,5 @@
 """Whose turn it is to download, and what is said meanwhile."""
+import os
 import time
 from types import SimpleNamespace
 
@@ -11,7 +12,7 @@ from src.core.definitions import registry
 from src.ui import download_queue
 from src.ui.download_queue import DONE, FAILED, GONE, DownloadQueue
 from tests.open_drive import (  # noqa: F401 - fixtures
-    ARCH, DEBIAN, asked, installed, land, new_task, open_workspace, press_update, told)
+    ARCH, ARCH_ISO, DEBIAN, asked, installed, land, new_task, open_workspace, press_update, told)
 
 MB = 1024 ** 2
 
@@ -202,6 +203,21 @@ def _until(condition):
     deadline = time.monotonic() + 5
     while not condition() and time.monotonic() < deadline:
         time.sleep(0.01)
+
+
+def test_an_update_stays_in_reach_when_its_old_iso_goes(full, tmp_path):
+    """Regression: the row went with the file, and the transfer ran on with no
+    way to follow or stop it."""
+    lib = full.library
+    os.remove(tmp_path / "Managed_ISOs" / ARCH_ISO)
+    lib.refresh()
+    assert ARCH not in lib.cards
+    card = lib.download_cards[ARCH]
+    assert card.meta.text() == "Waiting, next in line"
+    lib._cancel_download("ubuntu::desktop")
+    assert card.meta.text() == "Starting…"
+    card.btn_action.click()
+    assert ARCH not in lib.active_tasks and ARCH not in lib.download_cards
 
 
 def test_one_called_off_in_line_leaves_an_earlier_partial_file(full, tmp_path):

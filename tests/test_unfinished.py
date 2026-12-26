@@ -325,3 +325,9 @@ def test_a_new_release_takes_the_partial_files_of_older_ones_along(installed, tm
     assert not os.path.exists(older)
     assert all(os.path.exists(path) for path in (newer, other, unknown)), \
         "deleted what is not older, not of this edition, or perhaps not VEIM's"
+
+
+def test_a_drive_without_downloads_is_no_problem(tmp_path, monkeypatch):
+    from src.ui import unfinished
+    monkeypatch.setattr(unfinished, "find_partials", lambda folder: pytest.fail("a log entry"))
+    assert unfinished.find_leftovers(str(tmp_path / "Managed_ISOs")) == []

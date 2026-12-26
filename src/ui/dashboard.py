@@ -519,6 +519,8 @@ class DashboardView(Transfers, MakingRoom, Unfinished, Checking, QWidget):
             self._pending_checks.discard(ck)
             if self._paused.pop(ck, None):
                 self._reclaimed.discard(ck)     # its partial file is listed by itself
+            elif ck in self.active_tasks:
+                self._move_to_downloads(ck)
 
         for index, (ck, it) in enumerate(records.items()):
             card = self.cards.get(ck)

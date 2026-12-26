@@ -14,9 +14,7 @@ from src.core.definitions import registry
 from src.core.downloader import DownloadTask
 from src.core.inventory import InventoryItem
 from src.ui import questions
-from src.ui.transfers import SpacePlan, _gb
-
-ASIDE_TEXT = "Waiting for the others, needs the space of the old ISO"
+from src.ui.transfers import ASIDE_TEXT, SpacePlan, _gb
 
 
 class MakingRoom:

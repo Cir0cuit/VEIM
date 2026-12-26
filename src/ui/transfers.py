@@ -13,6 +13,7 @@ from PySide6.QtWidgets import QMessageBox
 
 from src.core.downloader import (
     DownloadTask, describe_failure, free_for_download, probe_size, reserve, too_large_for)
+from src.core.definitions import registry
 from src.core.inventory import MANAGED_DIRNAME
 from src.core.logger import log
 from src.core.recipe_base import DistroRecipe, ScrapeError, is_older
@@ -25,6 +26,7 @@ from src.ui.editions import catalog_name, offered
 from src.ui.explain import explain_lookup
 from src.ui.unfinished import amount
 
+ASIDE_TEXT = "Waiting for the others, needs the space of the old ISO"
 DISCONNECTED = "The drive was disconnected. Plug it back in and try again."
 
 
@@ -356,6 +358,20 @@ class Transfers:
         self.empty_container.hide()
         self.scroll.show()
         return card
+
+    def _move_to_downloads(self, ck: str):
+        """The ISO this update was to replace is gone from the drive, and its
+        row with it. The transfer is not, and must stay in reach."""
+        key, flavor_id = self.download_targets[ck]
+        recipe = registry().get_recipe(key)
+        if recipe is None:
+            return
+        card = self._add_download_card(recipe, flavor_id, ck)
+        if self.active_tasks[ck] is not None:
+            card.begin_transfer()
+        elif ck in self._aside:
+            self._show_waiting(ck, ASIDE_TEXT)
+        self._show_turns()
 
     def _remove_download_card(self, ck: str) -> int:
         """Returns where it was, -1 when there was none."""

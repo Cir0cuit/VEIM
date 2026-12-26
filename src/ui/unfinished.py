@@ -54,7 +54,9 @@ class Leftover:
 
 def find_leftovers(folder: str) -> List[Leftover]:
     """What is there to go on with, or to discard."""
-    found = []
+    found: List[Leftover] = []
+    if not os.path.isdir(folder):
+        return found            # nothing was ever downloaded to this drive
     for partial in find_partials(folder):
         key, flavor_id = partial.key, partial.flavor_id
         if not key:
