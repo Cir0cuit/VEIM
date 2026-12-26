@@ -311,6 +311,11 @@ class VentoyConfig:
         return any(isinstance(entry, str) and path_matches(entry, image_path)
                    for entry in self.data[key])
 
+    def unlisted(self, image_path: str) -> bool:
+        """Whether Ventoy leaves the image out and show() has a list to add it to."""
+        return bool(self.menu_problem(image_path)) and any(
+            not self._lists(key, image_path) for key in self._own_keys("image_list"))
+
     def show(self, image_path: str) -> str:
         """Add an image to every image_list the user has. Never starts one:
         that would hide everything else on the drive. "" when Ventoy lists the

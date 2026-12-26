@@ -338,6 +338,9 @@ class InventoryManager:
         # What the last write to the drive could not do, "" when it worked.
         self.last_error = ""
         self._unsaved = False       # the last write of the inventory itself failed
+        # The last tidying left something that changed within SETTLE_SECONDS:
+        # worth another look once that time is over.
+        self.unsettled = False
         self._volume = _volume_at(ventoy_root)
         self.load()
         # VEIM up to 1.1.2 confined Ventoy to Managed_ISOs, which hid every other
@@ -724,6 +727,11 @@ class InventoryManager:
         row costs nothing."""
         return self.ventoy_config.menu_problem(ventoy_path)
 
+    def unlisted(self, ventoy_path: str) -> bool:
+        """Whether the image is missing from the user's own image_list, which
+        is what show_in_menu() can do something about."""
+        return self.ventoy_config.unlisted(ventoy_path)
+
     def show_in_menu(self, ventoy_path: str) -> str:
         """Add an image to the image_list the user keeps in ventoy.json.
         Returns "" once Ventoy lists it, else why it still does not."""
@@ -1063,6 +1071,7 @@ class InventoryManager:
         # What another window has written by now - not what was read when this
         # one opened. With the drive unplugged nothing on it can be sorted.
         # Nor while a download that arrived could not be recorded.
+        self.unsettled = False
         if self._begin() or self._unwritten or not os.path.isdir(self.managed_dir):
             return []
         self.ventoy_config.load()
@@ -1075,7 +1084,10 @@ class InventoryManager:
         busy |= {name.lower() for name in self.to_delete}
 
         def recent(st: os.stat_result) -> bool:
-            return now - st.st_mtime < SETTLE_SECONDS
+            age = now - st.st_mtime
+            # Dated in the future, it is as recent as ever a minute from now.
+            self.unsettled |= -SETTLE_SECONDS < age < SETTLE_SECONDS
+            return age < SETTLE_SECONDS
 
         def arriving(path: str) -> bool:
             """Being written still: by a browser (a sibling .part and the
