@@ -124,6 +124,16 @@ def test_the_sidebar_counts_them_and_leads_to_them(installed, qapp):
     assert summary.isHidden()
 
 
+def test_the_sidebar_is_quiet_about_them_without_the_drive(installed, monkeypatch):
+    lib, summary = installed.library, installed.sidebar.downloads
+    run_update(installed)
+    assert summary.isVisible()
+    monkeypatch.setattr(lib.inventory_mgr, "present", lambda: False)
+    installed.refresh_drive()
+    lib.queue._tick.timeout.emit()
+    assert lib.away and summary.isHidden()
+
+
 def test_the_window_asks_for_attention_when_the_last_one_ends(behind, outside):
     settings.set("parallel_downloads", 1)
     lib = behind.library

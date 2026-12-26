@@ -156,6 +156,20 @@ def test_a_paused_update_without_its_old_iso_keeps_its_row(installed, asked):
     assert ARCH not in lib.cards and ARCH in lib.download_cards
 
 
+def test_a_paused_update_without_its_old_iso_outlives_a_missing_drive(installed, monkeypatch):
+    lib = installed.library
+    card, _ = run_update(installed)
+    lib.inventory_mgr.make_room(ARCH)
+    lib._reclaimed.add(ARCH)
+    card.btn_pause.click()
+    with monkeypatch.context() as patch:
+        patch.setattr(lib.inventory_mgr, "present", lambda: False)
+        installed.refresh_drive()
+        assert lib.away
+    installed.refresh_drive()
+    assert lib.cards.get(ARCH) is card and card.is_paused
+
+
 def test_nothing_is_asked_about_a_paused_one(installed, asked):
     card, _ = run_update(installed)
     card.btn_pause.click()
@@ -326,6 +340,18 @@ def test_a_new_release_takes_the_partial_files_of_older_ones_along(installed, tm
     assert not os.path.exists(older)
     assert all(os.path.exists(path) for path in (newer, other, unknown)), \
         "deleted what is not older, not of this edition, or perhaps not VEIM's"
+
+
+def test_a_new_release_leaves_what_a_paused_row_goes_on_with(installed, tmp_path):
+    """Two ISOs of one edition have a row each."""
+    lib = installed.library
+    older = leave_part(tmp_path / "Managed_ISOs", "archlinux-2026.08.01-x86_64.iso", key="arch",
+                       flavor_id="standard", version="2026.08.01")
+    lib._paused["the other row"] = DownloadTask("https://example.invalid/x.iso",
+                                                older[:-len(".part")])
+    _, task = run_update(installed)
+    land(installed, ARCH, task)
+    assert os.path.exists(older)
 
 
 def test_a_drive_without_downloads_is_no_problem(tmp_path, monkeypatch):

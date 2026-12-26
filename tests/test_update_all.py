@@ -134,10 +134,14 @@ def test_what_does_not_fit_is_asked_about_once_when_the_rest_is_done(tight, aske
     assert {c.item.version for c in lib.cards.values()} == set(NEW.values())
 
 
-def test_no_leaves_every_old_iso(tight, asked):
+def test_no_leaves_every_old_iso(tight, asked, monkeypatch):
+    from src.ui import making_room
+    alerts = []
+    monkeypatch.setattr(making_room.QApplication, "alert", staticmethod(alerts.append))
     for ck in tight.order:
         ready(tight, ck)
     assert len(asked) == 1 and tight.library.active_tasks == {}
+    assert alerts == [tight.window()], "nobody may be looking"
     assert all(is_there(tight, ck) for ck in OLD)
     assert all("Not enough space for the new release" in c.meta.text()
                for c in tight.library.cards.values())

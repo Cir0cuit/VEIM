@@ -208,8 +208,15 @@ def test_no_connection_is_said_once(installed):
         lib._on_answer(ck, Answer("Failed", NO_CONNECTION, True))
         assert lib.cards[ck].status.text() == "Check failed"
     assert lib.subtitle.text() == "No internet connection  ·  2 distributions"
-    lib._handle_check_all()
-    assert "internet" not in lib.subtitle.text()
+    lib.cards[ARCH].btn_check.click()
+    assert "internet" not in lib.subtitle.text(), "not known until that has its answer"
+
+
+def test_leaving_the_drive_ends_the_checks(installed, monkeypatch):
+    closed = []
+    monkeypatch.setattr(installed.library.checks, "close", lambda: closed.append(1))
+    installed.sidebar.btn_change.click()
+    assert closed == [1]
 
 
 # --------------------------------------------------------------- remembered
