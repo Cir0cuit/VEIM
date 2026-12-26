@@ -393,8 +393,27 @@ def test_a_drive_without_ventoy_asks_with_cancel_as_the_default(show, opened, an
     card.btn.click()
     assert opened == [stick]
 
-    # Answered: the drive opened last is not asked about again.
-    remember_drive(stick)
+    # Answered, so not asked again.
+    card.btn.click()
+    assert len(answers) == 2 and opened == [stick, stick]
+
+
+def test_a_drive_that_lost_its_ventoy_is_asked_about(show, opened, answers, stick, as_drive):
+    """It has been opened before, but the question has not been put."""
+    definitions.get()
+    remember_drive(as_drive(make_drive(stick, "STICK")).path)
+    drive = as_drive(make_drive(stick, "STICK", ventoy=False))
+    assert is_last_used(drive)
+    show(drive).cards[0].btn.click()
+    assert len(answers) == 1 and opened == []
+
+
+def test_a_drive_without_a_name_is_asked_about_each_time(show, opened, answers, stick, as_drive):
+    """Windows gives its letter as its label, and the next one has the same."""
+    definitions.get()
+    card = show(as_drive(make_drive(stick, stick, ventoy=False))).cards[0]
+    answers.say = "Open Anyway"
+    card.btn.click()
     card.btn.click()
     assert len(answers) == 2 and opened == [stick, stick]
 

@@ -3,6 +3,7 @@
     theme               name of a theme, or "System"
     window              the window's size and place, base64
     last_drive          "path" and "label" of the drive last opened
+    without_ventoy      the same of the drive last opened knowing it has no Ventoy
     parallel_downloads  1 to 4
     check_on_open       look for updates as soon as a drive is opened
     sort                how the installed list is sorted

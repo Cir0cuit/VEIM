@@ -63,20 +63,29 @@ def _label_beside(drive: DriveInfo) -> str:
     return drive.label
 
 
+def _record(setting: str, drive: DriveInfo):
+    settings.set(setting, {"path": drive.path, "label": drive.label})
+
+
+def _is_recorded(setting: str, drive: DriveInfo) -> bool:
+    """Whether `setting` is about this drive. By its label as well: the next
+    stick plugged in gets the same letter."""
+    stored = settings.get(setting, {})
+    path = stored.get("path")
+    return (isinstance(path, str) and bool(path) and _same_path(path, drive.path)
+            and stored.get("label") == drive.label)
+
+
 def remember_drive(path: str):
     """Record the drive that has been opened, for the next time it is chosen."""
     drive = DriveDetector.inspect_path(path)
     if drive is not None:
-        settings.set("last_drive", {"path": drive.path, "label": drive.label})
+        _record("last_drive", drive)
 
 
 def is_last_used(drive: DriveInfo) -> bool:
-    """Whether this is the drive opened last. By its label as well: the next
-    stick plugged in gets the same letter."""
-    last = settings.get("last_drive", {})
-    path = last.get("path")
-    return (isinstance(path, str) and bool(path) and _same_path(path, drive.path)
-            and last.get("label") == drive.label)
+    """Whether this is the drive opened last."""
+    return _is_recorded("last_drive", drive)
 
 
 def _load_definitions() -> str:
@@ -671,12 +680,17 @@ class DrivePickerView(QWidget):
 
     def _without_ventoy(self, path: str) -> bool:
         """Whether to open `path`: asked when it is a drive that is proven to
-        have no Ventoy. Not again for the one used last, where it has been
-        answered, nor for a folder, which is not meant to boot."""
+        have no Ventoy. Not again where the answer was to open it anyway, nor
+        for a folder, which is not meant to boot."""
         if not os.path.ismount(path):
             return True
         drive = DriveDetector.inspect_path(path)
-        if drive is None or drive.ventoy is not False or is_last_used(drive):
+        if drive is None or drive.ventoy is not False:
+            return True
+        # A Windows volume without a label reports its letter: nothing tells
+        # it from the next one there.
+        named = _short(drive.label) != _short(drive.path)
+        if named and _is_recorded("without_ventoy", drive):
             return True
         label = _label_beside(drive)
         box = QMessageBox(self)
@@ -691,4 +705,8 @@ class DrivePickerView(QWidget):
         box.addButton(QMessageBox.StandardButton.Cancel)
         box.setDefaultButton(QMessageBox.StandardButton.Cancel)
         box.exec()
-        return box.clickedButton() is anyway
+        if box.clickedButton() is not anyway:
+            return False
+        if named:
+            _record("without_ventoy", drive)
+        return True
