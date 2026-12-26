@@ -873,7 +873,10 @@ class Button(QPushButton):
         # belongs to the dialog's default button.
         if (event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
                 and not isinstance(self.window(), QDialog)):
-            self.click()
+            # Once however long it is held, as Space does: Download becomes
+            # Cancel under the finger.
+            if not event.isAutoRepeat():
+                self.click()
             return
         super().keyPressEvent(event)
 

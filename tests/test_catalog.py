@@ -8,8 +8,8 @@ import requests
 
 pytest.importorskip("PySide6")
 
-from PySide6.QtCore import QPoint, QPointF, Qt
-from PySide6.QtGui import QWheelEvent
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+from PySide6.QtGui import QKeyEvent, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel, QProgressBar, QPushButton, QVBoxLayout, QWidget
 
@@ -488,6 +488,20 @@ def test_return_presses_a_focused_button(qapp):
     QTest.keyClick(btn, Qt.Key.Key_Return)
     assert pressed == [1]
     btn.close()
+
+
+def test_holding_return_presses_a_button_once(make_view):
+    """Download turns into Cancel under the finger."""
+    log = []
+    view = make_view(
+        on_install=lambda r, f: (log.append("install"), view.on_download_started(r.key, f)),
+        on_cancel=lambda r, f: log.append("cancel"))
+    btn = view.rows["arch"].btn
+    for repeated in (False, True, True):
+        QApplication.sendEvent(btn, QKeyEvent(
+            QEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.NoModifier,
+            "\r", repeated))
+    assert log == ["install"]
 
 
 @pytest.mark.parametrize("name", list(THEMES))
