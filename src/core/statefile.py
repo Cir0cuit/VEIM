@@ -9,13 +9,30 @@ import os
 from src.core.logger import log
 
 
+def load(path: str) -> dict:
+    """The object in `path`; {} when there is nothing in it.
+
+    OSError when it cannot be read, ValueError when it holds something else.
+    """
+    # utf-8-sig: Notepad and PowerShell write UTF-8 with a BOM.
+    with open(path, encoding="utf-8-sig") as handle:
+        content = handle.read()
+    if not content.strip():
+        return {}
+    try:
+        data = json.loads(content)
+    except RecursionError:
+        raise ValueError("nested too deeply") from None
+    if not isinstance(data, dict):
+        raise ValueError("the top level is not an object")
+    return data
+
+
 def read(path: str) -> dict:
     """The object in `path`; {} when it is missing, damaged or not an object."""
     try:
-        with open(path, encoding="utf-8") as handle:
-            data = json.load(handle)
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError, RecursionError):
+        return load(path)
+    except (OSError, ValueError):
         return {}
 
 

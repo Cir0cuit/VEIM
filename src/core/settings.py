@@ -33,11 +33,12 @@ def get(name: str, default: Any = None) -> Any:
 def set(name: str, value: Any) -> None:  # noqa: A001 - read as settings.set()
     with _lock:
         path = paths.state_path(FILE)
-        data = statefile.read(path)
-        if not data and _unreadable(path):
+        try:
+            data = _load_to_change(path)
+        except OSError as e:
             # There but locked or forbidden, not damaged: writing now would
             # replace every other setting with this one.
-            log.warning(f"Could not read {path}; {name} was not saved")
+            log.warning(f"{name} was not saved: {e}")
             return
         if name in data and data[name] == value and type(data[name]) is type(value):
             return
@@ -45,11 +46,14 @@ def set(name: str, value: Any) -> None:  # noqa: A001 - read as settings.set()
         statefile.write(path, data)
 
 
-def _unreadable(path: str) -> bool:
+def _load_to_change(path: str) -> dict:
+    """The settings in `path`. A file that makes no sense is moved out of the
+    way first: a comma too many in an edit by hand must not cost the rest."""
     try:
-        with open(path, "rb"):
-            return False
+        return statefile.load(path)
     except FileNotFoundError:
-        return False
-    except OSError:
-        return True
+        return {}
+    except ValueError as e:
+        os.replace(path, path + ".bad")
+        log.warning(f"Could not make sense of {path} ({e}); it is now {path}.bad")
+        return {}

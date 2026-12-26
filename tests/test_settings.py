@@ -30,14 +30,40 @@ def test_a_setting_survives_and_leaves_the_others_alone():
     assert os.listdir(os.path.dirname(_file())) == [settings.FILE], "nothing left beside it"
 
 
-@pytest.mark.parametrize("content", ["", "{ not json", "[1, 2]", '"theme"', "null"])
-def test_a_damaged_file_counts_as_no_settings(content):
+@pytest.mark.parametrize("content", [
+    '{"theme": "Nord",}', "[1, 2]", '"theme"', "null", "[" * 100_000])
+def test_a_damaged_file_counts_as_no_settings_and_is_kept(content):
+    """Damaged by an edit, as a rule: what was in it can still be put right."""
     with open(_file(), "w", encoding="utf-8") as handle:
         handle.write(content)
 
-    assert settings.get("theme", "Nord") == "Nord"
+    assert settings.get("theme", "System") == "System"
     settings.set("theme", "Dracula")
-    assert settings.get("theme", "Nord") == "Dracula"
+
+    assert settings.get("theme", "System") == "Dracula"
+    with open(_file() + ".bad", encoding="utf-8") as handle:
+        assert handle.read() == content
+
+
+@pytest.mark.parametrize("content", ["", " \n", "{}"])
+def test_an_empty_file_is_not_worth_keeping(content):
+    with open(_file(), "w", encoding="utf-8") as handle:
+        handle.write(content)
+
+    settings.set("theme", "Dracula")
+
+    assert os.listdir(os.path.dirname(_file())) == [settings.FILE]
+
+
+def test_a_file_saved_with_a_byte_order_mark_is_read():
+    """As Notepad and PowerShell save it."""
+    with open(_file(), "w", encoding="utf-8-sig") as handle:
+        json.dump({"theme": "Nord", "parallel_downloads": 3}, handle)
+
+    settings.set("sort", "name")
+
+    assert settings.get("theme") == "Nord" and settings.get("parallel_downloads") == 3
+    assert settings.get("sort") == "name"
 
 
 def test_a_value_of_the_wrong_type_is_not_handed_out():
@@ -52,8 +78,10 @@ def test_a_file_that_cannot_be_read_is_not_written_over(monkeypatch):
     """Locked by another program for a moment, not damaged: the settings in it
     are still there."""
     settings.set("theme", "Nord")
-    monkeypatch.setattr(settings.statefile, "read", lambda path: {})
-    monkeypatch.setattr(settings, "_unreadable", lambda path: True)
+
+    def locked(path):
+        raise PermissionError(13, "in use", path)
+    monkeypatch.setattr(settings.statefile, "load", locked)
 
     settings.set("sort", "name")
 
