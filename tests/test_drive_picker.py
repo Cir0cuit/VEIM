@@ -308,6 +308,32 @@ def test_a_drive_slow_to_answer_does_not_hold_the_window_up(show, computer, monk
     assert paths(picker) == ["/b"]
 
 
+@pytest.mark.parametrize("listed", [True, False])
+def test_a_drive_that_does_not_answer_is_said_to(show, computer, monkeypatch, qtbot, listed):
+    monkeypatch.setattr(drive_picker, "OVERDUE_MS", 20)
+    awake = threading.Event()
+    listing = computer.list
+
+    def dead():
+        awake.wait(10)
+        return listing()
+    if listed:
+        picker = show(make_drive("/b"))
+        assert picker.overdue.text() == ""
+    monkeypatch.setattr(drive_picker, "LISTING_WAIT", 0.01)
+    monkeypatch.setattr(DriveDetector, "get_drives", staticmethod(dead))
+    if listed:
+        picker.refresh()
+    else:
+        picker = show(make_drive("/b"))
+    qtbot.waitUntil(lambda: "not answering" in picker.overdue.text())
+    awake.set()
+    qtbot.waitUntil(lambda: picker._look is None)
+    assert picker.overdue.text() == "" and paths(picker) == ["/b"]
+    qtbot.wait(40)
+    assert picker.overdue.text() == ""
+
+
 def fits(picker):
     """Whether the list is as high as what is in it."""
     host = picker.list_host

@@ -39,11 +39,14 @@ SETTLE_MACOS_MS = 6_000
 # How long the window waits for the drives to answer. They normally do within
 # it, and are then on screen at once; one that is asleep takes seconds.
 LISTING_WAIT = 0.15
+# After this long, one of them is said to keep the others waiting.
+OVERDUE_MS = 5_000
 LIST_WIDTH = 600
 
 NO_VENTOY = "No Ventoy drive found"
 NO_VENTOY_HELP = "Plug it in, or install Ventoy on a USB drive first."
 MOUNT_HELP = "A drive has to be mounted to be listed here."
+OVERDUE = "One of the drives is not answering yet. Browse Folder opens another one without waiting."
 
 
 def _short(path: str) -> str:
@@ -321,6 +324,10 @@ class DrivePickerView(QWidget):
         for timer in self._settle:
             timer.setSingleShot(True)
             timer.timeout.connect(self.refresh)
+        self._overdue_timer = QTimer(self)
+        self._overdue_timer.setSingleShot(True)
+        self._overdue_timer.setInterval(OVERDUE_MS)
+        self._overdue_timer.timeout.connect(lambda: self.overdue.say(OVERDUE))
         QGuiApplication.instance().applicationStateChanged.connect(self._on_app_state)
 
         self.refresh()
@@ -382,6 +389,8 @@ class DrivePickerView(QWidget):
 
         self.message = PickerLine()
         column.addWidget(self.message)
+        self.overdue = PickerLine()
+        column.addWidget(self.overdue)
         self.no_ventoy = PickerLine()
         self.no_ventoy.btn.setToolTip(VENTOY_URL)
         column.addWidget(self.no_ventoy)
@@ -477,13 +486,17 @@ class DrivePickerView(QWidget):
         threading.Thread(target=_worker, name="drive-listing", daemon=True).start()
         if done.wait(LISTING_WAIT):
             self._on_listed(look, found)
-        elif self._drives is None:
+            return
+        self._overdue_timer.start()
+        if self._drives is None:
             self._show_empty("Looking for drives…", "")
 
     def _on_listed(self, look, found: list):
         if look is not self._look:
             return              # shown already, by the refresh() that waited for it
         self._look = None
+        self._overdue_timer.stop()
+        self.overdue.say("")
         # The disk the system runs from is no place to look for. Whoever keeps
         # ISOs on it reaches it with Browse Folder.
         drives = [d for d, _ in found if not d.is_system]
