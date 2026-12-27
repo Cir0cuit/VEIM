@@ -1213,8 +1213,10 @@ class DownloadTask:
         try:
             with contextlib.closing(self._request(0)) as resp:
                 resp.raise_for_status()
-                next(self._body(resp), None)
-        except requests.exceptions.RequestException as e:
+                self._refuse_web_page(resp)
+                if not next(self._body(resp), b""):
+                    raise _TransferCutShort("The mirror sent nothing. Try again later.")
+        except (requests.exceptions.RequestException, DownloadError) as e:
             log.warning(f"{self.url} is not to be had: {e}")
             return describe_failure(e, self.url)
         return ""
@@ -1244,6 +1246,15 @@ class DownloadTask:
                 return
             yield piece
 
+    @staticmethod
+    def _refuse_web_page(resp) -> None:
+        """.part is untouched by it: signed in, the user continues with it."""
+        kind = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        if kind in ("text/html", "application/xhtml+xml"):
+            raise NotAnImageError(
+                "The server sent a web page instead of the ISO. If this network has a "
+                "login page, sign in and try again; otherwise try again later.")
+
     def _fetch(self, offset: int) -> None:
         """One attempt: ask from `offset` on, and write what comes."""
         # What .part should grow to, or at least what it holds.
@@ -1261,12 +1272,7 @@ class DownloadTask:
                 offset = 0
                 resp = self._request(0)
             resp.raise_for_status()
-            kind = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
-            if kind in ("text/html", "application/xhtml+xml"):
-                # .part is untouched: signed in, the user continues with it.
-                raise NotAnImageError(
-                    "The server sent a web page instead of the ISO. If this network has a "
-                    "login page, sign in and try again; otherwise try again later.")
+            self._refuse_web_page(resp)
             if resp.status_code != 206:
                 offset = 0          # the whole file, whatever was asked for
                 length = self._announced_length(resp)

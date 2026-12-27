@@ -1946,3 +1946,15 @@ def test_a_download_takes_over_nothing_from_a_copy(tmp_path):
     mirror = Mirror(payload)
     assert _run(_task(mirror, dest, about=about))[0]
     assert mirror.asked == [""] and dest.read_bytes() == payload
+
+
+@pytest.mark.parametrize("mirror, says", [
+    (Mirror(_iso_bytes()), ""),
+    (Mirror(b"", script=[404]), "no longer has this file"),
+    (Mirror(b"<html>", headers={"Content-Type": "text/html"}), "web page instead of the ISO"),
+    (Mirror(b"x", script=["drop:0"]), "mirror"),
+    (Mirror(b"x", script=[(200, {})]), "sent nothing")])
+def test_trying_a_mirror_out(tmp_path, mirror, says):
+    said = _task(mirror, tmp_path / "x.iso").try_out()
+    assert (says in said) if says else said == ""
+    assert mirror.asked == [""] and _left(tmp_path) == []
