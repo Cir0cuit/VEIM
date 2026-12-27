@@ -124,13 +124,21 @@ class BringingIn:
         identity = identify(name)
         recipe = offered(identity.key, identity.flavor_id) if identity else None
         manager = self.inventory_mgr
-        if recipe is None or self._folder_problem():
+        if recipe is None or self._folder_problem() and self._boots_from_menu_root():
             # Not into Managed_ISOs either where Ventoy does not look.
             incoming = Incoming(path, os.path.join(manager.menu_root(), name), size, None, name)
         else:
             incoming = Incoming(path, os.path.join(manager.managed_dir, name), size, identity,
                                 catalog_name(recipe, identity.flavor_id))
         return self._in_the_way(incoming) or incoming
+
+    def _boots_from_menu_root(self) -> bool:
+        """Whether Ventoy looks in the folder that is there for the rest. With
+        a search root set for one boot mode alone it does not, and then an ISO
+        would lose its updates for nothing."""
+        manager = self.inventory_mgr
+        folder = os.path.relpath(manager.menu_root(), manager.ventoy_root).replace(os.sep, "/")
+        return not manager.ventoy_config.folder_problem("/" if folder == "." else f"/{folder}")
 
     def _in_the_way(self, incoming: Incoming) -> str:
         """Why it cannot be copied now, "" when it can."""

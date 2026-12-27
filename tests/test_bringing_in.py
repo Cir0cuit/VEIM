@@ -48,10 +48,11 @@ def held_copies(monkeypatch):
     monkeypatch.setattr(downloader.CopyTask, "start_async", lambda self, **kw: self.done.set())
 
 
-def drop(ws, paths, actions=Qt.DropAction.CopyAction | Qt.DropAction.MoveAction, wanted=None):
+def drop(ws, paths, actions=Qt.DropAction.CopyAction | Qt.DropAction.MoveAction, wanted=None,
+         keys=Qt.KeyboardModifier.NoModifier):
     mime = QMimeData()
     mime.setUrls([QUrl.fromLocalFile(p) for p in paths])
-    button, keys = Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier
+    button = Qt.MouseButton.LeftButton
     enter = QDragEnterEvent(QPoint(400, 300), actions, mime, button, keys)
     ws.dragEnterEvent(enter)
     shown = ws._drop_page.isVisible()
@@ -254,6 +255,21 @@ def test_a_drive_whose_isos_are_in_a_folder_of_the_users(open_workspace, here, q
     assert set(lib.unmanaged_rows) == {f"/ISO/{FEDORA_ISO}", f"/ISO/{WINDOWS_ISO}"}
 
 
+@pytest.mark.parametrize("control, managed", [
+    ({"control_uefi": [{"VTOY_DEFAULT_SEARCH_ROOT": "/ISO"}]}, True),
+    ({"control": [{"VTOY_MAX_SEARCH_LEVEL": "0"}]}, False)])
+def test_an_iso_is_kept_up_to_date_unless_it_boots_only_elsewhere(
+        open_workspace, here, qapp, tmp_path, control, managed):
+    """With a folder set for UEFI alone it is in no menu from the root either."""
+    (tmp_path / "ISO").mkdir()
+    settings(tmp_path, control)
+    lib = open_workspace().library
+    lib.add_files([here(FEDORA_ISO)])
+    until_quiet(qapp, lib)
+    assert (FEDORA in lib.cards) is managed
+    assert (tmp_path / FEDORA_ISO).exists() is not managed
+
+
 def test_a_folder_of_the_users_that_is_not_there(open_workspace, here, qapp, tmp_path):
     settings(tmp_path, {"control": [{"VTOY_DEFAULT_SEARCH_ROOT": "/ISO"}]})
     lib = open_workspace().library
@@ -383,11 +399,13 @@ def test_the_round_counts_both(installed, here, qapp, tmp_path):
 
 # --------------------------------------------------------------- dropping them
 
-def test_files_dropped_on_the_window(installed, here, qapp, monkeypatch):
+@pytest.mark.parametrize("keys", [Qt.KeyboardModifier.NoModifier,
+                                  Qt.KeyboardModifier.ShiftModifier])   # asks for a move
+def test_files_dropped_on_the_window(installed, here, qapp, monkeypatch, keys):
     held_copies(monkeypatch)
     ws = installed
     ws.go_to("catalog")
-    enter, shown, event = drop(ws, [here(WINDOWS_ISO)])
+    enter, shown, event = drop(ws, [here(WINDOWS_ISO)], keys=keys)
     assert enter.isAccepted() and shown and ws._drop_page.isHidden()
     # A move would have the file manager delete the original.
     assert enter.dropAction() == event.dropAction() == Qt.DropAction.CopyAction
