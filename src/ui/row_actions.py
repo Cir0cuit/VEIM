@@ -107,14 +107,17 @@ class RowActions:
         return True
 
     def _settle_kept(self, ck: str, token: object, task: DownloadTask, version: str):
+        if not self._may_start(ck, token, task):
+            return
+        # It may have had to wait for its turn, and that be settled by now.
+        yes = not self._is_kept(ck, version) or questions.ask_replace_kept(
+            self, self.inventory_mgr.items[ck], version)
         if self._may_start(ck, token, task):
-            replace = questions.ask_replace_kept(self, self.inventory_mgr.items[ck], version)
-            if self._may_start(ck, token, task):
-                if replace:
-                    self._may_replace.add(ck)
-                    self._on_ready_slot(ck, token, task)
-                else:
-                    self._cancel_download(ck)
+            if yes:
+                self._may_replace.add(ck)
+                self._on_ready_slot(ck, token, task)
+            else:
+                self._cancel_download(ck)
 
     def _can_be_listed(self, path: str) -> bool:
         """Whether all that keeps it out of the boot menu is the user's own
