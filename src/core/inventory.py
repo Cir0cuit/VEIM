@@ -574,23 +574,26 @@ class InventoryManager:
         notes["records"] = [n for n in notes.get("records", []) if isinstance(n, dict)]
         return notes
 
-    def _write_notes(self, left_to_do: Dict[str, list]) -> bool:
-        """Bring the second copy up to date, before the inventory. False when
-        there is nothing to put in it, and then there is no file either."""
+    def _notes(self, left_to_do: Dict[str, list]) -> Dict[str, Any]:
+        """What the second copy has to hold, {} when there is no need for one."""
         records = [item.to_dict() for item in self.items.values()
                    if any(getattr(item, name) for name in
                           (*USER_MARKS, "verified_at", "damaged"))]
-        notes = {"records": records, **left_to_do}
+        return {"records": records, **left_to_do} if records or left_to_do else {}
+
+    def _write_notes(self, notes: Dict[str, Any]) -> bool:
+        """Bring the second copy up to date. Without `notes` there is no file.
+        Whether that worked."""
         try:
-            if not records and not left_to_do:
+            if not notes:
                 if os.path.lexists(self._notes_file):
                     os.remove(self._notes_file)
-                return False
-            if self._read_notes() != notes:
+            elif self._read_notes() != notes:
                 write_whole(self._notes_file, notes)
         except OSError as e:
             log.warning(f"Could not write {self._notes_file}: {e}")
-        return bool(records or left_to_do)
+            return False
+        return True
 
     def set_aside(self) -> str:
         """Move an inventory that cannot be read out of the way and start a
@@ -728,7 +731,11 @@ class InventoryManager:
                 (MADE_ROOM_KEY, [[name, *edition] for name, edition in self.made_room.items()]),
             ) if entries}
             data.update(left_to_do)
-            if self._write_notes(left_to_do):
+            # Old notes go first and new ones come last: an inventory that does
+            # not count them must never be beside notes that say otherwise, and
+            # none may tell of a change that was not made.
+            notes = self._notes(left_to_do)
+            if notes or not self._write_notes({}):
                 data[NOTED_KEY] = True
             ours = definitions.get().version
             if definitions.VERSION_PATTERN.fullmatch(ours) and not self.behind:
@@ -736,6 +743,8 @@ class InventoryManager:
             elif self.sorted_by:
                 data[DEFINITIONS_KEY] = self.sorted_by
             write_whole(self.inventory_file, data)
+            if notes:
+                self._write_notes(notes)
             log.debug(f"Saved {len(self.items)} items to {self.inventory_file}")
         except Exception as e:
             log.error(f"Failed to save inventory: {e}")

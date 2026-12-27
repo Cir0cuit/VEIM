@@ -2113,6 +2113,35 @@ def test_what_was_taken_back_does_not_return(drive_root, managed_dir, make_iso):
     assert not InventoryManager(drive_root).items["arch::standard"].held
 
 
+def test_the_notes_never_tell_of_a_change_that_was_not_made(drive_root, managed_dir, make_iso,
+                                                            monkeypatch):
+    inv, real = InventoryManager(drive_root), os.replace
+    _record(inv, make_iso(ARCH_1))
+    locked = []
+
+    def refuse(src, dst):
+        if dst.endswith("veim_inventory.json") and locked:
+            raise PermissionError(13, "Access is denied")
+        real(src, dst)
+    monkeypatch.setattr("src.core.ventoy_config.os.replace", refuse)
+    for held in (True, False):
+        locked[:] = [True]
+        assert "Access is denied" in inv.set_held("arch::standard", held)
+        locked.clear()
+        assert InventoryManager(drive_root).items["arch::standard"].held is not held
+        assert inv.set_held("arch::standard", held) == ""
+        assert InventoryManager(drive_root).items["arch::standard"].held is held
+
+
+def test_notes_that_cannot_be_deleted_do_not_count(drive_root, managed_dir, make_iso, in_use):
+    inv = InventoryManager(drive_root)
+    _record(inv, make_iso(ARCH_1))
+    inv.set_held("arch::standard", True)
+    in_use.add(inventory.NOTES_FILENAME)
+    assert inv.set_held("arch::standard", False) == ""
+    assert not InventoryManager(drive_root).items["arch::standard"].held
+
+
 def test_what_is_left_to_do_outlives_an_older_version(drive_root, managed_dir, make_iso):
     inv = InventoryManager(drive_root)
     _record(inv, make_iso(ARCH_1))
