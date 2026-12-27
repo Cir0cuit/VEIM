@@ -21,7 +21,8 @@ classifiers = [
     "Topic :: System :: Boot",
 ]
 dependencies = [
-    "PySide6>=6.6.0",
+    # On Linux, 6.12.0 ends VEIM after a few hundred repaints before Python 3.12.
+    "PySide6>=6.6.0,!=6.12.0",
     "requests>=2.28.0",
 ]
 

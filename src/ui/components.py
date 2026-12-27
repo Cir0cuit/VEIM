@@ -124,11 +124,11 @@ class _NoSelectionOnHover(QObject):
     (::item:hover, driven by hover events, which pass), and the current
     edition keeps its mark.
 
-    This used to be a QProxyStyle overriding styleHint(). PySide6 passes the
-    null arguments of every such call from C++ as None and drops a reference
-    to None each time; Qt asks style hints constantly, and on Python before
-    3.12, where None is not immortal, that ended the process with "Fatal
-    Python error: deallocating None" (it did in CI, on Linux).
+    A filter rather than a QProxyStyle overriding styleHint(), which Qt asks
+    constantly. That made a fault of PySide6 6.12.0 on Linux show soonest:
+    every call that returned None dropped a reference to it, and on Python
+    before 3.12, where None is not immortal, the process ended with "Fatal
+    Python error: deallocating None". 6.12.1 fixed it.
     """
 
     def eventFilter(self, watched, event):

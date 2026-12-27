@@ -43,9 +43,9 @@ def test_one_more_at_once_starts_the_next_in_line(installed, options):
     press_update(installed, DEBIAN, latest="13.2.0")
     assert lib.queue.running == 1
 
-    [parallel] = [a.menu() for a in options.menu().actions() if a.menu()]
-    assert [a.text() for a in parallel.actions()] == ["1", "2", "3", "4"]
-    choose(parallel, "3")
+    # Not by way of the menu: QAction.menu() of PySide6 6.6 deletes it.
+    assert [a.text() for a in options.act_parallel] == ["1", "2", "3", "4"]
+    options.act_parallel[2].trigger()
     assert settings.get("parallel_downloads") == 3 and lib.queue.running == 2
 
 
