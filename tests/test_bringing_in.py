@@ -136,6 +136,9 @@ def test_the_row_says_that_it_is_copying(installed, here, monkeypatch):
     lib._on_progress_slot(ck, task)
     assert lib.download_cards[ck].meta.text().startswith("Copying  ·  25%")
     assert installed.sidebar.downloads.isVisible()
+    task.total_bytes = 0
+    lib.queue.progressed.emit()
+    assert installed.sidebar.downloads.label.text() == "Copying"
 
 
 # --------------------------------------------------------------- what is not

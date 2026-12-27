@@ -140,6 +140,13 @@ def test_a_last_used_drive_far_down_the_list_is_scrolled_to(show, qtbot):
     qtbot.waitUntil(lambda: bar.maximum() > 0 and bar.value() == bar.maximum())
 
 
+def test_the_log_is_in_reach_before_any_drive_is_open(show, folders_shown):
+    from src.ui.options_menu import OptionsButton
+    [options] = show().findChildren(OptionsButton)
+    next(a for a in options.menu().actions() if a.text() == "Open Log Folder").trigger()
+    assert len(folders_shown) == 1
+
+
 def test_without_a_last_used_drive_no_button_asks_for_attention(show):
     picker = show(make_drive("/a"))
     assert picker.focusWidget() is picker.scroll
