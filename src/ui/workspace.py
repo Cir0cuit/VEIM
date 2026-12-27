@@ -174,6 +174,12 @@ class Workspace(QWidget):
 
     def _focus_page(self):
         page = self.stack.currentWidget()
+    def focusNextPrevChild(self, forward: bool) -> bool:
+        # Every Tab pressed in here comes by.
+        if self.stack.currentWidget() is self.library:
+            self.library.chain_tabs()
+        return super().focusNextPrevChild(forward)
+
         if page is self.catalog:
             # Arriving to look for something: typing searches.
             self.catalog.search.setFocus()

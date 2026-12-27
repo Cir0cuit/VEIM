@@ -7,7 +7,7 @@ import time
 from typing import Callable, List, Optional, Tuple
 
 from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import QMenu, QProgressBar, QWidget
+from PySide6.QtWidgets import QMenu, QProgressBar
 
 from src.core.inventory import InventoryItem
 from src.core.downloader import DownloadTask
@@ -173,11 +173,6 @@ class DistroCard(Row):
     def latest(self) -> str:
         """The release the last check found, "" before any."""
         return self._latest_ver
-
-    def buttons(self) -> List[QWidget]:
-        """In the order they stand in."""
-        return [self.btn_update, self.btn_check, self.btn_remove, self.btn_pause,
-                self.btn_cancel, self.btn_more]
 
     def words(self) -> List[str]:
         """What the row is found by."""

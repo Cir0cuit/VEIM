@@ -3,7 +3,7 @@
 Each states one fact in a sentence, and stays until it stops being true or is
 dismissed. They are not dialogs: none of them has to be answered.
 """
-from typing import Callable, Dict, Optional
+from typing import Callable, Dict, List, Optional
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QVBoxLayout, QWidget
@@ -41,6 +41,9 @@ class Notice(QFrame):
         self.btn_action.setVisible(bool(action))
         self._on_action = on_action
         self.btn_dismiss.setVisible(dismissable)
+        # There can be several, each with the same word on it.
+        self.btn_action.setAccessibleName(f"{action}: {text}")
+        self.btn_dismiss.setAccessibleName(f"Dismiss: {text}")
 
 
 class NoticeBoard(QWidget):
@@ -80,6 +83,11 @@ class NoticeBoard(QWidget):
     def _dismiss(self, name: str):
         self._dismissed.add(self._notices[name].label.text())
         self.show_notice(name, "")
+
+    def buttons(self) -> List[QWidget]:
+        """In the order they stand in."""
+        there = [self._notices[name] for name in self.ORDER if name in self._notices]
+        return [button for n in there for button in (n.btn_action, n.btn_dismiss)]
 
     def text(self, name: str) -> str:
         """What is said in the place of `name` now."""

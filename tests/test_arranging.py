@@ -117,6 +117,7 @@ def test_an_iso_kept_at_its_version_is_not_among_the_updates(four):
 def test_tab_goes_through_the_rows_as_they_stand(four):
     lib = four.library
     sort_by(four, "Size")
+    lib.chain_tabs()                    # as Tab does first
     chain, widget = [], lib.btn_sort.nextInFocusChain()
     while widget is not lib.btn_sort:
         chain.append(widget)

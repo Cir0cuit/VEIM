@@ -304,7 +304,7 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
         found.setSpacing(2)
         body_layout.addLayout(found)
         self.leftovers = Leftovers(found, self._resume_leftover, self._discard_leftover)
-        self.lbl_installed, self.installed_layout = section("On this drive")
+        self.lbl_installed, self.installed_layout = section("Managed by VEIM")
         self.filter = SearchField()
         self.filter.setAccessibleName("Filter the list")
         self.filter.setToolTip(with_key("Show only the ISOs whose name has this in it", "Ctrl+F"))

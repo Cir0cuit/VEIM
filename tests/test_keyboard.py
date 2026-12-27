@@ -1,4 +1,6 @@
 """The keys of the library, and where the keyboard is after a button has gone."""
+import os
+
 import pytest
 
 pytest.importorskip("PySide6")
@@ -8,6 +10,7 @@ from PySide6.QtGui import QKeyEvent, QKeySequence, QShortcut
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
+from src.core.definitions import registry
 from src.ui.search import SearchField
 from tests.open_drive import (  # noqa: F401 - fixtures
     ARCH, ARCH_ISO, DEBIAN, asked, installed, new_task, open_workspace, press_update, run_update,
@@ -95,6 +98,32 @@ def test_without_its_drive_no_key_leads_anywhere(ws):
     for key in (Qt.Key.Key_1, Qt.Key.Key_2, Qt.Key.Key_F, Qt.Key.Key_R, Qt.Key.Key_U):
         press(ws, key)
     assert ws.stack.currentWidget() is ws.gone and not ws.checks_asked
+
+
+def test_tab_goes_through_the_page_from_top_to_bottom(ws):
+    """Regression: a download was reached after every ISO on the drive."""
+    lib = ws.library
+    open(os.path.join(lib.drive_path, "mine.iso"), "wb").close()
+    lib._on_catalog_install_request(registry().get_recipe("tails"), "standard")
+    lib.cards[ARCH].set_status_result("2026.10.01")
+    lib.refresh_installed_list()
+    lib.notices.show_notice("menu", "Ventoy does not look there.")
+    lib.notices.show_notice("problem", "Something could not be written.")
+    QApplication.processEvents()
+    lib.btn_more.setFocus()
+    seen = []
+    while len(seen) < 40:
+        press(ws, Qt.Key.Key_Tab, Qt.KeyboardModifier.NoModifier)
+        at = QApplication.focusWidget()
+        if not lib.isAncestorOf(at) or at in seen:
+            break
+        seen.append(at)
+    names = [w.accessibleName() or w.text() for w in seen if w is not lib.scroll]
+    assert names[:2] == ["Dismiss: Something could not be written.",
+                         "Dismiss: Ventoy does not look there."]
+    places = [w.mapTo(ws, QPoint(0, 0)).y() // 20 for w in seen]
+    assert places == sorted(places) and len(places) > 12, names
+    assert names[2] == "Cancel Tails"
 
 
 def test_no_key_does_two_things(ws):

@@ -4,7 +4,8 @@ Everything here draws itself from the active theme's tokens and carries an
 objectName the global stylesheet targets, so no view needs its own CSS.
 """
 import contextlib
-from typing import Callable, Iterable, Optional
+import math
+from typing import Callable, Iterable, List, Optional
 
 from PySide6.QtWidgets import (
     QWidget, QFrame, QLabel, QPushButton, QComboBox, QListView, QHBoxLayout,
@@ -1205,3 +1206,8 @@ class Row(QFrame):
         super().showEvent(event)
         # Controls added after the title was set.
         self.name_controls()
+    def buttons(self) -> List[QWidget]:
+        """What there is to press, in the order it stands in."""
+        widgets = [self.actions.itemAt(i).widget() for i in range(self.actions.count())]
+        return [w for w in widgets if w.focusPolicy() != Qt.FocusPolicy.NoFocus]
+

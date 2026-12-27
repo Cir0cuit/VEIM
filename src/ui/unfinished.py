@@ -171,7 +171,7 @@ class Leftovers:
 
     def __init__(self, layout: QVBoxLayout, on_resume: Callable[[Leftover], None],
                  on_discard: Callable[[Leftover], None]):
-        self._layout = layout
+        self.layout = layout
         self._on_resume, self._on_discard = on_resume, on_discard
         self.rows: Dict[str, LeftoverRow] = {}      # by the path of the partial file
 
@@ -180,11 +180,11 @@ class Leftovers:
         for path, row in list(self.rows.items()):
             if wanted.get(path) != row.leftover:
                 del self.rows[path]
-                take_away(row, self._layout)
+                take_away(row, self.layout)
         for index, (path, found) in enumerate(wanted.items()):
             if path not in self.rows:
                 self.rows[path] = LeftoverRow(found, self._on_resume, self._on_discard)
-                self._layout.insertWidget(index, self.rows[path])
+                self.layout.insertWidget(index, self.rows[path])
 
 
 class Unfinished:

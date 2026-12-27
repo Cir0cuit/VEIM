@@ -84,15 +84,11 @@ class Arranging:
         if self._first is None:
             self._first = {ck for ck, card in self.cards.items() if card.wants_update}
         order = arranged(self.cards, self._sort, self._first)
-        moved = False
         for index, ck in enumerate(order):
             card = self.cards[ck]
             if self.installed_layout.indexOf(card) != index:
                 self.installed_layout.removeWidget(card)
                 self.installed_layout.insertWidget(index, card)
-                moved = True
-        if moved:
-            self._chain_tabs(order)
         awaiting = self.inventory_mgr.awaiting
         self.drive_map.set_isos(
             # One deleted to make room takes none any more.
@@ -100,13 +96,19 @@ class Arranging:
              0 if item.filename in awaiting else item.size_bytes)
             for ck, item in ((ck, self.cards[ck].item) for ck in order))
 
-    def _chain_tabs(self, order: List[str]):
-        """Tab goes through the rows as they stand, not as they were made."""
-        before: QWidget = self.btn_update_all
-        for ck in order:
-            for button in self.cards[ck].buttons():
-                QWidget.setTabOrder(before, button)
-                before = button
+    def chain_tabs(self):
+        """Tab goes through the page as it stands, not as it was made. Asked
+        for with every Tab: rows come, go and change places all the time."""
+        def rows(layout) -> List[QWidget]:
+            return [button for i in range(layout.count())
+                    for button in layout.itemAt(i).widget().buttons()]
+        over_list = [self.filter, self.btn_sort, self.btn_update_all]
+        order = [self.btn_adopt, self.btn_check_all, self.btn_add, self.btn_more,
+                 *self.notices.buttons(), self.scroll,
+                 *rows(self.download_layout), *rows(self.leftovers.layout),
+                 *over_list, *rows(self.installed_layout), *rows(self.unmanaged_layout)]
+        for before, after in zip(order, order[1:]):
+            QWidget.setTabOrder(before, after)
 
     # -- filtering -------------------------------------------------------------
 
