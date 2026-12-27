@@ -40,7 +40,8 @@ class ListActions:
                        key=lambda i: (i.display_name or i.key).casefold())
         error = iso_list.save(path, items)
         if not error:
-            self._landed_text = f"List of {_n(len(items), 'distribution')} saved as {path}"
+            self._tell_result(f"List of {_n(len(items), 'distribution')} saved as {path}",
+                              at_once=True)
         self._refresh_subtitle()
         self._say("Could not save the list", error)
 

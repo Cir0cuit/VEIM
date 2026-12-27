@@ -7,6 +7,7 @@ from src.core.check_memory import Found
 from src.core.inventory import InventoryItem
 from src.ui.distro_card import DistroCard
 from src.ui.editions import offered
+from src.ui.library_summary import OFFLINE, checks_found
 from src.ui.update_checks import Answer
 
 CHECK_ALL_TEXT = "Check All Updates"
@@ -87,8 +88,23 @@ class Checking:
             self._pending_checks.discard(ck)
             if not self._pending_checks:
                 self._look_for_updates_again()
+                self._add_to_result()
         self._sync_check_all()
         self._refresh_subtitle()
+
+    def _add_to_result(self):
+        """A round of checks is over, and the line under the heading is about
+        something else that ended meanwhile: it says both."""
+        if self._landed_text:
+            self._landed_text = "  ·  ".join(t for t in (
+                self._landed_text, OFFLINE if self._offline else "",
+                checks_found(self.cards.values(), self._offline)) if t)
+
+    def _got_through(self):
+        """A download has shown that there is a connection after all."""
+        if self._offline:
+            self._offline = False
+            self._refresh_subtitle()
 
     # -- what was found before ---------------------------------------------------
 

@@ -128,7 +128,7 @@ class Verifying:
     def _on_verify_finished(self):
         """Say what came of many; of one alone its row does."""
         if self.verifier.asked > 1 and self._verdicts:
-            self._landed_text = verdicts.of_many(self._verdicts)
+            self._tell_result(verdicts.of_many(self._verdicts))
             window = self.window()
             if not window.isActiveWindow():
                 QApplication.alert(window)

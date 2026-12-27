@@ -211,9 +211,10 @@ class BringingIn:
     def running_copies(self) -> List[str]:
         return [ck for ck in self.running_downloads() if ck in self._incoming]
 
-    def _copy_landed(self, task: CopyTask):
+    def _copy_landed(self, ck: str, task: CopyTask):
         """What a download of the same file had left gave way to it."""
-        self._copies_landed += 1
+        if self.queue.holds(ck):        # not one that was cancelled too late
+            self._copies_landed += 1
         for ck in [ck for ck, f in self._failures.items() if f.part == task.part_path]:
             if ck in self.download_cards and self._failed_row(ck):
                 del self._failures[ck]

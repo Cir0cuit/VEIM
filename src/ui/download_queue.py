@@ -187,6 +187,10 @@ class DownloadQueue(QObject):
     def is_only_aside(self) -> bool:
         return bool(self._entries) and all(e.state == ASIDE for e in self._entries.values())
 
+    def holds(self, ck: str) -> bool:
+        """Whether it is one of the round and not over."""
+        return ck in self._entries
+
     def is_waiting(self, ck: str) -> bool:
         """Whether nothing has been done for it yet."""
         return ck in self._entries and self._entries[ck].state != RUNNING

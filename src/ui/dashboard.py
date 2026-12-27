@@ -124,8 +124,8 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
         self._landed: Dict[DownloadTask, str] = {}
         self._ends = threading.Lock()
         # What the last round of downloads brought, or of verifying, until the
-        # next action.
-        self._landed_text = ""
+        # next action; and whether it is for now, whatever still runs.
+        self._landed_text, self._said_at_once = "", False
         # Composite key -> (distro key, flavor id), so a progress or completion
         # event can be reported back in terms the catalog understands.
         self.download_targets: Dict[str, tuple] = {}
@@ -754,11 +754,20 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
 
     def _next_action(self):
         """The user goes on: what the last downloads did has been read."""
-        self._landed_text = ""
+        if self._landed_text:
+            self._landed_text = ""
+            self._refresh_subtitle()
+
+    def _tell_result(self, text: str, at_once: bool = False):
+        """Say what came of something under the heading, until the next action.
+        It waits for downloads and checks that are not over, unless it has
+        nothing to do with them."""
+        self._landed_text, self._said_at_once = text, at_once
 
     def _refresh_subtitle(self):
         self._sync_update_all()
-        if self._landed_text and not self._threads:
+        if self._landed_text and (self._said_at_once
+                                  or not (self._threads or self._pending_checks)):
             self.subtitle.setText(self._landed_text)
             return
         verifying = "" if self._pending_checks else self._verify_text()

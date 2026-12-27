@@ -108,7 +108,7 @@ class Transfers:
         # without which the drive does not know what it holds.
         copies, self._copies_landed = self._copies_landed, 0
         if done and not self.inventory_mgr.unrecorded:
-            self._landed_text = landed(done - copies, copies, failed)
+            self._tell_result(landed(done - copies, copies, failed))
         self._refresh_subtitle()
 
     def _show_turns(self):
@@ -465,6 +465,8 @@ class Transfers:
         # A report can still be on its way when the user pauses or cancels.
         if self._closed or task.halted or self.active_tasks.get(ck) is not task:
             return
+        if task.speed_mbps > 0 and not self.is_copy(task):
+            self._got_through()
         row = self._row_of(ck)
         if row is not None:
             row.update_progress(task)
@@ -591,9 +593,10 @@ class Transfers:
         self._discard_outdated(task)
         meta = getattr(task, "_distro_meta", None)
         if self.is_copy(task):
-            self._copy_landed(task)
+            self._copy_landed(ck, task)
         elif meta:
             # As good an answer as a check's.
+            self._got_through()
             self._remember(meta["key"], meta["flavor_id"], meta["version"])
         row = self._updating_row(ck)
         self._remove_download_card(ck)
