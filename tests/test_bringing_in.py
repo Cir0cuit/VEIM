@@ -52,6 +52,7 @@ def drop(ws, paths, actions=Qt.DropAction.CopyAction | Qt.DropAction.MoveAction,
          keys=Qt.KeyboardModifier.NoModifier):
     mime = QMimeData()
     mime.setUrls([QUrl.fromLocalFile(p) for p in paths])
+    ws.dragged = mime           # the events point to it for as long as they are looked at
     button = Qt.MouseButton.LeftButton
     enter = QDragEnterEvent(QPoint(400, 300), actions, mime, button, keys)
     ws.dragEnterEvent(enter)
