@@ -1,7 +1,8 @@
 """Finding rows of a list by what is typed."""
 from typing import List
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QEvent, Qt, Signal
+from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import QLineEdit, QScrollArea
 
 from src.core.recipe_base import FlavorInfo
@@ -76,6 +77,16 @@ class SearchField(QLineEdit):
 
     MOVES = {Qt.Key.Key_Down: (1, False), Qt.Key.Key_Up: (-1, False),
              Qt.Key.Key_PageDown: (1, True), Qt.Key.Key_PageUp: (-1, True)}
+
+    # On Linux a line edit claims this to clear itself, which Escape does here.
+    FOR_THE_WINDOW = (QKeySequence("Ctrl+U"),)
+
+    def event(self, event):
+        if (event.type() == QEvent.Type.ShortcutOverride
+                and QKeySequence(event.keyCombination()) in self.FOR_THE_WINDOW):
+            event.ignore()
+            return False
+        return super().event(event)
 
     def keyPressEvent(self, event):
         plain = not (event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier)

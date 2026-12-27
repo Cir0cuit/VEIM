@@ -3,11 +3,12 @@ import pytest
 
 pytest.importorskip("PySide6")
 
-from PySide6.QtCore import QPoint, Qt
-from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtCore import QEvent, QPoint, Qt
+from PySide6.QtGui import QKeyEvent, QKeySequence, QShortcut
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
+from src.ui.search import SearchField
 from tests.open_drive import (  # noqa: F401 - fixtures
     ARCH, ARCH_ISO, DEBIAN, asked, installed, new_task, open_workspace, press_update, run_update,
     told)
@@ -198,3 +199,40 @@ def test_a_failed_download_offers_the_keyboard_to_try_again(ws):
 
     row.btn_start.click()
     assert focus(ws) is lib.scroll, "the row is a new one, and its first button is Cancel"
+
+
+@pytest.mark.parametrize("key", ["arch", "debian"])         # without editions, and with
+def test_a_second_press_in_the_catalog_does_not_call_the_download_off(ws, key):
+    ws.go_to("catalog")
+    row = ws.catalog.rows[key]
+    if row.combo is not None:
+        row.combo.setCurrentIndex(row.combo.count() - 1)
+    ws.library.inventory_mgr.items.clear()
+    ws.catalog.refresh_installed()
+    row.btn.setFocus()
+    space = Qt.Key.Key_Space, Qt.KeyboardModifier.NoModifier
+    press(ws, *space)
+    assert row.is_downloading(row.current_flavor()) and row.btn.text() == "Cancel"
+    press(ws, *space)
+    assert ws.library.active_tasks, "it was on Cancel"
+
+    # From where it is now, Tab leads to what this row has.
+    while focus(ws) is not row.btn:
+        press(ws, Qt.Key.Key_Tab, Qt.KeyboardModifier.NoModifier)
+        assert row.isAncestorOf(focus(ws))
+    press(ws, *space)
+    assert not ws.library.active_tasks
+
+
+def test_a_search_field_leaves_the_windows_keys_to_the_window(ws, monkeypatch):
+    """Ctrl+U clears a line edit on Linux, so there it never reached Update
+    All. A key that a line edit claims everywhere stands for it."""
+    def claims(key):
+        event = QKeyEvent(QEvent.Type.ShortcutOverride, key, CTRL)
+        event.ignore()
+        QApplication.sendEvent(ws.catalog.search, event)
+        return event.isAccepted()
+    assert not claims(Qt.Key.Key_U) and claims(Qt.Key.Key_A)
+    assert SearchField.FOR_THE_WINDOW == (QKeySequence("Ctrl+U"),)
+    monkeypatch.setattr(SearchField, "FOR_THE_WINDOW", (QKeySequence("Ctrl+A"),))
+    assert not claims(Qt.Key.Key_A)

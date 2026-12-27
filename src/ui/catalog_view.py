@@ -21,7 +21,7 @@ from src.core.logger import log
 from src.core.recipe_base import DistroRecipe, FlavorInfo
 from src.core.definitions import registry
 from src.ui.components import (
-    Row, FlowLayout, FlavorCombo, StatusLine, make_button, EmptyState, restyle,
+    Row, FlowLayout, FlavorCombo, StatusLine, SteadyFocus, make_button, EmptyState, restyle,
     set_button_kind, show_progress, with_key)
 from src.ui.editions import catalog_name
 from src.ui.explain import explain_lookup
@@ -217,6 +217,9 @@ class CatalogRow(Row):
         self._before_search: Optional[str] = None
         self._picked = False        # chosen by hand during this search
 
+        # The row itself takes the keyboard from a button that changes: Tab
+        # goes on from there to what the row has now.
+        self._focus = SteadyFocus(self)
         self._sync_state()
 
     # -- helpers ----------------------------------------------------------
@@ -238,7 +241,12 @@ class CatalogRow(Row):
                 and flavor not in self._installed)
 
     def _sync_state(self):
-        self._render()
+        before = self.btn.text()
+        with self._focus.kept((self.btn,)):
+            self._render()
+        if self.btn.text() != before and self.window().focusWidget() is self.btn:
+            # Another press for good measure must not take the first one back.
+            self.setFocus()
         self.name_controls()
 
     def _render(self):
