@@ -11,8 +11,8 @@ from src.core.definitions import registry
 from src.core.recipe_base import DownloadInfo, ScrapeError
 from src.ui.transfers import Transfers
 from tests.open_drive import (  # noqa: F401 - fixtures
-    ARCH, ARCH_ISO, DEBIAN, DEBIAN_ISO, NEW_ARCH_ISO, asked, installed, land, new_task,
-    open_workspace, press_update, run_update, told)
+    ARCH, ARCH_ISO, DEBIAN, DEBIAN_ISO, NEW_ARCH_ISO, asked, found_again, installed, land,
+    new_task, open_workspace, press_update, run_update, told)
 
 # Before the fixture that keeps it from running.
 WORKER = Transfers._worker_fetch_and_start_download
@@ -34,6 +34,8 @@ def _ask_for_room(ws, ck, task, needed=1500):
     lib = ws.library
     task.needed_bytes = needed
     lib._on_space_slot(ck, lib._download_tokens[ck], task, SpacePlan(needed, 0, "", 0))
+    if ck in lib._agreed:
+        found_again(ws, ck, task)
 
 
 def test_going_back_to_the_window_keeps_the_row_of_an_update_without_its_old_iso(

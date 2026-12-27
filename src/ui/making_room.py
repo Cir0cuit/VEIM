@@ -5,6 +5,10 @@ turn, or came with Update All, is set aside: the others go first, which may
 make the room for it, and what still does not fit then is asked about in one
 question. Those run one at a time, because each needs what the one before it
 has freed.
+
+A question can stand for hours, and so can the ones in front in the line. So
+after the answer the release is looked up again, and an old ISO is deleted only
+for a new one the mirror has just begun to send.
 """
 from typing import Dict, List, Tuple, Union
 
@@ -26,9 +30,12 @@ class MakingRoom:
     def _on_space_slot(self, ck: str, token: object, task: DownloadTask,
                        plan: Union[str, SpacePlan]):
         """The new release does not fit beside the old one."""
-        if self.queue.is_unattended(ck):
+        if ck in self._agreed:
             if self._may_start(ck, token, task):
-                self._set_aside(ck, token, task, task.needed_bytes)
+                self._start_agreed(ck, task, task.needed_bytes)
+        elif self.queue.is_unattended(ck):
+            if self._may_start(ck, token, task):
+                self._set_aside(ck, task.needed_bytes)
         elif isinstance(plan, str):
             if self._may_start(ck, token, task):
                 self._on_error_slot(ck, plan)
@@ -36,28 +43,35 @@ class MakingRoom:
             self._ask_in_turn(lambda: self._make_room(ck, token, task, plan.needed))
 
     def _make_room(self, ck: str, token: object, task: DownloadTask, needed: int):
-        """Ask whether the old ISO may go first, and start the transfer.
-
-        The plan is made again before the question and before the deletion:
-        with two updates on a full drive, the second old ISO used to be deleted
-        although the first update had taken the room by then.
-        """
+        """Ask whether the old ISO may go first."""
         if not self._may_start(ck, token, task):
             return
+        # Made again, as before the deletion: with two updates on a full drive,
+        # the second old ISO used to be deleted although the first update had
+        # taken the room by then.
         plan = self._plan_again(ck, needed)
-        if isinstance(plan, SpacePlan):
-            agreed = self._ask_reclaim(self.inventory_mgr.items[ck], plan)
-            if not self._may_start(ck, token, task):
-                return
-            if not agreed:
-                self._on_error_slot(ck, self._declined(plan))
-                return
-            plan = self._plan_again(ck, needed)
-        self._start_by(plan, ck, task, needed)
+        if isinstance(plan, str):
+            self._on_error_slot(ck, plan)
+            return
+        if plan is None:
+            self._start(ck, task, needed)
+            return
+        agreed = self._ask_reclaim(self.inventory_mgr.items[ck], plan)
+        if not self._may_start(ck, token, task):
+            return
+        if agreed:
+            self._agreed.add(ck)
+            self._look_up_again(ck)
+        else:
+            self._on_error_slot(ck, self._declined(plan))
 
-    def _start_by(self, plan: Union[None, str, SpacePlan], ck: str, task: DownloadTask,
-                  needed: int):
-        """Start the transfer, deleting the old ISO where `plan` says so."""
+    def _look_up_again(self, ck: str):
+        key, flavor_id = self.download_targets[ck]
+        self._begin(registry().get_recipe(key), flavor_id, ck, self._download_tokens[ck])
+
+    def _start_agreed(self, ck: str, task: DownloadTask, needed: int):
+        """Start the transfer, deleting the old ISO if that is still needed."""
+        plan = self._plan_again(ck, needed)
         if isinstance(plan, str):
             self._on_error_slot(ck, plan)
             return
@@ -92,8 +106,8 @@ class MakingRoom:
 
     # -- the ones set aside ---------------------------------------------------
 
-    def _set_aside(self, ck: str, token: object, task: DownloadTask, needed: int):
-        self._aside[ck] = (token, task, needed)
+    def _set_aside(self, ck: str, needed: int):
+        self._aside[ck] = needed
         self._show_waiting(ck, ASIDE_TEXT)
         self.queue.set_aside(ck)
 
@@ -104,7 +118,7 @@ class MakingRoom:
             return              # something was started since, which goes first
         plans: Dict[str, SpacePlan] = {}
         failures: Dict[str, str] = {}
-        for ck, (_token, _task, needed) in self._aside.items():
+        for ck, needed in self._aside.items():
             plan = self._plan_again(ck, needed)
             if plan is None:
                 self.queue.take_back(ck, lambda ck=ck: self._run_aside(ck))
@@ -128,16 +142,10 @@ class MakingRoom:
                 self._on_error_slot(ck, failure)
 
     def _run_aside(self, ck: str):
-        """The turn of one that was set aside."""
-        token, task, needed = self._aside.pop(ck)
-        if not self._may_start(ck, token, task):
-            return
-        plan = self._plan_again(ck, needed)
-        if isinstance(plan, SpacePlan) and ck not in self._agreed:
-            # It fitted a moment ago, and nobody has agreed to a deletion.
-            self._set_aside(ck, token, task, needed)
-            return
-        self._start_by(plan, ck, task, needed)
+        """The turn of one that was set aside. Should it not fit after all, and
+        nobody have agreed to a deletion, it is set aside once more."""
+        del self._aside[ck]
+        self._look_up_again(ck)
 
     def _ask_reclaim_all(self, plans: Dict[str, SpacePlan]) -> bool:
         items = self.inventory_mgr.items

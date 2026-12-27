@@ -131,3 +131,11 @@ def land(ws, ck, task, data=b"new"):
     with open(task.dest_path, "wb") as f:
         f.write(data)
     ws.library._on_complete_slot(ck, True, "Success")
+
+
+def found_again(ws, ck, task, needed=0):
+    """The mirror still has the release: looked up once more after the answer
+    that the old ISO may go for it."""
+    assert ck in ws.library._agreed and ws.library.active_tasks[ck] is None
+    task.needed_bytes = needed or task.needed_bytes
+    ws.library._on_ready_slot(ck, ws.library._download_tokens[ck], task)

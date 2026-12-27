@@ -210,7 +210,8 @@ class Transfers:
                        expected=item.size_bytes if item else 0, unattended=unattended)
 
     def _begin(self, recipe: DistroRecipe, flavor_id: str, ck: str, token: object):
-        """Its turn has come: find out what the release is, and fetch it."""
+        """Its turn has come: find out what the release is, and fetch it. Also
+        for one that had it before, since what was found then may be hours old."""
         row = self._row_of(ck)
         if row is not None:
             row.begin_download()
@@ -218,7 +219,8 @@ class Transfers:
         flavor_name = next((f.name for f in recipe.get_flavors() if f.id == flavor_id),
                            flavor_id.title())
         workers.start(self.bridge, self._worker_fetch_and_start_download, recipe, flavor_id,
-                      flavor_name, catalog_name(recipe, flavor_id), ck, token)
+                      flavor_name, catalog_name(recipe, flavor_id), ck, token,
+                      ck in self._agreed)
 
     # ------------------------------------------------------ worker threads
 
@@ -281,7 +283,9 @@ class Transfers:
 
     def _worker_fetch_and_start_download(self, recipe: DistroRecipe, flavor_id: str,
                                          flavor_name: str, dname: str, ck: str,
-                                         token: object = None):
+                                         token: object = None, may_delete: bool = False):
+        """`may_delete`: the old ISO goes first if there is no other way, so
+        nothing short of the mirror sending the new one will do."""
         try:
             log.info(f"Fetching download info for {recipe.name} ({flavor_id})...")
             info = recipe.fetch_download_info(flavor_id)
@@ -317,6 +321,10 @@ class Transfers:
             plan = self._space_plan(ck, task)
             if isinstance(plan, str) and not isinstance(plan, NoRoom):
                 self._report_setup_error(ck, token, plan)
+                return
+            problem = task.try_out() if may_delete else ""
+            if problem:
+                self._report_setup_error(ck, token, problem)
                 return
             # Started on the UI thread, which is the only one that knows whether
             # this transfer was cancelled while the recipe was still resolving.

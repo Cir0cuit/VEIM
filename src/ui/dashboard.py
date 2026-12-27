@@ -145,9 +145,9 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
         # Updates whose old ISO was deleted up front to make room. If one of
         # these fails, there is no ISO left to show a row for.
         self._reclaimed: set = set()
-        # Updates set aside until the others are done, as (token, task, bytes
-        # to write), and those whose old ISO the user has said may go then.
-        self._aside: Dict[str, Tuple[object, DownloadTask, int]] = {}
+        # Updates set aside until the others are done, with the bytes each has
+        # to write, and those whose old ISO the user has said may go first.
+        self._aside: Dict[str, int] = {}
         self._agreed: set = set()
         # How the list is sorted, and with updates first, which rows those are;
         # None until that is to be looked at anew.

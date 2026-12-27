@@ -13,8 +13,8 @@ pytest.importorskip("PySide6")
 from src.core.downloader import DownloadTask
 from src.core.definitions import registry
 from tests.open_drive import (  # noqa: F401 - fixtures
-    ARCH, ARCH_ISO, NEW_ARCH_ISO, asked, installed, new_task, open_workspace, press_update,
-    run_update, told)
+    ARCH, ARCH_ISO, NEW_ARCH_ISO, asked, found_again, installed, new_task, open_workspace,
+    press_update, run_update, told)
 
 
 def test_change_drive_asks_first_and_stays(installed, asked):
@@ -136,6 +136,7 @@ def test_no_old_iso_goes_while_the_question_about_leaving_stands(
     else:
         [question] = asked
         assert "Delete Old ISO and Download" in question
+        found_again(installed, ARCH, task)
         assert not old.exists() and lib.cards[ARCH].is_downloading
 
 

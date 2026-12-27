@@ -16,7 +16,7 @@ from src.core.downloader import DownloadTask
 from src.core.inventory import InventoryItem
 from src.ui.unmanaged_row import UnmanagedRow
 from src.core.definitions import registry
-from tests.open_drive import let_listing_end
+from tests.open_drive import found_again, let_listing_end
 
 
 @pytest.fixture(autouse=True)
@@ -1383,6 +1383,7 @@ def test_deleting_the_old_iso_first_then_failing_leaves_no_row(installed, qapp, 
 
     task = _new_task(tmp_path)
     lib._on_space_slot("arch::standard", lib._download_tokens["arch::standard"], task, plan)
+    found_again(installed, "arch::standard", task, plan.needed)
     qapp.processEvents()
 
     assert not old.exists(), "the old ISO was not deleted to make room"
@@ -1415,6 +1416,7 @@ def test_deleting_the_old_iso_first_then_succeeding_is_an_ordinary_update(
                              version="2026.10.01", filename=os.path.basename(task.dest_path),
                              sha256="", url=task.url)
     lib._on_space_slot("arch::standard", lib._download_tokens["arch::standard"], task, plan)
+    found_again(installed, "arch::standard", task, plan.needed)
     (tmp_path / "Managed_ISOs" / task._distro_meta["filename"]).write_bytes(b"new")
     lib._on_complete_slot("arch::standard", True, "Success")
     qapp.processEvents()
@@ -1437,6 +1439,8 @@ def test_cancelling_after_the_old_iso_was_deleted_drops_the_row(installed, qapp,
 
     lib._on_space_slot("arch::standard", lib._download_tokens["arch::standard"],
                        _new_task(tmp_path), plan)
+    found_again(installed, "arch::standard", _new_task(tmp_path), plan.needed)
+    assert not old.exists()
     card.btn_cancel.click()
     qapp.processEvents()
 

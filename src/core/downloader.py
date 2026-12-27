@@ -1205,6 +1205,20 @@ class DownloadTask:
         self._answered = True
         return resp
 
+    def try_out(self) -> str:
+        """Ask for the image the way the transfer will, and stop at its first
+        bytes. Returns "" or why none came. For whoever has something to lose
+        by a transfer that gets nowhere: a mirror can state a size and still
+        not have the file. Not while the transfer runs."""
+        try:
+            with contextlib.closing(self._request(0)) as resp:
+                resp.raise_for_status()
+                next(self._body(resp), None)
+        except requests.exceptions.RequestException as e:
+            log.warning(f"{self.url} is not to be had: {e}")
+            return describe_failure(e, self.url)
+        return ""
+
     def _body(self, resp) -> Iterator[bytes]:
         """The body as it arrives. Waiting for a full chunk would keep a slow
         transfer from noticing a cancel(), and make it look silent, for as

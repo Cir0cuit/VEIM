@@ -112,11 +112,12 @@ def tight(drive):
 def test_what_does_not_fit_is_asked_about_once_when_the_rest_is_done(tight, asked):
     lib = tight.library
     asked.answer = True
-    tasks = [ready(tight, ck) for ck in tight.order[:3]]
+    for ck in tight.order[:3]:
+        ready(tight, ck)
     assert asked == [] and running(tight) == [tight.order[3]]
     assert lib.cards[tight.order[0]].meta.text().startswith("Waiting for the others")
     assert all(is_there(tight, ck) for ck in OLD)
-    tasks.append(ready(tight, tight.order[3]))
+    ready(tight, tight.order[3])
 
     [question] = asked
     assert question.startswith("4 updates fit only once the ISO they replace is deleted.")
@@ -124,8 +125,10 @@ def test_what_does_not_fit_is_asked_about_once_when_the_rest_is_done(tight, aske
     assert all(filename in question for _name, _version, filename in OLD.values())
     assert "[Delete Old ISOs and Download] [Cancel]" in question
 
-    for index, (ck, task) in enumerate(zip(tight.order, tasks)):
+    for index, ck in enumerate(tight.order):
+        assert is_there(tight, ck), "deleted before the mirror was asked again"
         # One at a time: the others keep their old ISO until their turn.
+        task = ready(tight, ck)
         assert running(tight) == [ck] and hasattr(task, "callbacks")
         assert [is_there(tight, other) for other in tight.order] == \
             [False] * (index + 1) + [True] * (3 - index)
@@ -165,11 +168,13 @@ def test_room_made_by_the_others_needs_no_question(drive, asked):
     lib.btn_update_all.click()
     order = list(lib.active_tasks)
     first = ready(drive, order[0], size=100)
-    aside = [ready(drive, ck, size=1200) for ck in order[1:]]
+    for ck in order[1:]:
+        ready(drive, ck, size=1200)
     assert running(drive) == [order[0]] and asked == []
     finish(drive, order[0], first)
     # 2100 free now: one after the other, and each leaves 200 less.
-    for ck, task in zip(order[1:], aside):
+    for ck in order[1:]:
+        task = ready(drive, ck, size=1200)
         assert running(drive) == [ck] and is_there(drive, ck)
         finish(drive, ck, task)
     assert asked == [] and lib.active_tasks == {}
@@ -204,6 +209,7 @@ def test_failures_after_the_question_open_no_window(tight, asked, told):
         ready(tight, ck)
     lib = tight.library
     for ck in tight.order:
+        ready(tight, ck)
         lib._on_complete_slot(ck, False, "The mirror stopped responding.")
     assert len(asked) == 1 and told == []
     assert set(lib.download_cards) == set(OLD) and lib.cards == {}
@@ -256,7 +262,9 @@ def test_what_fitted_a_moment_ago_is_not_deleted_for_without_asking(tight, asked
                         lambda ck, needed: answers.pop(0) if answers and lib.queue.is_only_aside
                         else real(ck, needed))
     ready(tight, tight.order[3])
-    assert answers == [] and len(asked) == 1
+    assert answers == [] and asked == [] and running(tight) == [tight.order[0]]
+    ready(tight, tight.order[0])
+    assert len(asked) == 1
     assert all(is_there(tight, ck) for ck in OLD)
 
 
@@ -293,10 +301,13 @@ def test_an_unreadable_inventory_stops_it(drive, tmp_path):
 def test_the_plan_is_made_anew_for_each(tight, asked, monkeypatch):
     """The room went to something else after the answer."""
     asked.answer = True
-    tasks = {ck: ready(tight, ck) for ck in tight.order}
+    for ck in tight.order:
+        ready(tight, ck)
     first, second = tight.order[:2]
+    task = ready(tight, first)
     tight.capacity -= 900           # somebody copied a file onto the drive
-    finish(tight, first, tasks[first])
+    finish(tight, first, task)
+    ready(tight, second)
     assert is_there(tight, second), "deleted although the update does not fit even so"
     assert "Not enough space on drive" in tight.library.cards[second].meta.text()
     assert not isinstance(tight.library._plan_now(second, 1000), SpacePlan)
