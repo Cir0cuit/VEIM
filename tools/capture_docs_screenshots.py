@@ -13,8 +13,8 @@ guard at the end of build() enforces that.
 
     python tools/capture_docs_screenshots.py [output_dir]
 
-Defaults to docs/images/. Needs a real display: Qt's offscreen platform has no
-fonts here, so text renders as empty boxes.
+Defaults to docs/images/. Runs with QT_QPA_PLATFORM=offscreen too: the text is
+drawn in the typeface VEIM ships.
 """
 import os
 import sys
@@ -133,8 +133,11 @@ def build(app, theme: str, page: str):
 
     # A fresh install from the catalog has no row yet, so it gets a card of
     # its own above the list.
-    card = DownloadingCard("ubuntu", "Ubuntu Desktop", "", on_cancel=lambda: None)
-    card.update_progress(make_task(4800, 0.38, 24.6, 122))
+    card = DownloadingCard("ubuntu", "Ubuntu Desktop", "", on_cancel=lambda: None,
+                           on_pause=lambda: None)
+    fresh = make_task(4800, 0.38, 24.6, 122)
+    card.begin_transfer()
+    card.update_progress(fresh)
     library.download_cards["ubuntu::desktop"] = card
     library.download_layout.addWidget(card)
     library.lbl_downloads.show()
@@ -154,10 +157,18 @@ def build(app, theme: str, page: str):
         row.set_status_result(latest if latest else "Unavailable", "")
 
     # An update replaces a file that has a row: that row shows the transfer.
-    row = library.cards[library.inventory_mgr._composite_key(*UPDATING)]
+    updating = library.inventory_mgr._composite_key(*UPDATING)
+    row, update = library.cards[updating], make_task(2800, 0.61, 31.2, 35)
     row.begin_download()
-    row.update_progress(make_task(2800, 0.61, 31.2, 35))
-    library._refresh_subtitle()
+    row.begin_transfer()
+    row.update_progress(update)
+    # Both in the queue, which the sidebar shows the progress of.
+    for ck, edition, task in (("ubuntu::desktop", ("ubuntu", "desktop"), fresh),
+                              (updating, UPDATING, update)):
+        library.active_tasks[ck] = task
+        library.download_targets[ck] = edition
+        library.queue.add(ck, begin=lambda ck=ck, task=task: library.queue.attach(ck, task))
+    library._refresh_rows()
 
     workspace.go_to(page)
     pump(app)
@@ -165,6 +176,7 @@ def build(app, theme: str, page: str):
     # Last, because a drive refresh would otherwise put the temp path back.
     # The two transfers above have about 4 GB still to write between them.
     workspace._poll.stop()
+    workspace.sidebar.set_eject(True, busy=True)
     workspace.sidebar.set_drive(DRIVE_LABEL, DRIVE_FREE_GB, DRIVE_TOTAL_GB, reserved_gb=4.0)
     library.drive_map.set_drive(DRIVE_TOTAL_GB, DRIVE_FREE_GB, reserved_gb=4.0, written_gb=3.4)
     pump(app)
