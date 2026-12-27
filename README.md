@@ -283,7 +283,8 @@ Rows read **Checking…** while they wait, then each one shows:
 The line under the heading sums it up — *2 updates available*, or *all up to
 date* — and any single row can be checked on its own. The answers are kept: open
 the drive next week and they are still there, with their age. **Options → Check
-When a Drive Opens** asks again by itself when they are more than six hours old.
+for Updates When a Drive Opens** asks again by itself when they are more than six
+hours old.
 
 Above the list, the drive map shows the drive to scale: a block for each ISO,
 as wide as its file and coloured like its logo, then the images VEIM doesn't
@@ -306,8 +307,8 @@ question.
 ### Keeping or skipping a version
 
 The **⋯** menu on a row, also on right-click, has **Skip 45**, which hides that
-one release, and **Keep This Version**, which holds the ISO where it is until you
-choose **Update Again**. **Update All** passes over both.
+one release, and **Keep This Version**, which holds the ISO where it is for as long
+as it is ticked. **Update All** passes over both.
 
 ### Is this ISO still intact?
 
@@ -431,8 +432,8 @@ release.
   dropping but keeps delivering is never given up on; only four retries in a
   row that get nowhere end in a failure. **Pause** keeps what has arrived, and
   so does closing VEIM: the next time you open the drive, the row reads
-  **Interrupted at 63%** and offers **Resume** and **Discard**. Only cancelling
-  throws the partial file away. VEIM resumes only when the mirror still has the
+  **Interrupted at 63%** and offers **Resume** and **Discard**. Only **Cancel**
+  and **Discard** throw the partial file away. VEIM resumes only when the mirror still has the
   same file, and starts over when it does not.
 - **Verified.** Where a project publishes a SHA-256, the finished file is
   checked before it becomes a `.iso`. A mismatch is deleted, and the row tells
@@ -464,7 +465,7 @@ release.
 
 | | |
 |---|---|
-| `Managed_ISOs/` | The ISOs VEIM downloads and updates, and nothing else, plus `veim_inventory.json`: what each file is, which version, and which files you asked to be left alone. Delete the JSON and you lose only the list — the ISOs stay on the drive, recognised ones are adopted again, any it cannot recognise by name move to the drive root, and ISOs you left alone are offered again. An unfinished download is here too, as `.part` and `.meta.part`. A checksum file (`.sha256` and the like) beside a managed ISO stays with it until an update replaces the ISO. |
+| `Managed_ISOs/` | The ISOs VEIM downloads and updates, and nothing else, plus `veim_inventory.json`: what each file is, which version, and which files you asked to be left alone. Delete the JSON and you lose only the list — the ISOs stay on the drive, recognised ones are adopted again, any it cannot recognise by name move to the drive root, and ISOs you left alone are offered again. Unfinished downloads and copies are here too, in files ending in `.part`, and so is `veim_notes.part`, a second copy of what you said about an ISO, such as Keep This Version. A checksum file (`.sha256` and the like) beside a managed ISO stays with it until an update replaces the ISO. |
 | `ventoy/ventoy.json` | VEIM writes menu names here, and when it moves a file it updates the entries that name it — persistence, auto install, password and the rest — so they follow. If the file has an `image_list`, which hides every image it does not name, VEIM asks whether to add new ISOs to it. Every other setting in the file is left as it is. Earlier versions of VEIM pointed Ventoy at `Managed_ISOs/` alone and wrote a default theme; opening a drive with this version takes both out again — a search root or theme you set yourself stays. |
 
 Apart from files you add yourself, VEIM writes nowhere else on the drive. On your
@@ -553,8 +554,8 @@ attach the log to it.
 
 ## Themes
 
-Eight themes, picked from **Theme** at the bottom of the sidebar — or **System
-Match**, which uses Clean Light or Dark Modern to match your desktop, and
+Eight themes, picked from **Theme** at the bottom of the sidebar — or **Match
+System**, which uses Clean Light or Dark Modern to match your desktop, and
 switches when the desktop does.
 
 <div align="center">
