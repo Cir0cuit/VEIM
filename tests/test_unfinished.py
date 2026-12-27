@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import threading
 import time
 
 import pytest
@@ -358,3 +359,18 @@ def test_a_drive_without_downloads_is_no_problem(tmp_path, monkeypatch):
     from src.ui import unfinished
     monkeypatch.setattr(unfinished, "find_partials", lambda folder: pytest.fail("a log entry"))
     assert unfinished.find_leftovers(str(tmp_path / "Managed_ISOs")) == []
+
+
+def test_a_report_on_its_way_does_not_take_the_word_paused_away(installed, qapp):
+    lib = installed.library
+    lib._on_catalog_install_request(registry().get_recipe("tails"), "standard")
+    task = new_task(installed, TAILS_ISO, "7.1", "tails", "standard", "Tails")
+    lib._on_ready_slot(TAILS, lib._download_tokens[TAILS], task)
+    task.downloaded_bytes, task.total_bytes, task.speed_mbps = 630 * MB, 1000 * MB, 31.0
+    reporting = threading.Thread(target=lambda: lib.bridge.progress_signal.emit(TAILS, task))
+    reporting.start()
+    reporting.join()
+    lib.download_cards[TAILS].btn_pause.click()
+    qapp.processEvents()
+    assert lib.download_cards[TAILS].meta.text() == "Paused at 63%  ·  630 of 1000 MB"
+    assert not installed.catalog.rows["tails"].is_downloading("standard")

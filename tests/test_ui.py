@@ -497,7 +497,8 @@ def test_catalog_row_shows_progress_for_its_own_download(workspace, qapp):
     assert row.progress.maximum() == 0
 
     ck = ws.library.inventory_mgr._composite_key("debian", flavor)
-    ws.library._on_progress_slot(ck, _task(231, 700, speed=12.4))
+    task = ws.library.active_tasks[ck] = _task(231, 700, speed=12.4)
+    ws.library._on_progress_slot(ck, task)
     qapp.processEvents()
 
     assert row.progress.value() == 33
@@ -664,7 +665,8 @@ def test_update_progress_stays_on_the_row_being_updated(installed, qapp):
     assert card.btn_remove.isHidden()
     assert not card.btn_cancel.isHidden(), "no way to stop the update"
 
-    ws.library._on_progress_slot("arch::standard", _task(231, 700))
+    task = ws.library.active_tasks["arch::standard"] = _task(231, 700)
+    ws.library._on_progress_slot("arch::standard", task)
     assert card.progress.value() == 33
     assert "33%" in card.meta.text()
 

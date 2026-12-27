@@ -462,7 +462,8 @@ class Transfers:
         self._ask_about_list(ck, task)
 
     def _on_progress_slot(self, ck: str, task: DownloadTask):
-        if self._closed or task.is_cancelled:
+        # A report can still be on its way when the user pauses or cancels.
+        if self._closed or task.halted or self.active_tasks.get(ck) is not task:
             return
         row = self._row_of(ck)
         if row is not None:
