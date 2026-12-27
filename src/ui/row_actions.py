@@ -143,29 +143,30 @@ class RowActions:
         return questions.ask_removal(self, f"{item.display_name} ({item.version})", item.filename)
 
     def _handle_single_remove(self, item: InventoryItem, card: DistroCard):
-        answer = self._ask_removal(item)
-        if not answer or not self._drive_is_there():
-            return
-        self._next_action()
-        manager, ck = self.inventory_mgr, self._key_of(card)
-        # By the row's own key: two ISOs can share a distro and flavor, and
-        # looking the record up by those removed the other one's file.
-        if answer == "delete":
-            error = manager.remove_entry(ck, delete_file=True)
-            self._refresh_rows()
-            self._say("Could not delete", error)
-            return
-        moved_to = manager.release(ck, exclude=True)
-        self.refresh_installed_list()
-        if moved_to:
-            self._note_problem()
-        elif ck in manager.items:
-            self._say("Could not stop managing it", manager.last_error)
-        else:
-            self._say(
-                "Could not move",
-                f"VEIM no longer manages {item.filename}, but it could not be moved "
-                "out of Managed_ISOs. VEIM will try again the next time it opens the drive.")
+        with self._window_of_the_users():
+            answer = self._ask_removal(item)
+            if not answer or not self._drive_is_there():
+                return
+            self._next_action()
+            manager, ck = self.inventory_mgr, self._key_of(card)
+            # By the row's own key: two ISOs can share a distro and flavor, and
+            # looking the record up by those removed the other one's file.
+            if answer == "delete":
+                error = manager.remove_entry(ck, delete_file=True)
+                self._refresh_rows()
+                self._say("Could not delete", error)
+                return
+            moved_to = manager.release(ck, exclude=True)
+            self.refresh_installed_list()
+            if moved_to:
+                self._note_problem()
+            elif ck in manager.items:
+                self._say("Could not stop managing it", manager.last_error)
+            else:
+                self._say(
+                    "Could not move",
+                    f"VEIM no longer manages {item.filename}, but it could not be moved "
+                    "out of Managed_ISOs. VEIM will try again the next time it opens the drive.")
 
     # -- an image it leaves alone --------------------------------------------------
 
@@ -196,15 +197,16 @@ class RowActions:
         return text if ok else None
 
     def _rename_image(self, image: UnmanagedImage):
-        name = self._ask_name(image.alias or image.filename)
-        if name is None or not self._drive_is_there():
-            return
-        self._next_action()
-        # With no name Ventoy shows the filename, so storing that changes nothing.
-        error = self.inventory_mgr.set_image_alias(
-            image, "" if name.strip() == image.filename else name)
-        self.refresh_installed_list()
-        self._say("Could not change the menu name", error)
+        with self._window_of_the_users():
+            name = self._ask_name(image.alias or image.filename)
+            if name is None or not self._drive_is_there():
+                return
+            self._next_action()
+            # With no name Ventoy shows the filename, so storing that changes nothing.
+            error = self.inventory_mgr.set_image_alias(
+                image, "" if name.strip() == image.filename else name)
+            self.refresh_installed_list()
+            self._say("Could not change the menu name", error)
 
     def _adopt_image(self, image: UnmanagedImage):
         if not self._drive_is_there():
@@ -221,11 +223,12 @@ class RowActions:
             f"{image.ventoy_path}\n\nThis cannot be undone.", "Delete")
 
     def _delete_image(self, image: UnmanagedImage):
-        if not self._ask_delete(image) or not self._drive_is_there():
-            return
-        self._next_action()
-        error = self.inventory_mgr.delete_image(image)
-        if not error:
-            self.listing.forget(image)
-        self.refresh_installed_list()
-        self._say("Could not delete", error)
+        with self._window_of_the_users():
+            if not self._ask_delete(image) or not self._drive_is_there():
+                return
+            self._next_action()
+            error = self.inventory_mgr.delete_image(image)
+            if not error:
+                self.listing.forget(image)
+            self.refresh_installed_list()
+            self._say("Could not delete", error)

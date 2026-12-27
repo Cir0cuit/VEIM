@@ -386,9 +386,9 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
         dialog = AdoptDialog(
             candidates, {c.ventoy_path: self._display_name(c) for c in candidates},
             unrecognised=self._unrecognised(candidates), parent=self)
-        if dialog.exec() != QDialog.DialogCode.Accepted:
-            return
-        self._apply_adoption(candidates, dialog.choices())
+        with self._window_of_the_users():
+            if dialog.exec() == QDialog.DialogCode.Accepted:
+                self._apply_adoption(candidates, dialog.choices())
 
     def _unrecognised(self, candidates: List[UnmanagedImage]) -> int:
         """Images in the boot menu with nothing to update from: neither listed in
@@ -835,8 +835,9 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
         # Whatever held the file may be done with it: then nothing is lost.
         self.inventory_mgr.load()
         if self.inventory_mgr.unreadable:
-            if not self._ask_new_list():
-                return
+            with self._window_of_the_users():
+                if not self._ask_new_list():
+                    return
             error = self.inventory_mgr.set_aside()
             if error:
                 self._say("Could not start a new list", error)

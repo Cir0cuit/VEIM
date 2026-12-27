@@ -4,6 +4,7 @@ What touches the drive or the network for long runs on a thread and reports
 back through a signal; everything that decides or deletes happens on the UI
 thread, which is the only one that knows what the user has said meanwhile.
 """
+import contextlib
 import os
 from dataclasses import dataclass
 from typing import Callable, List, Optional, Set, Tuple, Union
@@ -78,14 +79,22 @@ class Transfers:
         """The answer to the question whether to leave this drive. Whatever
         else there is to ask waits for it: what `leaving` says is lost has to
         stay true while it is read. After a yes it is not asked at all."""
+        with self._window_of_the_users():
+            yes = leaving()
+            if yes:
+                self._to_ask.clear()
+        return yes
+
+    @contextlib.contextmanager
+    def _window_of_the_users(self):
+        """In this block a window may be open that the user asked for. What
+        wants to ask of its own accord waits until that is dealt with."""
         before, self._asking = self._asking, True
         try:
-            yes = leaving()
+            yield
         finally:
             self._asking = before
-        if not yes:
             self._ask_next()
-        return yes
 
     # -------------------------------------------------------- whose turn it is
 

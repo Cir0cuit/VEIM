@@ -31,19 +31,20 @@ class ListActions:
     # -- saving --------------------------------------------------------------------
 
     def _save_list(self):
-        path = self._ask_save_path()
-        if not path:
-            return
-        self._list_folder = os.path.dirname(path)
-        self._next_action()
-        items = sorted(self.inventory_mgr.get_all_items(),
-                       key=lambda i: (i.display_name or i.key).casefold())
-        error = iso_list.save(path, items)
-        if not error:
-            self._tell_result(f"List of {_n(len(items), 'distribution')} saved as {path}",
-                              at_once=True)
-        self._refresh_subtitle()
-        self._say("Could not save the list", error)
+        with self._window_of_the_users():
+            path = self._ask_save_path()
+            if not path:
+                return
+            self._list_folder = os.path.dirname(path)
+            self._next_action()
+            items = sorted(self.inventory_mgr.get_all_items(),
+                           key=lambda i: (i.display_name or i.key).casefold())
+            error = iso_list.save(path, items)
+            if not error:
+                self._tell_result(f"List of {_n(len(items), 'distribution')} saved as {path}",
+                                  at_once=True)
+            self._refresh_subtitle()
+            self._say("Could not save the list", error)
 
     def _ask_save_path(self) -> str:
         path, _ = QFileDialog.getSaveFileName(
@@ -54,24 +55,25 @@ class ListActions:
     # -- installing ----------------------------------------------------------------
 
     def _install_from_list(self):
-        if not self._drive_is_there():
-            return
-        path = self._ask_list_path()
-        if not path:
-            return
-        self._list_folder = os.path.dirname(path)
-        try:
-            listed = iso_list.read(path)
-        except iso_list.NotAList as e:
-            self._say("Could not read the list", str(e))
-            return
-        choices, missing = self._choices_from(listed)
-        if not choices:
-            self._say("Nothing to install", "The catalog has none of the distributions in "
-                                            f"{os.path.basename(path)} any more.")
-            return
-        self._install_listed(self._ask_which(choices, missing))
-        self.show_downloads()
+        with self._window_of_the_users():
+            if not self._drive_is_there():
+                return
+            path = self._ask_list_path()
+            if not path:
+                return
+            self._list_folder = os.path.dirname(path)
+            try:
+                listed = iso_list.read(path)
+            except iso_list.NotAList as e:
+                self._say("Could not read the list", str(e))
+                return
+            choices, missing = self._choices_from(listed)
+            if not choices:
+                self._say("Nothing to install", "The catalog has none of the distributions in "
+                                                f"{os.path.basename(path)} any more.")
+                return
+            self._install_listed(self._ask_which(choices, missing))
+            self.show_downloads()
 
     def _ask_list_path(self) -> str:
         return QFileDialog.getOpenFileName(

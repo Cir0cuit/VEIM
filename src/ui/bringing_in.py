@@ -72,11 +72,12 @@ class BringingIn:
     _picked_from = ""           # the folder the last file was picked from
 
     def _add_file_dialog(self):
-        paths = self._ask_files()
-        if paths:
-            self._picked_from = os.path.dirname(paths[0])
-            self.add_files(paths)
-            self.show_downloads()
+        with self._window_of_the_users():
+            paths = self._ask_files()
+            if paths:
+                self._picked_from = os.path.dirname(paths[0])
+                self.add_files(paths)
+                self.show_downloads()
 
     def _ask_files(self) -> List[str]:
         start = self._picked_from or os.path.join(os.path.expanduser("~"), "Downloads")
