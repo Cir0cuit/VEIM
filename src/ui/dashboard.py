@@ -208,8 +208,8 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
         # After that, which can bring in more to look for.
         self._check_soon = self._timer(0, self._check_on_open)
         self._check_soon.start()
-        # The subtitle says how long ago that was.
-        self._age_later = self._timer(60_000, self._refresh_subtitle)
+        # The subtitle says how long ago that was, and a row on which day.
+        self._age_later = self._timer(60_000, self._on_minute)
         self._age_later.setSingleShot(False)
         self._age_later.start()
         # Once more when a file that was still arriving has had time to settle.
@@ -217,6 +217,11 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
         self._ask_app_later = self._timer(NEEDS_APP_MS, self._refresh_notices)
         self._ask_app_later.start()
         QGuiApplication.instance().applicationStateChanged.connect(self._on_app_state)
+
+    def _on_minute(self):
+        self._refresh_subtitle()
+        for card in self.cards.values():
+            card.refresh_text()
 
     def _timer(self, msec: int, slot) -> QTimer:
         timer = QTimer(self)

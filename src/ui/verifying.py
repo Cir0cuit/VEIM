@@ -55,8 +55,8 @@ class Verifying:
             card.await_verify()
             self.verifier.add(Job(
                 ck, os.path.join(self.inventory_mgr.managed_dir, item.filename), item.filename,
-                item.version, item.expected_digest, offered(item.key, item.flavor_id),
-                item.flavor_id))
+                item.version, item.vouched_digest, offered(item.key, item.flavor_id),
+                item.flavor_id, own=item.digest))
         self._refresh_subtitle()
 
     def _verify_all(self):
@@ -64,10 +64,12 @@ class Verifying:
 
     def _stop_verifying(self, *cks: str):
         """Leave these out, those of them that are to be verified at all."""
-        for ck in [ck for ck in cks if self.verifier.drop(ck)]:
-            if ck in self.cards:
-                self.cards[ck].end_verify()
-            self._refresh_subtitle()
+        for ck in cks:
+            known, card = self.verifier.drop(ck), self.cards.get(ck)
+            if card is not None and (known or card.is_verifying):
+                card.end_verify()
+            if known:
+                self._refresh_subtitle()
 
     def _stop_all_verifying(self) -> List[threading.Event]:
         """Each event is set once a file is closed."""
@@ -98,11 +100,13 @@ class Verifying:
 
     def _on_verdict(self, job: Job, verdict: Verdict):
         card, item = self.cards.get(job.ck), self.inventory_mgr.items.get(job.ck)
-        if card is None or item is None or item.filename != job.filename:
-            return              # there is another file behind that row by now
-        if not self._drive_is_there():
+        if card is None:
+            return
+        if item is None or item.filename != job.filename or not self._drive_is_there():
+            # There is another file behind that row by now, or none at all,
+            # which the page says.
             card.end_verify()
-            return              # which says it all
+            return
         manager = self.inventory_mgr
         if verdict.problem:
             self._verdicts["problem"] += 1
@@ -116,12 +120,13 @@ class Verifying:
             self._verdicts["unknown"] += 1
             card.end_verify(note=verdicts.NOTHING_TO_COMPARE)
         else:
-            self._verdicts["intact" if verdict.intact else "unknown"] += 1
-            manager.set_verified(job.ck, verdict.digest, verdict.published,
-                                 os.path.getsize(job.path))
-            card.end_verify(note=verdicts.INTACT if verdict.intact
-                            else verdicts.NONE_PUBLISHED if verdict.none_published
-                            else verdicts.NONE_KNOWN)
+            how, note = (("unchanged", verdicts.UNCHANGED) if verdict.unchanged
+                         else ("intact", verdicts.INTACT) if verdict.intact
+                         else ("unknown", verdicts.NONE_PUBLISHED) if verdict.none_published
+                         else ("unknown", verdicts.NONE_KNOWN))
+            self._verdicts[how] += 1
+            manager.set_verified(job.ck, verdict.digest, verdict.published, verdict.size_bytes)
+            card.end_verify(note=note)
         self._note_problem()
         self._refresh_rows()
 

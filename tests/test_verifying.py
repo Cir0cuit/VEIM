@@ -19,6 +19,8 @@ from src.ui.verifier import Job, Verdict, checksum, look_up     # before the sui
 from tests.open_drive import (  # noqa: F401 - fixtures
     ARCH, ARCH_ISO, DEBIAN, DEBIAN_ISO, asked, installed, land, new_task, open_workspace,
     press_update, run_update, told)
+from tests.test_bringing_in import (  # noqa: F401 - fixture
+    FEDORA, FEDORA_ISO, IMAGE, here, until_quiet)
 from tests.test_round_of_downloads import WORKER, mirror  # noqa: F401 - fixture
 
 CONTENT = b"x" * 1000       # what `installed` puts into both
@@ -103,6 +105,7 @@ def test_the_checksum_of_an_archive_is_not_the_images(installed, qapp):
     verify(installed, qapp, ARCH)
     assert not card.damaged
     assert on_drive(installed, ARCH).digest == DIGEST
+    assert "can only tell whether it has changed" in card.meta.hint
 
 
 def test_the_first_reading_is_what_the_next_is_compared_with(installed, qapp, tmp_path,
@@ -111,7 +114,9 @@ def test_the_first_reading_is_what_the_next_is_compared_with(installed, qapp, tm
     card = verify(installed, qapp, ARCH)
     assert "No checksum published; recorded for next time" in card.meta.text()
 
-    assert "Intact" in verify(installed, qapp, ARCH).meta.text()
+    card = verify(installed, qapp, ARCH)
+    assert "Unchanged since it was first read" in card.meta.text()
+    assert "intact" not in (card.meta.text() + card.meta.hint).lower(), "nobody has said so"
     (tmp_path / "Managed_ISOs" / ARCH_ISO).write_bytes(b"y" * 1000)
     assert verify(installed, qapp, ARCH).damaged
 
@@ -128,6 +133,46 @@ def test_the_catalogs_checksum_is_used_and_kept(installed, qapp, monkeypatch):
 
     monkeypatch.setattr(verifier, "look_up", lambda job: Verdict(published="0" * 64))
     assert verify(installed, qapp, DEBIAN).damaged
+
+
+@pytest.mark.parametrize("published, says", [
+    (DIGEST, "Intact"), ("0" * 64, "is not intact"), ("", "Unchanged since it was first read")])
+def test_the_projects_word_counts_for_more_than_a_first_reading(
+        installed, qapp, monkeypatch, published, says):
+    """The first time there was no connection, and what the file had by then
+    is all that is known."""
+    verify(installed, qapp, ARCH)
+    monkeypatch.setattr(verifier, "look_up", lambda job: Verdict(published=published))
+    card = verify(installed, qapp, ARCH)
+    assert says in card.meta.text() and on_drive(installed, ARCH).sha256 == (
+        DIGEST if published == DIGEST else "")
+    monkeypatch.setattr(verifier, "look_up", lambda job: pytest.fail("asked for nothing"))
+    if published == DIGEST:
+        assert "Intact" in verify(installed, qapp, ARCH).meta.text()
+
+
+def test_a_file_that_was_wrong_before_it_was_copied_is_found_out(installed, here, qapp,
+                                                                monkeypatch):
+    """Its checksum is the source's, which proves only that it was copied well."""
+    lib = installed.library
+    lib.add_files([here(FEDORA_ISO, IMAGE + b"cut off")])
+    until_quiet(qapp, lib)
+    recipe = registry().get_recipe("fedora")
+    monkeypatch.setattr(verifier, "look_up", look_up)
+    monkeypatch.setattr(recipe, "fetch_download_info", lambda flavor: DownloadInfo(
+        "44", "https://e.invalid/x.iso", hashlib.sha256(IMAGE).hexdigest(), FEDORA_ISO),
+        raising=False)
+    card = verify(installed, qapp, FEDORA)
+    assert card.status.text() == "Damaged" and on_drive(installed, FEDORA).damaged
+
+
+def test_verified_today_is_not_said_tomorrow(installed, qapp):
+    record(installed, ARCH, digest=DIGEST)
+    card = verify(installed, qapp, ARCH)
+    assert "Intact, verified today" in card.meta.text()
+    card.item.verified_at = "2026-12-20 10:00:00"       # as if the window had stayed open
+    installed.library._age_later.timeout.emit()
+    assert "Intact, verified on 20 December 2026" in card.meta.text()
 
 
 def _job(info, version="44", filename="x.iso"):
@@ -147,7 +192,7 @@ def test_the_catalog_is_believed_only_about_this_very_file():
     assert look_up(_job(ScrapeError("x", "no page"))) == Verdict()
     assert look_up(_job(DownloadInfo("44", "u", "", "x.iso"))) == Verdict(none_published=True)
     zipped = DownloadInfo("44", "u", DIGEST, "x.iso", archive="zip")
-    assert look_up(_job(zipped)) == Verdict(none_published=True)
+    assert look_up(_job(zipped)) == Verdict(), "there is one, only not of the image"
 
 
 @pytest.mark.parametrize("text, is_one", [(DIGEST, True), ("abc", False), ("", False),
@@ -256,8 +301,33 @@ def test_one_after_the_other_in_the_order_of_the_list(installed, qapp, gate):
     assert lib.subtitle.text() != "2 ISOs verified, all intact", "that was read"
 
 
+def test_a_file_that_goes_while_it_is_read_leaves_no_row_stuck(installed, qapp, monkeypatch,
+                                                              tmp_path):
+    lib, real = installed.library, readback.ReadBack._digest
+    record(installed, ARCH, digest=DIGEST)
+
+    def then_gone(self, size, on_progress):
+        digest = real(self, size, on_progress)
+        os.remove(self.path)
+        return digest
+    monkeypatch.setattr(readback.ReadBack, "_digest", then_gone)
+    card = lib.cards[ARCH]
+    lib._verify([ARCH])
+    until(qapp, lambda: not lib.verifier.is_busy)
+    assert ARCH not in lib.cards and not card.is_verifying
+
+
+def test_cancel_works_on_a_row_the_reading_has_lost(installed):
+    card = installed.library.cards[ARCH]
+    card.show_verify(0.5)
+    card.btn_cancel.click()
+    assert not card.is_verifying and not card.btn_remove.isHidden()
+
+
 def test_the_end_of_many_says_what_is_wrong():
     assert verdicts.of_many({"intact": 1}) == "1 ISO verified, all intact"
+    assert verdicts.of_many({"intact": 1, "unchanged": 1}) == (
+        "2 ISOs verified  ·  1 intact  ·  1 unchanged")
     assert verdicts.of_many({"intact": 9, "damaged": 2, "unknown": 1}) == (
         "12 ISOs verified  ·  2 damaged  ·  9 intact  ·  1 without a checksum to compare with")
 

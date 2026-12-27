@@ -1,9 +1,10 @@
 """Reading images back from the drive, one after the other.
 
 One at a time: a stick has one lane, and two readings share it. Each is
-compared with what VEIM knows about the file. For one it knows nothing about -
-adopted, or from a project that publishes no checksum - the catalog is asked
-first, which can help only while that very release is the current one.
+compared with what the project says about the file. For one where VEIM has no
+such word - adopted, copied, or from a project that publishes no checksum - the
+catalog is asked first, which can help only while that very release is the
+current one. Failing that, VEIM's own first reading is what there is.
 """
 import re
 import threading
@@ -30,6 +31,7 @@ class Job(NamedTuple):
     expected: str               # the SHA-256 it should have, "" when unknown
     recipe: Optional[DistroRecipe] = None       # to ask when it is unknown
     flavor_id: str = ""
+    own: str = ""               # what it had when it was first read
 
 
 class Verdict(NamedTuple):
@@ -37,6 +39,8 @@ class Verdict(NamedTuple):
     digest: str = ""                # what the file has
     published: str = ""             # the project's checksum, when it was looked up
     none_published: bool = False    # looked up, and there is none
+    unchanged: bool = False         # intact only by VEIM's own first reading
+    size_bytes: int = 0             # of what was read
     problem: str = ""               # why the file could not be read at all
 
 
@@ -60,7 +64,7 @@ def look_up(job: Job) -> Verdict:
         return Verdict()
     # That of an archive says nothing about the image that was in it.
     published = "" if info.archive else checksum(info.sha256)
-    return Verdict(published=published, none_published=not published)
+    return Verdict(published=published, none_published=not info.sha256)
 
 
 class Verifier(QObject):
@@ -164,6 +168,8 @@ class Verifier(QObject):
             self._tell(self.progressed, job.ck, None)
             found = look_up(job)
             expected = found.published
+        by_own = not expected
+        expected = expected or checksum(job.own)
         try:
             digest = reading.read(self._reporter(job, reading))
         except Unreadable as e:
@@ -173,7 +179,8 @@ class Verifier(QObject):
             return Verdict(problem=f"The file could not be opened: {reason_of(e)}.")
         if expected and digest != expected:
             log.warning(f"{job.filename} has the SHA-256 {digest}, and should have {expected}")
-        return found._replace(intact=digest == expected if expected else None, digest=digest)
+        return found._replace(intact=digest == expected if expected else None, digest=digest,
+                              unchanged=by_own and digest == expected, size_bytes=reading.size)
 
     def _reporter(self, job: Job, reading: ReadBack) -> Callable[[float], None]:
         self._tell(self.progressed, job.ck, 0.0)

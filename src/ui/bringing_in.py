@@ -11,7 +11,7 @@ from typing import Dict, List, Optional, Union
 from PySide6.QtWidgets import QFileDialog
 
 from src.core.definitions import identify
-from src.core.downloader import CopyTask, DownloadTask, too_large_for
+from src.core.downloader import CopyTask, DownloadTask, looks_like_iso, too_large_for
 from src.core.inventory import UNREADABLE
 from src.core.recipe_base import DistroRecipe, IsoIdentity
 from src.core.ventoy_config import BOOTABLE_EXTS, is_bootable
@@ -44,7 +44,8 @@ class Incoming:
         task = CopyTask(self.source, self.dest_path, about=about)
         if found is not None:
             # No address and no published checksum: nobody has said what this
-            # file should be. What it is, the task finds out.
+            # file should be. What it is, the task finds out, and verifying it
+            # asks the catalog.
             task._distro_meta = {**about, "filename": self.filename, "url": "", "sha256": ""}
         return task
 
@@ -123,6 +124,13 @@ class BringingIn:
 
         identity = identify(name)
         recipe = offered(identity.key, identity.flavor_id) if identity else None
+        if recipe is not None and name.lower().endswith(".iso"):
+            # A browser saves the login page of a network under that name too.
+            try:
+                if not looks_like_iso(path):
+                    return f"{name} is not an ISO image, although its name says so."
+            except OSError as e:
+                return f"Could not read {name}: {e.strerror or e}."
         manager = self.inventory_mgr
         if recipe is None or self._folder_problem() and self._boots_from_menu_root():
             # Not into Managed_ISOs either where Ventoy does not look.

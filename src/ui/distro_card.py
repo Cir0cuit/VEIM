@@ -14,7 +14,7 @@ from src.core.downloader import DownloadTask
 from src.core.recipe_base import is_older
 from src.ui.components import (
     MoreButton, Pill, Row, SteadyFocus, make_button, pop_up, restyle, show_progress)
-from src.ui.verdicts import DAMAGED_HINT, DAMAGED_TEXT, how_verified
+from src.ui.verdicts import DAMAGED_HINT, DAMAGED_TEXT, dated, how_verified
 
 POINT_OUT_MS = 1600
 
@@ -374,6 +374,10 @@ class DistroCard(Row):
 
     # -- drawing ----------------------------------------------------------
 
+    def refresh_text(self):
+        """What it says can depend on the day."""
+        self._render_text()
+
     def _render(self):
         active = self._downloading and not self._waiting or self._verifying
         restyle(self, "rowActive" if active else "rowFound" if self._pointed_out else "row")
@@ -454,7 +458,8 @@ class DistroCard(Row):
             bits.append(f"{self._latest_ver} is available")
         # What was asked for just now, or a reason, comes before what the drive
         # map shows as well: a small window has room for one of them.
-        bits.append(reason or self._verify_note or human_size(self.item.size_bytes))
+        bits.append(reason or dated(self._verify_note, self.item)
+                    or human_size(self.item.size_bytes))
         if tone in ("ok", "neutral"):
             bits.append(text)
         if self._menu_problem:

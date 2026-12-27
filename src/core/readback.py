@@ -76,6 +76,7 @@ class ReadBack:
 
     def __init__(self, path: str):
         self.path = path
+        self.size = 0           # of the file, known once it has been opened
         self._stop = threading.Event()
         # Set while no thread has the file open: before, after, and for good
         # once stop() was called and this is set.
@@ -99,9 +100,9 @@ class ReadBack:
         try:
             self._go_on()
             with open(self.path, "rb") as fh:
-                size = os.fstat(fh.fileno()).st_size
+                self.size = os.fstat(fh.fileno()).st_size
             try:
-                return self._digest(size, on_progress)
+                return self._digest(self.size, on_progress)
             except OSError as e:
                 raise Unreadable(str(e)) from e
         finally:

@@ -69,7 +69,7 @@ UNREADABLE = (f"{INVENTORY_FILENAME} on this drive could not be read, so VEIM do
 
 # Fields of a record that are written only when set, so a drive that uses none
 # of them keeps the file every earlier version wrote.
-OPTIONAL_FIELDS = ("digest", "verified_at", "damaged", "held", "skipped_version")
+OPTIONAL_FIELDS = ("digest", "digest_is_own", "verified_at", "damaged", "held", "skipped_version")
 
 
 @dataclass(eq=False)
@@ -85,6 +85,10 @@ class InventoryItem:
     installed_at: str = ""
     # From here on the OPTIONAL_FIELDS.
     digest: str = ""            # SHA-256 of the image itself, as it was written
+    # And that is only what VEIM found in a file from elsewhere when it first
+    # read it. It tells whether the file has changed since, not whether it was
+    # right to begin with.
+    digest_is_own: bool = False
     verified_at: str = ""       # when the file was last read back and matched it
     damaged: bool = False       # when it was last read back, it did not match
     held: bool = False          # the user keeps this version
@@ -107,6 +111,11 @@ class InventoryItem:
         zipped = re.search(r"\.zip($|[/?#])", self.url, re.IGNORECASE)
         return self.digest or ("" if zipped else self.sha256)
 
+    @property
+    def vouched_digest(self) -> str:
+        """expected_digest, as far as the project stands behind it."""
+        return "" if self.digest_is_own else self.expected_digest
+
     def to_dict(self) -> Dict[str, Any]:
         """The record as the inventory file holds it: the fields, in order."""
         return {k: v for k, v in asdict(self).items() if v or k not in OPTIONAL_FIELDS}
@@ -124,6 +133,7 @@ class InventoryItem:
             url=d.get("url", ""),
             installed_at=d.get("installed_at", ""),
             digest=str(d.get("digest") or ""),
+            digest_is_own=d.get("digest_is_own") is True,
             verified_at=str(d.get("verified_at") or ""),
             damaged=d.get("damaged") is True,
             held=d.get("held") is True,
@@ -1365,6 +1375,7 @@ class InventoryManager:
             sha256=sha256,
             url=url,
             digest=digest,
+            digest_is_own=bool(digest) and not url,     # copied from this computer
         )
         same = bool(replaces) and (replaces == filename or (
             replaces.lower() == filename.lower() and _same_file(old_path, new_path)))
@@ -1527,7 +1538,11 @@ class InventoryManager:
         expected one, or the first one known for it. `published` is the
         project's own checksum, where that was found only now, and
         `size_bytes` the size of what was read."""
-        found: Dict[str, Any] = {"sha256": published} if published else {}
+        found: Dict[str, Any] = {}
+        if published:
+            found.update(sha256=published, digest_is_own=False)
+        elif ck in self.items and not self.items[ck].expected_digest:
+            found["digest_is_own"] = True
         if size_bytes:
             found["size_bytes"] = size_bytes
         return self._change(ck, digest=digest, damaged=False,

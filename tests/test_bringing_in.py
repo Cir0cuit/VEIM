@@ -22,12 +22,15 @@ FEDORA = "fedora::workstation"
 WINDOWS_ISO = "Win11_25H2_English_x64.iso"
 
 
+IMAGE = b"\0" * 32769 + b"CD001" + b"image " * 5000
+
+
 @pytest.fixture
 def here(tmp_path_factory):
     """A folder on this computer, and make(name) for a file in it."""
     folder = tmp_path_factory.mktemp("Downloads")
 
-    def make(name, data=b"image " * 5000):
+    def make(name, data=IMAGE):
         (folder / name).write_bytes(data)
         return str(folder / name)
     return make
@@ -153,6 +156,15 @@ def test_what_cannot_be_copied_is_said_together(installed, here, told, tmp_path)
     assert "Could not read nowhere.iso" in lines[5]
     assert not lib.active_tasks and not lib.download_cards
     assert (tmp_path / "Managed_ISOs" / ARCH_ISO).read_bytes() == b"x" * 1000
+
+
+def test_what_only_has_the_name_of_an_official_iso_is_refused(installed, here, told):
+    lib, page = installed.library, b"<html>please log in</html>"
+    lib.add_files([here(FEDORA_ISO, page), here(WINDOWS_ISO, page)])
+    assert told == [("Not copied to the drive",
+                     f"{FEDORA_ISO} is not an ISO image, although its name says so.")]
+    # Of the other VEIM claims nothing, and Ventoy may know better.
+    assert [i.filename for i in lib._incoming.values()] == [WINDOWS_ISO]
 
 
 def test_the_same_drive_under_another_path_is_this_drive(tmp_path, monkeypatch):
@@ -349,7 +361,7 @@ def test_a_cancelled_copy_takes_what_a_failed_download_had_kept(installed, here,
     card = lib.download_cards[FEDORA]
     assert card.meta.text() == "The mirror stopped responding. 3 MB kept."
 
-    lib.add_files([here(FEDORA_ISO, b"image " * 10_000_000)])
+    lib.add_files([here(FEDORA_ISO, IMAGE + b"x" * 60_000_000)])
     [(ck, task)] = lib.active_tasks.items()
     while not task.downloaded_bytes:
         time.sleep(0.001)
