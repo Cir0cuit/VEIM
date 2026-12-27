@@ -55,7 +55,7 @@ else is needed.
 |---|---|
 | **Windows** | `VEIM-x.y.z-windows-setup.exe` installs for your user only, so there is no administrator prompt. Prefer not to install? `VEIM-x.y.z-windows-portable.zip` runs from wherever you unpack it. |
 | **macOS** | `VEIM-x.y.z-macos-arm64.dmg` for Apple Silicon, `-x86_64.dmg` for Intel. Needs macOS 14 or newer. Open it and drag VEIM to Applications. |
-| **Linux** | `VEIM-x.y.z-x86_64.AppImage`. Make it executable (`chmod +x`) once, then double-click. |
+| **Linux** | `VEIM-x.y.z-x86_64.AppImage`, or `-aarch64.AppImage` for ARM64, which needs glibc 2.39 (Ubuntu 24.04, Debian 13, Fedora 40, or newer). Make it executable (`chmod +x`) once, then double-click. |
 
 <details>
 <summary>Windows or macOS says the app is unidentified</summary>
@@ -125,6 +125,8 @@ That's the whole workflow. The rest of this page is detail.
 68 distributions and tools, 315 editions, in nine categories: Beginner
 Friendly, General Purpose, Rolling Release, Enthusiast, Gaming & Performance,
 Security & Privacy, Server & Enterprise, Rescue & Diagnostics, and Lightweight.
+Unless an edition says otherwise, the images are for x86-64 PCs, whatever
+computer VEIM itself runs on.
 
 - **Search** matches names, descriptions and edition names, in any order:
   `fedora kde`, `mint xfce`, `net install`. A row found by an edition's name has

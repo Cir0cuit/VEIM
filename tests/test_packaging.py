@@ -239,8 +239,12 @@ def test_the_files_offered_for_download_are_the_ones_built():
     built = read(WORKFLOW) + read(PACKAGING, "windows", "veim.iss") + \
         read(PACKAGING, "linux", "build-appimage.sh") + read(PACKAGING, "macos", "build-dmg.sh")
     named = read(app_update.__file__)
-    for ending in ("-windows-setup", "-windows-portable.zip", "-x86_64.AppImage", "-macos-"):
+    for ending in ("-windows-setup", "-windows-portable.zip", ".AppImage", "-macos-"):
         assert ending in built and ending in named, ending
+    # Each AppImage is named after the machine that builds it.
+    assert "VEIM-$VERSION-$MACHINE.AppImage" in built and 'MACHINE="$(uname -m)"' in built
+    assert app_update.APPIMAGE_MACHINES == ("x86_64", "aarch64")
+
 
 def test_every_packaging_script_referenced_by_the_workflow_exists():
     workflow = read(WORKFLOW)
@@ -248,10 +252,14 @@ def test_every_packaging_script_referenced_by_the_workflow_exists():
         assert os.path.exists(os.path.join(ROOT, path)), path
 
 
-def test_workflow_builds_all_three_platforms():
+def test_workflow_builds_every_platform():
     workflow = read(WORKFLOW)
-    for target in ("windows", "linux", "macos-arm64", "macos-x86_64"):
-        assert f"target: {target}" in workflow
+    for target in ("windows", "linux-x86_64", "linux-arm64", "macos-arm64", "macos-x86_64"):
+        assert f"target: {target}\n" in workflow
+    # No step left out for a target it no longer names.
+    named = set(re.findall(r"matrix\.target(?: ==|,) '([\w-]+)'", workflow))
+    assert named == {"windows", "linux", "macos"}
+    assert "matrix.target == 'linux'" not in workflow
 
 
 def test_publishing_survives_a_release_that_already_exists():

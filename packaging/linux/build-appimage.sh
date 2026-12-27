@@ -3,7 +3,8 @@
 #
 #   packaging/linux/build-appimage.sh <version>
 #
-# Writes dist/VEIM-<version>-x86_64.AppImage.
+# Writes dist/VEIM-<version>-<arch>.AppImage, with <arch> x86_64 or aarch64: the
+# machine it runs on, since PyInstaller builds for no other.
 set -euo pipefail
 
 VERSION="${1:?usage: build-appimage.sh <version>}"
@@ -43,6 +44,7 @@ exec "$HERE/usr/bin/VEIM" "$@"
 EOF
 chmod +x "$APPDIR/AppRun"
 
-OUT="$DIST/VEIM-$VERSION-x86_64.AppImage"
-ARCH=x86_64 appimagetool --appimage-extract-and-run "$APPDIR" "$OUT"
+MACHINE="$(uname -m)"
+OUT="$DIST/VEIM-$VERSION-$MACHINE.AppImage"
+ARCH="$MACHINE" appimagetool --appimage-extract-and-run "$APPDIR" "$OUT"
 echo "$OUT"

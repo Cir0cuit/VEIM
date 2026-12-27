@@ -241,7 +241,7 @@ def test_a_state_file_of_the_wrong_shape_stops_nothing(state_file, monkeypatch, 
 
 NAMES = ("SHA256SUMS.txt", "VEIM-2.0.0-macos-arm64.dmg", "VEIM-2.0.0-macos-x86_64.dmg",
          "VEIM-2.0.0-windows-portable.zip", "VEIM-2.0.0-windows-setup.exe",
-         "VEIM-2.0.0-x86_64.AppImage")
+         "VEIM-2.0.0-aarch64.AppImage", "VEIM-2.0.0-x86_64.AppImage")
 
 
 def release_of(names=NAMES, base=None, **more):
@@ -278,13 +278,15 @@ def copy_of(monkeypatch, tmp_path):
     (dict(system="win32", machine="AMD64"), "VEIM-2.0.0-windows-portable.zip", "zip"),
     (dict(system="linux", machine="x86_64", appimage=True), "VEIM-2.0.0-x86_64.AppImage",
      "AppImage"),
+    (dict(system="linux", machine="aarch64", appimage=True), "VEIM-2.0.0-aarch64.AppImage",
+     "AppImage"),
     (dict(system="darwin", machine="arm64"), "VEIM-2.0.0-macos-arm64.dmg", "Applications"),
     (dict(system="darwin", machine="x86_64"), "VEIM-2.0.0-macos-x86_64.dmg", "Applications"),
     # The Intel build on Apple Silicon, which reports the processor it is shown.
     (dict(system="darwin", machine="x86_64", translated=True), "VEIM-2.0.0-macos-arm64.dmg",
      "Applications"),
     # Nothing among the files replaces these.
-    (dict(system="linux", machine="aarch64", appimage=True), "", "release page"),
+    (dict(system="linux", machine="riscv64", appimage=True), "", "release page"),
     (dict(system="linux", machine="x86_64"), "", "release page"),
     (dict(system="linux", machine="x86_64", frozen=False), "", "pip install"),
 ])

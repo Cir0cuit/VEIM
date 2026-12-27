@@ -9,9 +9,9 @@ pytest                  # the app: 1600-odd tests, no network and no display nee
 ```
 
 The offline suite runs headless on Qt's `offscreen` platform, and is what CI
-runs on Linux, Windows and macOS across Python 3.10 and 3.12. Every test gets a
-per-user folder of its own and sees none of the computer's drives
-(`tests/conftest.py`).
+runs on Linux (x86-64 and ARM64), Windows and macOS across Python 3.10 and
+3.12. Every test gets a per-user folder of its own and sees none of the
+computer's drives (`tests/conftest.py`).
 
 `python main.py --self-test` starts VEIM without a window, loads the
 definitions, opens an empty folder as a drive and exits 0 or 1.
@@ -150,14 +150,15 @@ git tag v1.0.0
 git push origin v1.0.0
 ```
 
-`.github/workflows/release.yml` runs the test suite, builds on four runners,
+`.github/workflows/release.yml` runs the test suite, builds on five runners,
 starts each bundle with `--self-test`, and publishes the result to GitHub
 Releases only when all of that passed:
 
 | Runner | Artifact |
 |---|---|
 | `windows-latest` | Inno Setup installer, plus a portable zip |
-| `ubuntu-22.04` | AppImage |
+| `ubuntu-22.04` | AppImage for x86-64 |
+| `ubuntu-24.04-arm` | AppImage for ARM64 |
 | `macos-15` | Apple Silicon disk image |
 | `macos-15-intel` | Intel disk image |
 
@@ -169,8 +170,8 @@ the numbers alone, so a `1.0.8rc1` would never be offered `1.0.8`.
 
 Publishing the release from the GitHub UI works too: that creates the tag, which
 starts the same workflow, and the installers are uploaded to the release you
-already wrote. Whichever way the tag arrives, the release ends up with four
-installers and `SHA256SUMS.txt` attached.
+already wrote. Whichever way the tag arrives, the release ends up with two
+Windows files, two AppImages, two disk images and `SHA256SUMS.txt` attached.
 
 The versions a release is built with are pinned in `packaging/constraints.txt`.
 PySide6 decides the oldest macOS VEIM starts on; the spec takes it from there into

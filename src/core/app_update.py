@@ -94,6 +94,9 @@ def _write_state(state: dict) -> None:
 SETUP, PORTABLE, APPIMAGE, DISK_IMAGE = "setup", "portable", "appimage", "disk image"
 SOURCE, PIP, OTHER = "source", "pip", "other"
 
+# The machines release.yml builds an AppImage for, as uname names them.
+APPIMAGE_MACHINES = ("x86_64", "aarch64")
+
 # What to do with the file, or instead of downloading one.
 STEPS = {
     SETUP: "Close VEIM, then run the downloaded installer.",
@@ -144,8 +147,8 @@ def asset_name(version: str) -> str:
         return f"VEIM-{version}-windows-setup.exe"
     if kind == PORTABLE:
         return f"VEIM-{version}-windows-portable.zip"
-    if kind == APPIMAGE and platform.machine() == "x86_64":
-        return f"VEIM-{version}-x86_64.AppImage"
+    if kind == APPIMAGE and platform.machine() in APPIMAGE_MACHINES:
+        return f"VEIM-{version}-{platform.machine()}.AppImage"
     if kind == DISK_IMAGE:
         machine = "arm64" if _is_translated() else platform.machine()
         return f"VEIM-{version}-macos-{machine}.dmg"
