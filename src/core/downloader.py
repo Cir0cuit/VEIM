@@ -895,9 +895,13 @@ class DownloadTask:
     def _check_folder(self) -> None:
         # Only the folder itself is created: with the drive gone, creating
         # its parents would put the ISO on whatever disk is under the path.
-        if not os.path.isdir(self._folder):
-            with self._on_drive():
+        with self._on_drive():
+            try:
                 os.mkdir(self._folder)
+            except OSError:
+                # There, perhaps only just: two downloads start together.
+                if not os.path.isdir(self._folder):
+                    raise
         self._landmark = self._folder
 
     # --------------------------------------------------------- reporting

@@ -1915,3 +1915,21 @@ def test_a_source_that_cannot_be_read_is_named(tmp_path):
     ok, msg, _ = _run(downloader.CopyTask(str(here), str(here)))
     assert not ok and "already in this place" in msg
     assert here.read_bytes() == _iso_bytes()
+
+
+def test_the_folder_may_be_made_by_another_download_at_the_same_moment(tmp_path, monkeypatch):
+    folder = tmp_path / "drive" / "Managed_ISOs"
+    folder.parent.mkdir()
+    real, tried = os.mkdir, []
+
+    def other_first(path, *a):
+        tried.append(path)
+        real(path, *a)
+        raise FileExistsError(17, "File exists", path)
+    monkeypatch.setattr(downloader.os, "mkdir", other_first)
+    assert _run(_task(Mirror(_iso_bytes()), folder / "x.iso"))[0]
+    assert str(folder) in tried
+
+    monkeypatch.setattr(downloader.os, "mkdir", real)
+    ok, msg, _ = _run(_task(Mirror(_iso_bytes()), tmp_path / "gone" / "Managed_ISOs" / "x.iso"))
+    assert not ok and not (tmp_path / "gone").exists(), "it was put on whatever is there now"
