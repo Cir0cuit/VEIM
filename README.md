@@ -32,12 +32,13 @@ editions between them — and download any of them straight onto the drive. No
 download pages, no mirror lists, no copying files around afterwards.
 
 **Keeps it current.** One click checks every ISO VEIM manages against the
-project that publishes it. Anything with a newer release gets an **Update**
-button that downloads the new version and swaps it in.
+project that publishes it, and **Update All** downloads every newer release
+and swaps it in.
 
 **Looks after what's there.** ISOs you copied onto the drive yourself can be
-adopted and kept up to date too. The Ventoy boot menu gets readable names —
-`Linux Mint Cinnamon 22.3` instead of `linuxmint-22.3-cinnamon-64bit.iso`.
+adopted and kept up to date too, and any ISO can be read back to see whether it
+is still intact. The Ventoy boot menu gets readable names — `Linux Mint
+Cinnamon 22.3` instead of `linuxmint-22.3-cinnamon-64bit.iso`.
 
 > **VEIM needs a Ventoy drive.** Ventoy is a separate tool that you install
 > onto the USB drive once, [from its own site](https://www.ventoy.net/). VEIM
@@ -53,7 +54,7 @@ else is needed.
 | | |
 |---|---|
 | **Windows** | `VEIM-x.y.z-windows-setup.exe` installs for your user only, so there is no administrator prompt. Prefer not to install? `VEIM-x.y.z-windows-portable.zip` runs from wherever you unpack it. |
-| **macOS** | `VEIM-x.y.z-macos-arm64.dmg` for Apple Silicon, `-x86_64.dmg` for Intel. Open it and drag VEIM to Applications. |
+| **macOS** | `VEIM-x.y.z-macos-arm64.dmg` for Apple Silicon, `-x86_64.dmg` for Intel. Needs macOS 14 or newer. Open it and drag VEIM to Applications. |
 | **Linux** | `VEIM-x.y.z-x86_64.AppImage`. Make it executable (`chmod +x`) once, then double-click. |
 
 <details>
@@ -65,21 +66,38 @@ to verify what you downloaded.
 
 - **Windows** — SmartScreen shows "Windows protected your PC". Click **More
   info**, then **Run anyway**.
-- **macOS** — right-click VEIM in Applications, choose **Open**, confirm.
-  Double-clicking works from then on.
+- **macOS 15 and newer** — open VEIM once and close the message. Then open
+  **System Settings → Privacy & Security**, scroll down and click **Open
+  Anyway**.
+- **macOS 14** — right-click VEIM in Applications, choose **Open**, confirm.
+
+Double-clicking works from then on.
 
 </details>
+
+### Updating VEIM
 
 VEIM checks for a new release of itself when it starts. If there is one, it
 asks once — **Download**, **Skip This Version**, or **Remind Me in a Week** —
 and closing the dialog simply means not now. The drive picker also has a
-**Check for VEIM Updates** button.
+**Check for VEIM Updates** button. **Download** fetches the file for your
+system. Close VEIM, then:
+
+- **Windows, installed** — run the new installer.
+- **Windows, portable** — replace the files in VEIM's folder with those in the
+  zip.
+- **macOS** — open the disk image, drag VEIM to Applications and choose
+  **Replace**.
+- **Linux** — make the new AppImage executable and use it in place of the old
+  one.
+
+Settings and the ISOs on your drives stay as they are.
 
 ## Getting started
 
-1. Plug in the Ventoy drive and open VEIM. It lists the removable drives it
-   can see and marks the Ventoy ones. Pick yours, or **Browse Folder…** to it.
-   A freshly made drive and one you have been using for years both work.
+1. Open VEIM and plug in the Ventoy drive. It appears in the list by itself,
+   marked **Ventoy**. Pick it, or **Browse Folder…** to it. A freshly made drive
+   and one you have been using for years both work.
 2. **Installed** shows what is on the drive. If there are ISOs you copied there
    yourself, an **Adopt ISOs** button offers to take over the ones VEIM
    recognises, so they can be checked and updated like the rest. Every image
@@ -91,8 +109,8 @@ and closing the dialog simply means not now. The drive picker also has a
    dialog lists what was adopted or moved and why.
 3. **Browse Catalog** — find something, choose an edition, press **Download**.
    The ISO lands on the drive, ready to boot. Queue as many as you like.
-4. Come back any time and press **Check All Updates**. Anything with a newer
-   release gets an **Update** button; one click replaces it.
+4. Come back any time, press **Check All Updates**, then **Update All**.
+5. **Eject** in the sidebar says when the drive can be unplugged.
 
 That's the whole workflow. The rest of this page is detail.
 
@@ -108,18 +126,21 @@ That's the whole workflow. The rest of this page is detail.
 Friendly, General Purpose, Rolling Release, Enthusiast, Gaming & Performance,
 Security & Privacy, Server & Enterprise, Rescue & Diagnostics, and Lightweight.
 
-- **Search** matches names, descriptions and edition names, so typing `KDE`
-  finds every KDE edition of every project, and `net install` every network
-  installer.
+- **Search** matches names, descriptions and edition names, in any order:
+  `fedora kde`, `mint xfce`, `net install`. A row found by an edition's name has
+  that edition selected.
 - **One row per project.** The editions are in a selector on the row —
   Ubuntu's twelve flavors, Debian's nine images, Proxmox's four products —
   instead of cluttering the list. Fedora has thirty-one images, so it gets four
   entries, split the way fedoraproject.org splits them: Editions, Atomic
   Desktops, Spins and Labs.
+- **Click a row** to look up the selected edition's current version and size,
+  and whether it fits on the drive.
 - **Download** starts right there and shows progress on the row, so you can
-  keep browsing and start the next one. Several downloads run at once.
+  keep browsing and start the next one.
 - An edition that is already on the drive shows **Installed**; its updates
-  come from its row in the library.
+  come from its row in the library. One that is on the drive but not managed by
+  VEIM shows **Adopt**. The **On this drive** filter lists both.
 
 <!-- catalog:start -->
 
@@ -245,18 +266,22 @@ Missing a project? Adding one is a small, well-trodden job —
 
 ## Keeping the drive up to date
 
-**Check All Updates** asks every project on the drive for its current release,
-all at once. Rows read **Checking…** while they wait, then each one shows:
+**Check All Updates** asks every project on the drive for its current release.
+Rows read **Checking…** while they wait, then each one shows:
 
 | | |
 |---|---|
 | **Up to date** | The version on the drive is what the project publishes now. |
-| **Update to 44** | There is a newer release. The row's button names it, and pressing it downloads that release. |
+| **Update to 44** | There is a newer release. The row's button names it, and pressing it downloads that release. **Update All** does so for every such row. |
 | **Newer than 43** | The drive holds a *later* release than VEIM can find — a beta you fetched yourself, say. Nothing is offered, because it would be a downgrade. |
-| **No current release** | The project's download page couldn't be read just now: a mirror is down, or the page has changed. The ISO is fine to boot. VEIM says this instead of guessing. |
+| **No current release** | The project's download page couldn't be read just now: a mirror is down, or the page has changed. The ISO is fine to boot. VEIM says this instead of guessing, and the row says why. |
+| **Check failed** | The project could not be reached. |
+| **No longer in the catalog** | VEIM's catalog has dropped this edition. The ISO still boots; VEIM cannot update it. |
 
-The header sums it up — *2 updates available*, or *all up to date* — and any
-single row can be checked on its own.
+The line under the heading sums it up — *2 updates available*, or *all up to
+date* — and any single row can be checked on its own. The answers are kept: open
+the drive next week and they are still there, with their age. **Options → Check
+When a Drive Opens** asks again by itself when they are more than six hours old.
 
 Above the list, the drive map shows the drive to scale: a block for each ISO,
 as wide as its file and coloured like its logo, then the images VEIM doesn't
@@ -267,8 +292,28 @@ Point at a block to see which ISO it is.
 The update button downloads the new release and replaces the old one. The progress
 shows on the row itself, with a **Cancel** button; when a mirror does not say how
 big the file is, the row reads **N/A%** and counts the megabytes received. The old ISO stays on the
-drive and bootable until the new file has fully arrived and been verified;
-only then is it swapped in and the old one removed.
+drive and bootable until the new file has fully arrived, been verified and been
+written out to the drive; only then is it swapped in and the old one removed.
+What `ventoy.json` sets for the old ISO — persistence, auto install, a
+password — goes over to the new one, and so does its `.vcfg`.
+
+**Update All** leaves room to work with: updates that would fit only in their old
+ISO's place wait until the others are done, and VEIM then asks about them in one
+question.
+
+### Keeping or skipping a version
+
+The **⋯** menu on a row, also on right-click, has **Skip 45**, which hides that
+one release, and **Keep This Version**, which holds the ISO where it is until you
+choose **Update Again**. **Update All** passes over both.
+
+### Is this ISO still intact?
+
+**Verify**, in the same menu, reads the ISO back from the drive and compares it
+with the project's checksum or the one VEIM took when it arrived. A damaged ISO
+is marked **Damaged** and can be downloaded again. **Verify All** is in the **⋯**
+menu at the top of the page. A file whose size has changed since VEIM recorded it
+is marked **File changed** without being asked.
 
 ### When a project changes its download page
 
@@ -283,12 +328,34 @@ carries on with the definitions it has - at worst the ones it was installed
 with. (Run from source, VEIM uses the `definitions/` checkout instead; see
 below.)
 
+### Keyboard
+
+| | |
+|---|---|
+| `Ctrl+F` | Search the catalog, or filter the installed list |
+| `Ctrl+1`, `Ctrl+2` | Installed, Browse Catalog |
+| `Ctrl+R` | Check All Updates |
+| `Ctrl+U` | Update All |
+| `F5` | Read the drive again |
+
+On macOS, use Command instead of Ctrl.
+
 ## ISOs you already have
 
-Already have ISOs on the drive? Outside `Managed_ISOs/`, VEIM doesn't take
-them over on sight. When it finds files it recognises — named exactly the way
-the project itself names that download — the library shows an **Adopt ISOs**
-button with a count, and you decide.
+### On your computer
+
+Drop image files on the VEIM window, or choose **Add File…** in the **⋯** menu.
+VEIM copies ISO, WIM, IMG, VHD(X), `.vtoy` and `.efi` files onto the drive. An ISO
+it recognises joins the list and is kept up to date; anything else, a Windows
+ISO for example, goes to the root of the drive, where Ventoy boots it. Your
+original stays where it is, and nothing on the drive is overwritten.
+
+### Already on the drive
+
+Outside `Managed_ISOs/`, VEIM doesn't take ISOs over on sight. When it finds
+files it recognises — named exactly the way the project itself names that
+download — the library shows an **Adopt ISOs** button with a count, and you
+decide.
 
 <div align="center">
 
@@ -332,9 +399,10 @@ are skipped here too. VEIM never checks or updates these, but each row can:
 
 - **Adopt** — shown when VEIM recognises the file, as in the dialog above.
 - **Menu Name…** — set the name Ventoy's boot menu shows, written to
-  `ventoy/ventoy.json`. Only for files VEIM does not recognise: everything
-  VEIM manages is named for what it is — distro, edition and version, such
-  as `Linux Mint Cinnamon 22.3` — and renamed with each update.
+  `ventoy/ventoy.json`. Only for files VEIM does not recognise or that you
+  chose to leave alone: everything VEIM manages is named for what it is —
+  distro, edition and version, such as `Linux Mint Cinnamon 22.3` — and renamed
+  with each update.
 - **Delete** — remove it from the drive, after asking.
 
 **Remove** on any installed row asks which you mean: **Delete File**, or
@@ -342,26 +410,43 @@ are skipped here too. VEIM never checks or updates these, but each row can:
 booting; VEIM simply stops checking it. That's also the way out for an ISO
 adopted by mistake.
 
+### The same ISOs on another drive
+
+**Save List…** in the **⋯** menu writes the editions on this drive to a file.
+**Install from List…** reads that file, or the `veim_inventory.json` of another
+drive, shows what is in it, and downloads the ones you tick in their current
+release.
+
 ## Downloads you can rely on
 
+- **Queued.** Two downloads run at a time and the rest wait in line; **Options
+  → Downloads at Once** sets one to four. The sidebar and the window's title
+  show how far all of them are together. VEIM asks the system not to go to
+  sleep while they run.
 - **Resumable.** Downloads stream to a `.part` file. If the connection drops,
   VEIM waits and reconnects — 2, 5, 10, then 20 seconds, with the countdown
   shown on the row — and resumes from where it stopped. A link that keeps
   dropping but keeps delivering is never given up on; only four retries in a
-  row that get nowhere end in a failure. If you close VEIM, the transfer picks
-  up where it stopped next time you press the button. Only cancelling on
-  purpose throws the partial file away.
+  row that get nowhere end in a failure. **Pause** keeps what has arrived, and
+  so does closing VEIM: the next time you open the drive, the row reads
+  **Interrupted at 63%** and offers **Resume** and **Discard**. Only cancelling
+  throws the partial file away. VEIM resumes only when the mirror still has the
+  same file, and starts over when it does not.
 - **Verified.** Where a project publishes a SHA-256, the finished file is
   checked before it becomes a `.iso`. A mismatch is deleted, and the row tells
-  you.
+  you. Where none is published, VEIM checks that what arrived is a disk image
+  and not a web page.
+- **Written out.** An ISO counts as finished once the system has written it to
+  the drive, not once the last byte has left the network.
 - **Space-checked.** Free space is confirmed before a single byte is written,
-  counting what the downloads already running still have to write. Six
-  transfers started at once cannot overfill the drive between them. The drive
-  map and the sidebar gauge show that space as spoken for, and re-read the drive
-  every couple of seconds while anything is downloading. When an update would
-  fit only in the old ISO's place, VEIM asks before deleting the old one first
-  — and says plainly that a download that then fails leaves neither on the
-  drive.
+  counting what the downloads already running still have to write, so several
+  at once cannot overfill the drive between them. The drive
+  map and the sidebar gauge show that space as spoken for, and re-read the
+  drive every couple of seconds while anything is downloading. When an update
+  would fit only in the old ISO's place, VEIM asks before deleting the old one
+  first — and says plainly that a download that then fails leaves neither on
+  the drive. A FAT32 drive cannot hold files of 4 GB or more; VEIM says so
+  before it downloads one.
 - **Always the current release.** VEIM never downloads from a URL it
   remembered. Every transfer starts by reading the project's own release page
   at that moment and taking its current release — the newest by version
@@ -377,13 +462,14 @@ adopted by mistake.
 
 | | |
 |---|---|
-| `Managed_ISOs/` | The ISOs VEIM downloads and updates, and nothing else, plus `veim_inventory.json`: what each file is, which version, and which files you asked to be left alone. Delete the JSON and you lose only the list — the ISOs stay on the drive, recognised ones are adopted again, any it cannot recognise by name move to the drive root, and ISOs you left alone are offered again. |
-| `ventoy/ventoy.json` | VEIM writes menu names here, and when it moves a file it updates the entries that name it — persistence, auto install, password and the rest — so they follow. Nothing else: Ventoy searches the whole drive. Every other setting in the file is left as it is. Earlier versions of VEIM pointed Ventoy at `Managed_ISOs/` alone and wrote a default theme; opening a drive with this version takes both out again — a search root or theme you set yourself stays. |
+| `Managed_ISOs/` | The ISOs VEIM downloads and updates, and nothing else, plus `veim_inventory.json`: what each file is, which version, and which files you asked to be left alone. Delete the JSON and you lose only the list — the ISOs stay on the drive, recognised ones are adopted again, any it cannot recognise by name move to the drive root, and ISOs you left alone are offered again. An unfinished download is here too, as `.part` and `.meta.part`. A checksum file (`.sha256` and the like) beside a managed ISO stays with it until an update replaces the ISO. |
+| `ventoy/ventoy.json` | VEIM writes menu names here, and when it moves a file it updates the entries that name it — persistence, auto install, password and the rest — so they follow. If the file has an `image_list`, which hides every image it does not name, VEIM asks whether to add new ISOs to it. Every other setting in the file is left as it is. Earlier versions of VEIM pointed Ventoy at `Managed_ISOs/` alone and wrote a default theme; opening a drive with this version takes both out again — a search root or theme you set yourself stays. |
 
-VEIM writes nowhere else on the drive. On your computer it keeps a log and
-the note of which VEIM release you skipped, in
-`%LOCALAPPDATA%\VEIM`, `~/.local/share/VEIM` or
-`~/Library/Application Support/VEIM`.
+Apart from files you add yourself, VEIM writes nowhere else on the drive. On your
+computer it keeps its settings, the log, the definitions and the answers of the
+last checks in `%LOCALAPPDATA%\VEIM`, `~/.local/share/VEIM` or
+`~/Library/Application Support/VEIM`. The Windows uninstaller removes that
+folder.
 
 ## Troubleshooting
 
@@ -399,8 +485,8 @@ official mirror, and some are simply busier than others.
 **"Connection lost, retrying in 10 s (3 of 4)."** The link dropped. VEIM waits and
 reconnects on its own — 2, 5, 10, then 20 seconds — and resumes from where it
 stopped. A download only fails after four retries in a row that get
-nowhere. If it does, press **Download** or **Update** again: the partial file
-is still there and the transfer resumes from it.
+nowhere. If it does, press **Try Again**: the partial file is still there and the
+transfer resumes from it.
 
 **"No current release."** VEIM could not read that project's download page
 just now — a mirror is down, or the page has changed. The ISO on your drive is
@@ -420,10 +506,19 @@ arrived did not match what the project published, and a corrupt ISO fails at
 boot in far more confusing ways. Download it again. If it fails twice, the
 mirror is serving a bad file — that happens, and usually fixes itself.
 
-**The drive is not in the list.** Only mounted drives are offered. Plug it
-in, wait for the system to mount it, press **Refresh**. If it still isn't
-there, **Browse Folder…** straight to it. A "small partition" warning means
-you picked Ventoy's EFI partition; choose the large one.
+**The drive is not in the list.** Only mounted drives are offered; where the
+system does not mount a USB drive by itself, mount it first. The disk your system
+runs from is left out. **Browse Folder…** opens any folder. A "small partition"
+warning means you picked Ventoy's EFI partition; choose the large one.
+
+**"There is no Ventoy on this drive."** It has no Ventoy partition, so nothing on
+it will boot. Install Ventoy on it first,
+[from its own site](https://www.ventoy.net/); that erases the drive.
+
+**A row says "Not in the boot menu".** A setting in your own `ventoy.json` keeps
+Ventoy from listing that ISO: an `image_list` that does not name it, an
+`image_blacklist` that does, or a search folder or depth that leaves it out. For an
+`image_list`, **Add to Boot Menu** in the row's **⋯** menu adds it.
 
 **An ISO I copied on isn't offered for adoption.** VEIM adopts only a file
 named exactly the way the project publishes it — that is how it knows which
@@ -449,11 +544,10 @@ reads the file afresh before each change, so edits made while it is open
 survive. A `ventoy.json` VEIM cannot read is never written
 over; fix it, and menu names work again.
 
-**Something else went wrong.** The log is `veim.log` in
-`%LOCALAPPDATA%\VEIM`, `~/.local/share/VEIM` or
-`~/Library/Application Support/VEIM` (the directory you started it from, when
-running from source). It says what VEIM asked for, what it got back, and why
-it stopped. Attach it to an [issue](https://github.com/Cir0cuit/VEIM/issues).
+**Something else went wrong.** **Options → Open Log Folder** shows `veim.log`. It
+says what VEIM asked for, what it got back, and why it stopped. **Options →
+Report a Problem** opens a new issue on GitHub with the versions filled in;
+attach the log to it.
 
 ## Themes
 
