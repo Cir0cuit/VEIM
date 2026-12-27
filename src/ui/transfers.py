@@ -200,14 +200,15 @@ class Transfers:
         self._failures.pop(ck, None)
         self._stop_verifying(ck)
 
-        item = self.inventory_mgr.items.get(ck)
+        item, row = self.inventory_mgr.items.get(ck), self.cards.get(ck)
         self._replaces[ck] = item.filename if item else ""
+        if row is not None and row.wants_replacement:
+            self._again.add(ck)
         self.download_targets[ck] = (recipe.key, flavor_id)
         self.active_tasks[ck] = None
         token = self._download_tokens[ck] = object()
         self.download_started.emit(recipe.key, flavor_id)
 
-        row = self.cards.get(ck)
         if row is not None:
             # Replacing an ISO that has a row: the row is the progress display.
             row.begin_download()
@@ -282,9 +283,7 @@ class Transfers:
         if is_older(version, item.version):
             return (f"The mirror offers {version} now, which is older than the "
                     f"{item.version} on the drive. Try again later.")
-        if (str(version).strip() == str(item.version).strip()
-                # The same one again is what a damaged file needs.
-                and not item.damaged and not self.inventory_mgr.size_problem(item)):
+        if str(version).strip() == str(item.version).strip() and ck not in self._again:
             return f"The mirror offers {version} now, which is on the drive already."
         return ""
 
@@ -431,7 +430,7 @@ class Transfers:
             return describe_failure(e)
 
     def _on_ready_slot(self, ck: str, token: object, task: DownloadTask):
-        if not self._may_start(ck, token, task):
+        if not self._may_start(ck, token, task) or self._ask_if_kept(ck, token, task):
             return
         needed = getattr(task, "needed_bytes", 0)
         # Another transfer may have been let in since the worker looked.
@@ -522,7 +521,8 @@ class Transfers:
         self._download_tokens.pop(ck, None)
         self._replaces.pop(ck, None)
         self._aside.pop(ck, None)
-        self._agreed.discard(ck)
+        for said in (self._agreed, self._again, self._may_replace):
+            said.discard(ck)
         self._incoming.pop(ck, None)
 
     def _record(self, ck: str, task: Optional[DownloadTask], replaces: Optional[str]) -> str:

@@ -406,10 +406,11 @@ class DistroCard(Row):
             text, tip = "Resume", update
         elif self._error:
             text, tip = "Try Again", update
-        elif self.wants_replacement and not self.wants_update:
+        elif self.wants_replacement and not self.update_available:
             text = "Download Again"
-            tip = (f"Downloads {self._latest_ver} in its place" if self.update_available
-                   else "Downloads the current release in its place")
+            tip = "Downloads the current release in its place"
+            if self.item.held:
+                tip += ". VEIM asks first when that is another version."
         elif self.check_failed or self.wants_replacement:
             # The rest of the line needs the room a long version would take.
             text, tip = "Update", update

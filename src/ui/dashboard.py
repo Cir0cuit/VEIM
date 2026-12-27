@@ -149,6 +149,11 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
         # to write, and those whose old ISO the user has said may go first.
         self._aside: Dict[str, int] = {}
         self._agreed: set = set()
+        # Downloads of a release that is on the drive already, because its file
+        # is not right, and those the user lets replace a version kept or for
+        # one that was skipped.
+        self._again: set = set()
+        self._may_replace: set = set()
         # How the list is sorted, and with updates first, which rows those are;
         # None until that is to be looked at anew.
         self._sort = self._saved_sort()

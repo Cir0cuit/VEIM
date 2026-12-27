@@ -5,6 +5,7 @@ from typing import Callable, Optional
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QInputDialog, QLineEdit, QMenu, QMessageBox
 
+from src.core.downloader import DownloadTask
 from src.core.inventory import MANAGED_DIRNAME, InventoryItem, UnmanagedImage
 from src.ui import questions
 from src.ui.components import show_file
@@ -85,6 +86,34 @@ class RowActions:
     def _skip(self, ck: str, version: str):
         self._change("Could not skip this version" if version else "Could not change that",
                      lambda: self.inventory_mgr.skip_version(ck, version))
+
+    def _is_kept(self, ck: str, version: str) -> bool:
+        """Whether the user has said not to replace this ISO with that release."""
+        item = self.inventory_mgr.items.get(ck)
+        return (item is not None and ck not in self._may_replace
+                and version not in ("", item.version)
+                and (item.held or version == item.skipped_version))
+
+    def _ask_if_kept(self, ck: str, token: object, task: DownloadTask) -> bool:
+        """A kept ISO whose file is not right can be downloaded again, but the
+        catalog offers only its current release: what that turned out to be is
+        asked about before it takes the place. True when the transfer is not
+        to go on for now."""
+        version = task.about.get("version", "")
+        if not self._is_kept(ck, version):
+            return False
+        self._ask_in_turn(lambda: self._settle_kept(ck, token, task, version))
+        return True
+
+    def _settle_kept(self, ck: str, token: object, task: DownloadTask, version: str):
+        if self._may_start(ck, token, task):
+            replace = questions.ask_replace_kept(self, self.inventory_mgr.items[ck], version)
+            if self._may_start(ck, token, task):
+                if replace:
+                    self._may_replace.add(ck)
+                    self._on_ready_slot(ck, token, task)
+                else:
+                    self._cancel_download(ck)
 
     def _can_be_listed(self, path: str) -> bool:
         """Whether all that keeps it out of the boot menu is the user's own

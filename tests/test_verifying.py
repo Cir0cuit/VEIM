@@ -400,13 +400,26 @@ def test_the_same_release_again_is_what_a_damaged_iso_needs(installed):
     lib = installed.library
     assert "on the drive already" in lib._not_newer(ARCH, "2026.09.01")
 
-    record(installed, ARCH, damaged=True)
+    record(installed, ARCH, damaged=True).btn_update.click()
     assert lib._not_newer(ARCH, "2026.09.01") == ""
     assert lib._not_newer(ARCH, "2026.10.01") == ""
     assert "older" in lib._not_newer(ARCH, "2026.08.01"), "a mirror that is behind"
 
-    record(installed, DEBIAN, size_bytes=5)
+    record(installed, DEBIAN, size_bytes=5).btn_update.click()
     assert lib._not_newer(DEBIAN, "13.1.0") == ""
+
+
+def test_what_the_row_offers_goes_also_when_the_damage_could_not_be_written_down(
+        installed, qapp, monkeypatch):
+    lib = installed.library
+    record(installed, ARCH, digest="0" * 64)
+    monkeypatch.setattr(InventoryManager, "_write", lambda self: "There is no room left.")
+    card = verify(installed, qapp, ARCH)
+    monkeypatch.undo()
+    assert card.btn_update.text() == "Download Again" and not lib.inventory_mgr.items[ARCH].damaged
+    monkeypatch.setattr(type(lib), "_begin", lambda *a: None)
+    card.btn_update.click()
+    assert lib._not_newer(ARCH, "2026.09.01") == ""
 
 
 def test_the_damaged_file_stays_until_the_new_one_is_there(installed, tmp_path):
@@ -421,9 +434,9 @@ def test_the_damaged_file_stays_until_the_new_one_is_there(installed, tmp_path):
 
     lib._on_complete_slot(ARCH, False, "The mirror stopped responding.")
     assert old.exists() and card.btn_update.text() == "Try Again"
-    assert lib._not_newer(ARCH, "2026.09.01") == "", "trying again would be refused"
 
     card.btn_update.click()
+    assert lib._not_newer(ARCH, "2026.09.01") == "", "trying again is refused"
     task = new_task(installed, filename=ARCH_ISO, version="2026.09.01")
     lib._on_ready_slot(ARCH, lib._download_tokens[ARCH], task)
     land(installed, ARCH, task)
@@ -453,9 +466,9 @@ def test_a_newer_release_is_offered_as_the_update_it_is(installed):
     card.set_status_result("2026.10.01")
     assert card.btn_update.text() == "Update" and "2026.10.01" in card.btn_update.toolTip()
 
-    # Kept at this version, the newer one still takes the damaged one's place.
+    # Kept at this version, it is no less another one.
     record(installed, ARCH, held=True)
-    assert card.btn_update.text() == "Download Again" and "2026.10.01" in card.btn_update.toolTip()
+    assert card.btn_update.text() == "Update" and "2026.10.01" in card.btn_update.toolTip()
 
 
 # -------------------------------------------------------------------- the tooltip

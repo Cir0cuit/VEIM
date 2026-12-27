@@ -7,7 +7,7 @@ from typing import List, Tuple
 
 from PySide6.QtWidgets import QMessageBox, QWidget
 
-from src.core.inventory import Tidied
+from src.core.inventory import InventoryItem, Tidied
 
 
 def ask(parent: QWidget, title: str, text: str, detail: str, yes: str, no: str = "",
@@ -74,6 +74,19 @@ def ask_reclaim_all(parent: QWidget, updates: List[Tuple[str, str]]) -> bool:
           "its update. If a download then fails or is cancelled, neither the old ISO nor "
           "the new one is on the drive.",
         "Delete Old ISOs and Download")
+
+
+def ask_replace_kept(parent: QWidget, item: InventoryItem, version: str) -> bool:
+    """May `version` take the place of an ISO the user keeps as it is, or
+    skipped just that version for?"""
+    text = (f"{item.display_name} is kept at {item.version}. Replace it with {version}?"
+            if item.held else
+            f"You skipped {version} of {item.display_name}. Replace {item.version} with it?")
+    return ask(
+        parent, "Another version", text,
+        f"The catalog has no other release. {item.filename} is deleted once the new one is on "
+        "the drive" + (", and VEIM keeps that up to date like any other." if item.held else "."),
+        f"Replace with {version}")
 
 
 def ask_removal(parent: QWidget, name: str, filename: str) -> str:
