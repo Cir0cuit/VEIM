@@ -88,7 +88,7 @@ class Workspace(QWidget):
         self.library.download_ended.connect(self.catalog.on_download_ended)
 
         # ...and to the sidebar, whose free-space figure they are changing.
-        self.library.download_started.connect(lambda *_: self.refresh_drive())
+        self.library.download_started.connect(self._on_started)
         self.library.download_ended.connect(lambda *_: self.refresh_drive())
         # ...and to whoever is looking elsewhere.
         self.library.queue.progressed.connect(self._show_progress)
@@ -249,6 +249,10 @@ class Workspace(QWidget):
         interval = POLL_BUSY_MS if busy or not connected else POLL_IDLE_MS
         if self._poll.interval() != interval or not self._poll.isActive():
             self._poll.start(interval)
+
+    def _on_started(self, *_):
+        if not self.library.is_queueing:        # or it is looked at after the last
+            self.refresh_drive()
 
     def _show_progress(self):
         if not self.library.away:

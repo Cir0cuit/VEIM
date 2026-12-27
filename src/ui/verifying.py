@@ -128,7 +128,7 @@ class Verifying:
             manager.set_verified(job.ck, verdict.digest, verdict.published, verdict.size_bytes)
             card.end_verify(note=note)
         self._note_problem()
-        self._refresh_rows()
+        self._refresh_rows(about=job.ck)
 
     def _on_verify_finished(self):
         """Say what came of many; of one alone its row does."""

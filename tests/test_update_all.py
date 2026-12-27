@@ -66,6 +66,37 @@ def is_there(ws, ck):
     return os.path.exists(os.path.join(ws.library.inventory_mgr.managed_dir, OLD[ck][2]))
 
 
+def test_the_drive_is_looked_at_once_for_all_of_them(drive, monkeypatch):
+    """Regression: once more for each, seconds in all on a slow stick."""
+    from src.ui import unfinished
+    looks, real = [], unfinished.find_partials
+    monkeypatch.setattr(unfinished, "find_partials",
+                        lambda folder: looks.append(folder) or real(folder))
+    drive.library.cards[ARCH].btn_update.click()
+    one = len(looks)
+    drive.library._cancel_download(ARCH)
+    del looks[:]
+    drive.library.btn_update_all.click()
+    assert len(running(drive)) == 2 and len(drive.library.active_tasks) == 4
+    assert len(looks) <= 2 * one
+    assert drive.library.cards[FEDORA].meta.text() == "Waiting, next in line"
+
+
+def test_a_change_to_one_iso_looks_at_no_other_file(drive, monkeypatch):
+    lib = drive.library
+    looked, real = [], lib.inventory_mgr.size_problem
+    monkeypatch.setattr(lib.inventory_mgr, "size_problem",
+                        lambda item: looked.append(item.key) or real(item))
+    lib._hold(ARCH, True)
+    assert looked == ["arch"]
+    (drive.library.cards[DEBIAN])._size_problem = "The file is 3 bytes."
+    lib._hold(ARCH, False)
+    assert lib.cards[DEBIAN].size_problem, "what was found before is not forgotten"
+    lib._refresh_rows()
+    assert set(looked) == {"arch", "debian", "fedora", "mint"} and not lib.cards[
+        DEBIAN].size_problem
+
+
 def test_the_button_counts_what_it_would_update(drive):
     lib = drive.library
     assert lib.btn_update_all.text() == "Update All (4)" and lib.btn_update_all.isVisible()

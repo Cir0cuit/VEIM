@@ -579,8 +579,10 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
             self.listing.request()
         self._refresh_rows()
 
-    def _refresh_rows(self):
+    def _refresh_rows(self, about: str = ""):
         """Bring the rows in line with the inventory and the last listing.
+        After a change to one ISO, `about` is its key, and no other file is
+        looked at: on a slow stick that takes longer than the change.
 
         Rows are kept, not rebuilt: a row holds the answer to its last check
         and any transfer running on it, and rebuilding the list whenever one
@@ -607,6 +609,7 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
         written = self._being_written()
         for ck, it in records.items():
             card = self.cards.get(ck)
+            look = card is None or about in ("", ck)
             if card is None:
                 card = DistroCard(
                     item=it,
@@ -624,7 +627,7 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
                 it, retired=offered(it.key, it.flavor_id) is None,
                 menu_problem=self._menu_problem(f"/{MANAGED_DIRNAME}/{it.filename}"),
                 size_problem="" if it.filename.lower() in written or self.away
-                else manager.size_problem(it))
+                else manager.size_problem(it) if look else card.size_problem)
             if card.retired:
                 self._pending_checks.discard(ck)
 

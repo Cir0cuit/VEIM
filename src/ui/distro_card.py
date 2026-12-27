@@ -160,6 +160,11 @@ class DistroCard(Row):
         return self.item.damaged or self._damage_seen
 
     @property
+    def size_problem(self) -> str:
+        """How its file was not what was recorded, when that was looked at."""
+        return self._size_problem
+
+    @property
     def wants_replacement(self) -> bool:
         """The file is not what VEIM put there, and the catalog has another."""
         return (self.damaged or bool(self._size_problem)) and not self._retired

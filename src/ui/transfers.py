@@ -99,6 +99,8 @@ class Transfers:
 
     # -------------------------------------------------------- whose turn it is
 
+    is_queueing = False         # more are about to be put in line: see _several()
+
     def _new_queue(self) -> DownloadQueue:
         queue = DownloadQueue(ready=self._drive_is_there, parent=self)
         queue.turns_changed.connect(self._show_turns)
@@ -195,11 +197,27 @@ class Transfers:
         self._refresh_rows()            # which also says so when that failed
         if self.inventory_mgr.unreadable:
             return
-        for ck in self._updatable():
-            item = self.cards[ck].item
-            recipe = offered(item.key, item.flavor_id)
-            if recipe:
-                self._enqueue(recipe, item.flavor_id, ck, unattended=True)
+        with self._several():
+            for ck in self._updatable():
+                item = self.cards[ck].item
+                recipe = offered(item.key, item.flavor_id)
+                if recipe:
+                    self._enqueue(recipe, item.flavor_id, ck, unattended=True)
+
+    @contextlib.contextmanager
+    def _several(self):
+        """Many downloads are put in line in this block. What each would bring
+        up to date - the turns, the partial files on the drive, the counts, the
+        drive's free space - is done once, at the end."""
+        self.is_queueing = True
+        try:
+            with self.queue.several():
+                yield
+        finally:
+            self.is_queueing = False
+        self._refresh_leftovers()
+        self._refresh_subtitle()
+        self.drive_changed.emit()
 
     def _enqueue(self, recipe: DistroRecipe, flavor_id: str, ck: str, unattended: bool = False):
         # A failed or paused attempt stays on screen. Asking again goes on with
@@ -230,12 +248,14 @@ class Transfers:
         if row is not None:
             # Replacing an ISO that has a row: the row is the progress display.
             row.begin_download()
-            self._refresh_subtitle()
+            if not self.is_queueing:
+                self._refresh_subtitle()
         else:
             # Named as its row will be once it lands: "Ubuntu Desktop", not
             # "Ubuntu (Ubuntu Desktop)".
             self._add_download_card(recipe, flavor_id, ck, place)
-        self._refresh_leftovers()       # it goes on with one of them, perhaps
+        if not self.is_queueing:
+            self._refresh_leftovers()   # it goes on with one of them, perhaps
 
         self.queue.add(ck, lambda: self._begin(recipe, flavor_id, ck, token),
                        expected=item.size_bytes if item else 0, unattended=unattended)
@@ -666,7 +686,7 @@ class Transfers:
             # An old ISO may still be there, or there is one VEIM does not manage.
             self.refresh_installed_list()
         else:
-            self._refresh_rows()
+            self._refresh_rows(about=ck)
         self.queue.end(ck, download_queue.DONE)
 
     def cancel_by_flavor(self, key: str, flavor_id: str):

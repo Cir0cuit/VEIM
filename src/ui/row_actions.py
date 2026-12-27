@@ -71,22 +71,22 @@ class RowActions:
         if self._drive_is_there():
             show_file(path, self)
 
-    def _change(self, title: str, change: Callable[[], str]):
+    def _change(self, title: str, change: Callable[[], str], about: str = ""):
         """Make a change to the drive, and say so when it did not work."""
         if not self._drive_is_there():
             return
         self._next_action()
         error = change()
-        self._refresh_rows()
+        self._refresh_rows(about)
         self._say(title, error)
 
     def _hold(self, ck: str, held: bool):
         self._change("Could not keep this version" if held else "Could not change that",
-                     lambda: self.inventory_mgr.set_held(ck, held))
+                     lambda: self.inventory_mgr.set_held(ck, held), about=ck)
 
     def _skip(self, ck: str, version: str):
         self._change("Could not skip this version" if version else "Could not change that",
-                     lambda: self.inventory_mgr.skip_version(ck, version))
+                     lambda: self.inventory_mgr.skip_version(ck, version), about=ck)
 
     def _is_kept(self, ck: str, version: str) -> bool:
         """Whether the user has said not to replace this ISO with that release."""

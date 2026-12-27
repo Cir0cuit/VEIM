@@ -97,12 +97,13 @@ class BringingIn:
             self._say("Could not add it", UNREADABLE)
             return
         refused = []
-        for path in paths:
-            incoming = self._incoming_from(path)
-            if isinstance(incoming, str):
-                refused.append(incoming)
-            else:
-                self._enqueue_copy(incoming)
+        with self._several():
+            for path in paths:
+                incoming = self._incoming_from(path)
+                if isinstance(incoming, str):
+                    refused.append(incoming)
+                else:
+                    self._enqueue_copy(incoming)
         self._refresh_rows()
         if refused:
             self._say("Not copied to the drive", questions.in_full(refused))

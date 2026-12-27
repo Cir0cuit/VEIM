@@ -119,8 +119,9 @@ class ListActions:
         self._refresh_rows()        # which also says so when that failed
         if self.inventory_mgr.unreadable:
             return
-        for one in listed:
-            recipe = offered(one.key, one.flavor_id)
-            ck = self.inventory_mgr._composite_key(one.key, one.flavor_id)
-            if recipe and ck not in self.active_tasks and ck not in self.inventory_mgr.items:
-                self._enqueue(recipe, one.flavor_id, ck)
+        with self._several():
+            for one in listed:
+                recipe = offered(one.key, one.flavor_id)
+                ck = self.inventory_mgr._composite_key(one.key, one.flavor_id)
+                if recipe and ck not in self.active_tasks and ck not in self.inventory_mgr.items:
+                    self._enqueue(recipe, one.flavor_id, ck)

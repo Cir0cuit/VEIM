@@ -47,6 +47,17 @@ def test_two_run_and_the_next_starts_when_one_ends(queue):
     assert queue.rounds == [(2, 1)]
 
 
+def test_several_go_in_line_together(queue):
+    told = []
+    queue.turns_changed.connect(lambda: told.append(queue.waiting))
+    with queue.several():
+        for name in "abcd":
+            queue.put(name)
+        assert queue.started == [] and told == []
+    assert queue.started == ["a", "b"] and told == [["c", "d"]]
+    assert queue.is_unattended("c") and not queue.is_unattended("a")
+
+
 @pytest.mark.parametrize("chosen, runs", [(1, 1), (4, 4), (99, 4), (0, 1), ("3", 2)])
 def test_the_user_chooses_how_many_run(queue, chosen, runs):
     settings.set("parallel_downloads", chosen)

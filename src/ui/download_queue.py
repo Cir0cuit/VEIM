@@ -4,6 +4,7 @@ The library puts its downloads in here and says how each one ended. What shows
 progress outside the rows - the sidebar, the window's title, the taskbar -
 only listens. Nothing in here touches the drive or the network.
 """
+import contextlib
 import math
 from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional
@@ -112,10 +113,19 @@ class DownloadQueue(QObject):
             self._round = True
             self.done = self.failed = 0
             self._sizes = []
-        entry = self._entries[ck] = _Entry(begin, expected=expected, unattended=unattended)
+        self._entries[ck] = _Entry(begin, expected=expected, unattended=unattended)
         self.advance()
-        if entry.state == WAITING:
-            entry.unattended = True
+
+    @contextlib.contextmanager
+    def several(self):
+        """What is added in this block goes in line together: nothing starts,
+        and nobody is told, before the last of it is there."""
+        self._advancing = True
+        try:
+            yield
+        finally:
+            self._advancing = False
+            self.advance()
 
     def attach(self, ck: str, task: DownloadTask):
         """The transfer a running one has become."""
@@ -160,6 +170,8 @@ class DownloadQueue(QObject):
                 entry = self._next()
         finally:
             self._advancing = False
+        for entry in self._in(WAITING):
+            entry.unattended = True
         self._announce()
 
     def close(self):
