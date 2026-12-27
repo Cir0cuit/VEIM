@@ -26,6 +26,7 @@ class RowActions:
         """Only what can be done to it now."""
         ck, item, manager = self._key_of(card), card.item, self.inventory_mgr
         menu = QMenu(card)
+        menu.setToolTipsVisible(True)
         is_there = item.filename not in manager.awaiting
         busy = card.is_downloading or card.is_paused
         if is_there:

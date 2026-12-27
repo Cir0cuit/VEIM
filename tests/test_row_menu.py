@@ -245,3 +245,9 @@ def test_an_image_in_the_root_when_ventoy_does_not_look_in_managed_isos(installe
     # For these the page says it once, and being in that list would not help.
     assert "boot menu" not in lib.cards[ARCH].meta.text()
     assert "Add to Boot Menu" not in entries(card_menu(installed))
+
+
+def test_the_menu_explains_what_verify_does(installed):
+    menu = card_menu(installed)
+    [verify] = [a for a in menu.actions() if a.text() == "Verify"]
+    assert menu.toolTipsVisible() and "compare its checksum" in verify.toolTip()
