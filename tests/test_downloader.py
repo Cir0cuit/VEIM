@@ -6,6 +6,7 @@ the drive and only failed at boot.
 """
 import errno
 import hashlib
+import json
 import os
 import threading
 import time
@@ -1933,3 +1934,15 @@ def test_the_folder_may_be_made_by_another_download_at_the_same_moment(tmp_path,
     monkeypatch.setattr(downloader.os, "mkdir", real)
     ok, msg, _ = _run(_task(Mirror(_iso_bytes()), tmp_path / "gone" / "Managed_ISOs" / "x.iso"))
     assert not ok and not (tmp_path / "gone").exists(), "it was put on whatever is there now"
+
+
+def test_a_download_takes_over_nothing_from_a_copy(tmp_path):
+    """A VEIM killed while it checked a copy leaves all of it."""
+    dest, theirs, payload = tmp_path / "x.iso", _iso_bytes(seed=1), _iso_bytes(seed=2)
+    about = {"key": "arch", "version": "9"}
+    (tmp_path / "x.iso.part").write_bytes(theirs)
+    (tmp_path / "x.iso.meta.part").write_text(json.dumps(
+        {"url": "", "total": len(theirs), "written": len(theirs), **about}))
+    mirror = Mirror(payload)
+    assert _run(_task(mirror, dest, about=about))[0]
+    assert mirror.asked == [""] and dest.read_bytes() == payload

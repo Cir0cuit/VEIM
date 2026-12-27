@@ -1057,6 +1057,8 @@ class DownloadTask:
             # Left by a VEIM that recorded nothing. Only a published checksum
             # can tell whether these bytes belong to this release.
             return size if self.sha256 else 0
+        if not meta["url"]:
+            return 0            # the user's own file, from a copy that was cut off
         same_release = False
         if self.sha256 and meta["sha256"]:
             if self.sha256 != meta["sha256"]:
