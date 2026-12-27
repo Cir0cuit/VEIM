@@ -438,6 +438,9 @@ def test_the_release_of_a_damaged_iso_can_be_gone_on_with(installed, tmp_path):
                version="2026.09.01")
     lib.refresh_installed_list()
     assert list(shown(installed).values())[0].btn_resume.isHidden()
+    leave_part(tmp_path / "Managed_ISOs", ARCH_ISO.replace("09.01", "08.01"), 600, 1000,
+               key="arch", flavor_id="standard", version="2026.08.01")
     lib.inventory_mgr.set_damaged(ARCH)
     lib.refresh_installed_list()
-    assert not list(shown(installed).values())[0].btn_resume.isHidden()
+    assert {row.leftover.version: row.btn_resume.isHidden()
+            for row in shown(installed).values()} == {"2026.08.01": True, "2026.09.01": False}

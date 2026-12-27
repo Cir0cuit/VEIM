@@ -204,11 +204,12 @@ class Unfinished:
     def _is_outdated(self, found: Leftover) -> bool:
         """Whether going on with it could only end in _not_newer()."""
         for ck, item in self.inventory_mgr.items.items():
+            if (item.key, item.flavor_id) != found.edition or not found.version:
+                continue
+            if is_older(found.version, item.version):
+                return True
             card = self.cards.get(ck)
-            if ((item.key, item.flavor_id) == found.edition and found.version
-                    and not (card is not None and card.wants_replacement)
-                    and (item.version == found.version
-                         or is_older(found.version, item.version))):
+            if item.version == found.version and not (card and card.wants_replacement):
                 return True
         return False
 
