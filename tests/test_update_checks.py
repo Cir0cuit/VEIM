@@ -65,12 +65,17 @@ def probes(monkeypatch):
 
 
 def test_eight_are_asked_at_a_time(ask):
-    lock, state = threading.Lock(), SimpleNamespace(now=0, most=0)
+    lock, state, full = threading.Lock(), SimpleNamespace(now=0, most=0), threading.Event()
 
     def answer(_flavor):
         with lock:
             state.now += 1
             state.most = max(state.most, state.now)
+            if state.now == 8:
+                full.set()
+        # Until eight are in here, however slowly their threads start; then a
+        # moment for a ninth, which should not come.
+        full.wait(30)
         time.sleep(0.02)
         with lock:
             state.now -= 1
