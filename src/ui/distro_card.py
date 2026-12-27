@@ -13,8 +13,10 @@ from src.core.inventory import InventoryItem
 from src.core.downloader import DownloadTask
 from src.core.recipe_base import is_older
 from src.ui.components import (
-    MoreButton, Pill, Row, SteadyFocus, make_button, pop_up, restyle, show_progress)
-from src.ui.verdicts import DAMAGED_HINT, DAMAGED_TEXT, dated, how_verified
+    PAUSED, RUNNING, VERIFYING, WAITING, MoreButton, Pill, Row, SteadyFocus, call_off,
+    make_button, pop_up, restyle, show_progress)
+from src.ui.verdicts import (
+    DAMAGED_HINT, DAMAGED_TEXT, DOWNLOAD_AGAIN, NOT_AGAIN, RETIRED_HINT, dated, how_verified)
 
 POINT_OUT_MS = 1600
 
@@ -392,7 +394,8 @@ class DistroCard(Row):
         self.progress.setVisible(shows_progress)
         self.btn_pause.setVisible(self._downloading and self._can_pause)
         self.btn_cancel.setVisible(shows_progress)
-        self.btn_cancel.setToolTip("" if busy else "Stop verifying this ISO")
+        call_off(self.btn_cancel, VERIFYING if not busy else PAUSED if self._paused
+                 else WAITING if self._waiting else RUNNING)
         # What a file that is not right needs is another one, whatever a check
         # would find - and the two together leave no room for its name.
         self.btn_check.setVisible(not shows_progress and not self._retired

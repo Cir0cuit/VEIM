@@ -10,7 +10,8 @@ from typing import Callable, Optional
 from PySide6.QtWidgets import QProgressBar
 
 from src.core.downloader import DownloadTask
-from src.ui.components import Row, make_button, restyle, show_progress
+from src.ui.components import (
+    FAILED, PAUSED, RUNNING, WAITING, Row, call_off, make_button, restyle, show_progress)
 
 
 class DownloadingCard(Row):
@@ -42,8 +43,8 @@ class DownloadingCard(Row):
         self.btn_pause = make_button("Pause", "ghost", lambda: on_pause and on_pause())
         self.btn_pause.setToolTip("Stop here, and keep what has arrived")
         self.add_action(self.btn_pause)
-        # Also how a failed transfer is dismissed; see show_error().
-        self.btn_action = make_button("Cancel", "danger", lambda: on_cancel and on_cancel())
+        # Also how a failed transfer is dismissed.
+        self.btn_action = make_button("", "danger", lambda: on_cancel and on_cancel())
         self.add_action(self.btn_action)
         self.begin_download()
 
@@ -58,6 +59,7 @@ class DownloadingCard(Row):
 
     def set_waiting(self, text: str):
         restyle(self, "row")
+        call_off(self.btn_action, WAITING)
         self.progress.setRange(0, 100)
         self.progress.setValue(0)
         self.meta.setText(text)
@@ -67,6 +69,7 @@ class DownloadingCard(Row):
         restyle(self, "rowActive")
         self.error = ""
         self._offer()
+        call_off(self.btn_action, RUNNING)
         self.progress.setRange(0, 0)     # indeterminate until a size is known
         self.meta.setText("Starting…")
 
@@ -80,6 +83,7 @@ class DownloadingCard(Row):
     def pause(self, text: str, percent: int):
         restyle(self, "row")
         self._offer(start="Resume")
+        call_off(self.btn_action, PAUSED)
         self.progress.setRange(0, 100)
         self.progress.setValue(percent)
         self.meta.setText(text)
@@ -93,7 +97,7 @@ class DownloadingCard(Row):
         self.reword_error(err_msg)
         restyle(self.meta, "errorText")
         self.meta.setWordWrap(True)
-        self.btn_action.setText("Dismiss")
+        call_off(self.btn_action, FAILED)
 
     def reword_error(self, text: str):
         """There is news about it."""

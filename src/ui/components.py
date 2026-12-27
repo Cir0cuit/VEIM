@@ -1061,6 +1061,24 @@ def show_file(path: str, parent=None) -> bool:
 
 
 def restyle(widget: QWidget, name: str):
+# What a row is at when its Cancel button is pressed: (its label, its look,
+# what it does). Red is what deletes something.
+WAITING = ("Cancel", "quiet", "Take it out of the line")
+RUNNING = ("Cancel", "danger", "Stop, and delete what has arrived")
+PAUSED = ("Discard", "danger", "Delete what has arrived so far from the drive")
+VERIFYING = ("Cancel", "quiet", "Stop verifying this ISO")
+FAILED = ("Dismiss", "quiet", "Hide this. Anything that has arrived stays on the drive, and is "
+                              "offered again when you next open it.")
+
+
+def call_off(button: QPushButton, at: tuple):
+    """Dress the button that ends what a row is at."""
+    text, kind, tip = at
+    button.setText(text)
+    button.setToolTip(tip)
+    set_button_kind(button, kind)
+
+
     """Give a widget that already exists a new objectName, and its styling.
 
     Re-polishing is the part that matters: a widget the stylesheet has already

@@ -133,6 +133,44 @@ def test_an_image_that_lands_after_the_pause_ends_it(installed, tmp_path):
     assert lib._paused == {} and card.btn_check.isVisible()
 
 
+def test_only_what_deletes_something_is_red(installed):
+    lib = installed.library
+    lib._on_catalog_install_request(registry().get_recipe("tails"), "standard")
+    new = lib.download_cards[TAILS].btn_action
+    update = press_update(installed).btn_cancel
+    press_update(installed, DEBIAN, "13.4.0")
+    waits = lib.cards[DEBIAN].btn_cancel
+
+    def looks(button):
+        return button.text(), button.objectName() == "quietDanger"
+    assert looks(new) == looks(update) == ("Cancel", True) and looks(waits) == ("Cancel", False)
+    for ck, button in ((TAILS, new), (ARCH, update)):
+        name, version = (TAILS_ISO, "7.1") if ck == TAILS else (NEW_ARCH_ISO, "2026.10.01")
+        lib._on_ready_slot(ck, lib._download_tokens[ck], new_task(
+            installed, name, version, *ck.split("::")))
+        lib._pause_download(ck)
+        assert looks(button) == ("Discard", True)
+    lib.download_cards[TAILS].show_error("The mirror stopped responding.")
+    assert looks(new) == ("Dismiss", False) and "stays on the drive" in new.toolTip()
+    lib.cards[ARCH].end_download(False)
+    lib.cards[ARCH].show_verify(0.5)
+    assert looks(update) == ("Cancel", False)
+
+
+def test_what_has_arrived_counts_as_downloads_also_when_it_waits(installed, tmp_path):
+    lib, gb = installed.library, 1024 ** 3
+    managed = tmp_path / "Managed_ISOs"
+    leave_part(managed, TAILS_ISO, 3000, 10000, key="tails", flavor_id="standard", version="7.1")
+    lib.refresh_installed_list()
+    assert lib.written_gb() * gb == pytest.approx(3000)
+    card, task = run_update(installed)
+    task.downloaded_bytes = 500
+    assert lib.written_gb() * gb == pytest.approx(3500)
+    leave_part(managed, NEW_ARCH_ISO, 600, 1000, key="arch", flavor_id="standard")
+    card.btn_pause.click()
+    assert lib.written_gb() * gb == pytest.approx(3600)
+
+
 def test_the_keyboard_does_not_go_from_pause_to_cancel(installed, qapp):
     card, _ = run_update(installed)
     installed.activateWindow()
