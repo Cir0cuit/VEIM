@@ -22,5 +22,5 @@ class SectionHeader(QWidget):
         self.label.setObjectName("sectionLabel")
         self._row.addWidget(self.label, 1, Qt.AlignmentFlag.AlignBottom)
 
-    def add_action(self, widget: QWidget):
-        self._row.addWidget(widget, 0, Qt.AlignmentFlag.AlignBottom)
+    def add_action(self, widget: QWidget, first: bool = False):
+        self._row.insertWidget(1 if first else -1, widget, 0, Qt.AlignmentFlag.AlignBottom)

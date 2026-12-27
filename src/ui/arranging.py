@@ -112,8 +112,9 @@ class Arranging:
 
     def focus_filter(self) -> bool:
         """Put the keyboard into the filter, also in a list too short to have
-        shown one. False when there is no list."""
-        if not self.cards or self.away or self.scroll.isHidden():
+        shown one. False when there is none worth searching: a few images VEIM
+        does not manage are not."""
+        if self.away or self.scroll.isHidden() or not self.cards and self.filter.isHidden():
             return False
         self._filter_asked = True
         self._refresh_filter()
@@ -124,7 +125,10 @@ class Arranging:
     def _refresh_filter(self):
         """Show the rows that answer what is typed, all of them when nothing is."""
         rows = [*self.cards.values(), *self.unmanaged_rows.values()]
+        if not rows:
+            self.filter.clear()         # it would hide the next one to come
         text = self.filter.text().strip()
+        self._house_filter()
         self.filter.setVisible(self._filter_asked or bool(text) or len(rows) >= FILTER_FROM)
         found = set()
         for loose in (False, True):
@@ -138,9 +142,20 @@ class Arranging:
         self.lbl_nothing.setVisible(bool(text) and not found)
         if text:
             self.lbl_unmanaged.setVisible(
-                any(row in found for row in self.unmanaged_rows.values()))
+                not self.cards or any(row in found for row in self.unmanaged_rows.values()))
         elif rows:
             self.lbl_unmanaged.setVisible(bool(self.unmanaged_rows) or not self.listing.known)
+
+    def _house_filter(self):
+        """The filter stands over the first list there is. Its place used to go
+        with the last managed ISO, and what it had hidden stayed hidden."""
+        home = self.lbl_installed if self.cards else self.lbl_unmanaged
+        if self.filter.parentWidget() is not home:
+            focused = self.filter.hasFocus()
+            home.add_action(self.filter, first=True)
+            if focused:
+                self.filter.show()
+                self.filter.setFocus()
 
     def _on_filter(self):
         self._refresh_filter()

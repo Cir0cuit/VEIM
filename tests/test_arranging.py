@@ -200,3 +200,51 @@ def test_it_also_leads_to_a_row_that_is_filtered_out(four):
     four.library.drive_map.clicked.emit(ARCH)
     assert ARCH in rows(four) and four.library.filter.text() == ""
     four.library.show_row("not::there")
+
+
+def test_the_filter_stays_in_reach_when_the_last_managed_iso_goes(open_workspace, tmp_path,
+                                                                 monkeypatch, qapp):
+    fill(tmp_path, MANY[3:])
+    (tmp_path / "mine.iso").write_bytes(b"iso")
+    ws = open_workspace()
+    lib = ws.library
+    ws._search()
+    lib.filter.setText("debian")
+    monkeypatch.setattr(lib, "_ask_removal", lambda item: "delete")
+    lib.cards[DEBIAN].btn_remove.click()
+    [row] = lib.unmanaged_rows.values()
+    assert not lib.cards and row.isHidden()
+    assert lib.filter.isVisible() and lib.lbl_nothing.isVisible()
+    ws._search()
+    assert ws._page is lib and ws.window().focusWidget() is lib.filter
+    lib.filter.clear()
+    assert row.isVisible() and lib.lbl_unmanaged.isVisible()
+
+    run = new_task(ws)
+    lib._on_catalog_install_request(registry().get_recipe("arch"), "standard")
+    lib._on_ready_slot(ARCH, lib._download_tokens[ARCH], run)
+    land(ws, ARCH, run)
+    assert lib.lbl_installed.isAncestorOf(lib.filter), "not over the list of its own ISOs again"
+
+
+def test_a_filter_is_not_left_over_for_an_empty_list(four, monkeypatch):
+    lib = four.library
+    lib.filter.setText("tails")
+    monkeypatch.setattr(lib, "_ask_removal", lambda item: "delete")
+    for ck in list(lib.cards):
+        lib.cards[ck].btn_remove.click()
+    assert lib.empty_container.isVisible() and lib.filter.text() == ""
+
+
+def test_a_long_list_of_others_has_a_filter_too(open_workspace, tmp_path):
+    for n in range(arranging.FILTER_FROM):
+        (tmp_path / f"image {n}.iso").write_bytes(b"iso")
+    ws = open_workspace()
+    lib = ws.library
+    assert lib.filter.isVisible()
+    ws._search()
+    assert ws._page is lib
+    lib.filter.setText("11")
+    assert [r.isVisible() for r in lib.unmanaged_rows.values()].count(True) == 1
+    lib.filter.setText("windows")
+    assert lib.filter.isVisible() and lib.lbl_nothing.isVisible()
