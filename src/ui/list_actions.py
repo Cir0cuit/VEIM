@@ -8,6 +8,7 @@ from PySide6.QtWidgets import QDialog, QFileDialog
 from src.core import iso_list
 from src.core.inventory import INVENTORY_FILENAME
 from src.core.iso_list import Listed
+from src.ui import questions
 from src.ui.editions import catalog_name, offered
 from src.ui.library_summary import _n
 from src.ui.list_dialog import Choice, ListDialog
@@ -49,8 +50,14 @@ class ListActions:
     def _ask_save_path(self) -> str:
         path, _ = QFileDialog.getSaveFileName(
             self, "Save List", os.path.join(self._folder_for_lists(), LIST_FILENAME), SAVE_FILTER)
-        # Not every system's dialog adds it.
-        return path if not path or os.path.splitext(path)[1] else f"{path}.json"
+        if not path or os.path.splitext(path)[1]:
+            return path
+        # Not every system's dialog adds it, and one that does not has asked
+        # about the name as it was typed.
+        path = f"{path}.json"
+        return path if not os.path.exists(path) or questions.ask(
+            self, "Save List", f"Replace {os.path.basename(path)}?",
+            "There is a file of that name already.", "Replace") else ""
 
     # -- installing ----------------------------------------------------------------
 

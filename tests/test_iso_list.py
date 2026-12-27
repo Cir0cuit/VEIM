@@ -7,6 +7,7 @@ pytest.importorskip("PySide6")
 
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QFileDialog
 
 from src.core import iso_list
 from src.core.definitions import registry
@@ -104,6 +105,28 @@ def test_the_drives_own_inventory_is_not_written_over(installed, monkeypatch, to
     lib._save_list()
     assert "Choose another" in told[0][1]
     assert open(lib.inventory_mgr.inventory_file, encoding="utf-8").read() == before
+
+
+@pytest.mark.parametrize("replace", [False, True])
+def test_a_name_that_got_its_ending_from_veim_is_asked_about(installed, asked, monkeypatch,
+                                                            tmp_path_factory, replace):
+    folder = tmp_path_factory.mktemp("documents")
+    (folder / "backup.json").write_text("mine")
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a: (str(folder / "backup"), ""))
+    asked.answer = replace
+    installed.library._save_list()
+    assert len(asked) == 1 and "Replace backup.json?" in asked[0]
+    assert ((folder / "backup.json").read_text() == "mine") is not replace
+
+
+@pytest.mark.parametrize("name", ["backup", "backup.json"])
+def test_no_second_question_about_a_name(installed, asked, monkeypatch, tmp_path_factory, name):
+    folder = tmp_path_factory.mktemp("documents")
+    if name.endswith(".json"):
+        (folder / name).write_text("mine")      # the system's dialog has asked
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a: (str(folder / name), ""))
+    installed.library._save_list()
+    assert asked == [] and "veim_list" in (folder / "backup.json").read_text()
 
 
 def test_an_empty_drive_has_no_list_to_save(open_workspace):
