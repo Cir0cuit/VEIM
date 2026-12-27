@@ -28,6 +28,7 @@ class DownloadingCard(Row):
         if kind and not key:
             self.icon.setText(kind)
         self._can_pause = on_pause is not None
+        self.error = ""             # why it failed, "" while it has not
 
         self.title.setText(f"{distro_name} ({flavor_name})" if flavor_name else distro_name)
 
@@ -64,6 +65,7 @@ class DownloadingCard(Row):
     def begin_download(self):
         """The release is being looked up."""
         restyle(self, "rowActive")
+        self.error = ""
         self._offer()
         self.progress.setRange(0, 0)     # indeterminate until a size is known
         self.meta.setText("Starting…")
@@ -88,7 +90,12 @@ class DownloadingCard(Row):
         self.progress.setRange(0, 100)
         self.progress.setValue(0)
         self.progress.hide()
-        self.meta.setText(err_msg)
+        self.reword_error(err_msg)
         restyle(self.meta, "errorText")
         self.meta.setWordWrap(True)
         self.btn_action.setText("Dismiss")
+
+    def reword_error(self, text: str):
+        """There is news about it."""
+        self.error = text
+        self.meta.setText(text)

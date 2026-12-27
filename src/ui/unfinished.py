@@ -4,14 +4,14 @@ again goes on from there.
 """
 import os
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Callable, Dict, List, Optional, Set, Tuple
 
 from PySide6.QtWidgets import QProgressBar, QVBoxLayout
 
 from src.core.definitions import identify
 from src.core.downloader import (
-    PART_SUFFIX, DownloadTask, Partial, discard_partial, find_partials)
+    PART_SUFFIX, DownloadTask, Partial, discard_partial, find_partials, read_meta)
 from src.core.inventory import SETTLE_SECONDS
 from src.core.logger import log
 from src.core.recipe_base import is_older
@@ -40,6 +40,18 @@ def how_far(word: str, done: int, total: int) -> str:
     return f"{word} at {percent(done, total)}%  ·  {amount(done, total)}"
 
 
+def arrived(task: DownloadTask) -> Tuple[int, int]:
+    """How much of a transfer is there, and of how much. One that is still
+    waiting for its mirror counts nothing yet, but may have a file to go on
+    with."""
+    done, total = task.downloaded_bytes, task.total_bytes
+    try:
+        done = max(done, os.path.getsize(task.part_path))
+    except OSError:
+        return done, total
+    return done, total or (read_meta(task.meta_path) or {}).get("total", 0)
+
+
 @dataclass(frozen=True)
 class Leftover:
     """A partial file on the drive, and the edition it belongs to."""
@@ -47,6 +59,8 @@ class Leftover:
     key: str = ""               # "" when that cannot be told
     flavor_id: str = ""
     name: str = ""
+    version: str = ""
+    outdated: bool = False      # the drive has this release, or a later one
 
     @property
     def edition(self) -> Tuple[str, str]:
@@ -70,7 +84,7 @@ def find_leftovers(folder: str) -> List[Leftover]:
     for partial in find_partials(folder):
         if partial.is_copy:
             continue            # see find_copies()
-        key, flavor_id = partial.key, partial.flavor_id
+        key, flavor_id, version = partial.key, partial.flavor_id, partial.version
         if not key:
             # From a VEIM that wrote nothing down beside it - or a browser's,
             # which is not to be offered while it is still being written.
@@ -81,11 +95,24 @@ def find_leftovers(folder: str) -> List[Leftover]:
                 continue
             identity = identify(partial.filename)
             if identity is not None:
-                key, flavor_id = identity.key, identity.flavor_id
+                key, flavor_id, version = identity.key, identity.flavor_id, identity.version
         recipe = offered(key, flavor_id) if key else None
         name = catalog_name(recipe, flavor_id) if recipe else partial.display_name
-        found.append(Leftover(partial, key, flavor_id, name or partial.filename))
+        found.append(Leftover(partial, key, flavor_id, name or partial.filename, version))
     return found
+
+
+@dataclass
+class Failure:
+    """What the row of a failed transfer tells. How much is kept changes while
+    it stands there: the drive comes back, or a copy takes the file over."""
+    reason: str
+    target: Optional[Tuple[str, str]] = None
+    task: Optional[DownloadTask] = None
+    is_copy: bool = False       # which leaves nothing: what is there is a download's
+    also: str = ""              # said last
+    part: str = ""              # the partial file it left
+    kept: bool = False          # and whether that is still there
 
 
 class LeftoverRow(Row):
@@ -104,7 +131,8 @@ class LeftoverRow(Row):
                         partial.size_bytes, partial.total_bytes)]
         if partial.version:
             bits.append(f"Version {partial.version}")
-        self.meta.hint = partial.filename
+        self.meta.hint = partial.filename + (
+            "\nThe drive has this release already, or a later one." if leftover.outdated else "")
         self.meta.setText("  ·  ".join(bits))
 
         self.progress = QProgressBar()
@@ -119,7 +147,7 @@ class LeftoverRow(Row):
         self.btn_resume.setToolTip("Go on from where it stopped, or fetch the newer release "
                                    "if there is one")
         self.add_action(self.btn_resume)
-        self.btn_resume.setVisible(not partial.is_copy
+        self.btn_resume.setVisible(not partial.is_copy and not leftover.outdated
                                    and offered(leftover.key, leftover.flavor_id) is not None)
         self.btn_discard = make_button("Discard", "danger", lambda: on_discard(leftover))
         self.btn_discard.setToolTip("Delete what has arrived so far from the drive")
@@ -160,49 +188,76 @@ class Unfinished:
             return              # too late: it is on the drive, and about to be recorded
         self._let_go_of(ck)
         self._paused[ck] = task
-        row.pause(how_far("Paused", task.downloaded_bytes, task.total_bytes),
-                  percent(task.downloaded_bytes, task.total_bytes))
+        row.pause(how_far("Paused", *arrived(task)), percent(*arrived(task)))
         target = self.download_targets.pop(ck, None)
         if target:
             self.download_ended.emit(target[0], target[1], False, "")
         self._refresh_rows()
         self.queue.end(ck, GONE)
 
-    def _kept(self, target: Optional[Tuple[str, str]],
-              task: Optional[DownloadTask]) -> Optional[Partial]:
-        """What a download that has just failed left to go on with."""
+    def _find_leftovers(self) -> List[Leftover]:
         if self.away:
-            return None
-        found = find_leftovers(self.inventory_mgr.managed_dir)
-        if task is not None:
-            found = [f for f in found if f.partial.path == task.part_path]
+            return []
+        return [replace(found, outdated=self._is_outdated(found))
+                for found in find_leftovers(self.inventory_mgr.managed_dir)]
+
+    def _is_outdated(self, found: Leftover) -> bool:
+        """Whether going on with it could only end in _not_newer()."""
+        for ck, item in self.inventory_mgr.items.items():
+            card = self.cards.get(ck)
+            if ((item.key, item.flavor_id) == found.edition and found.version
+                    and not (card is not None and card.wants_replacement)
+                    and (item.version == found.version
+                         or is_older(found.version, item.version))):
+                return True
+        return False
+
+    def _failure_text(self, ck: str, leftovers: List[Leftover]) -> str:
+        """Why it failed, and what is there to go on with as of now."""
+        failure = self._failures[ck]
+        if failure.is_copy:
+            leftovers = []
+        elif failure.task is not None:
+            leftovers = [f for f in leftovers if f.partial.path == failure.task.part_path]
         else:
             # It never got as far as a file: that of an earlier attempt.
-            found = [f for f in found if f.edition == target]
-        return max((f.partial for f in found), key=lambda p: p.size_bytes, default=None)
+            leftovers = [f for f in leftovers
+                         if f.edition == failure.target and not f.outdated]
+        kept = max((f.partial for f in leftovers), key=lambda p: p.size_bytes, default=None)
+        failure.kept = kept is not None
+        failure.part = kept.path if kept else failure.part
+        return " ".join(text for text in (
+            failure.reason, f"{amount(kept.size_bytes, kept.total_bytes)} kept." if kept else "",
+            failure.also) if text)
+
+    def _failed_row(self, ck: str):
+        """The row that tells about this failure, None once it has gone or is
+        about something else."""
+        row = self.download_cards.get(ck) or self.cards.get(ck)
+        return row if row is not None and row.error else None
 
     def _spoken_for(self) -> Set[str]:
         """Partial files a row already tells about, or was told not to."""
-        paths = set(self._dismissed)
-        paths |= {task.part_path for task in self._paused.values()}
-        for ck, path in self._kept_paths.items():
-            card = self.cards.get(ck)
-            if ck in self.download_cards or card is not None and card.error:
-                paths.add(path)
-        return paths
+        return (self._dismissed | {task.part_path for task in self._paused.values()}
+                | {failure.part for ck, failure in self._failures.items()
+                   if failure.kept and self._failed_row(ck)})
 
     def _refresh_leftovers(self):
         """List the partial files no transfer of this window accounts for."""
         if not self.away:
+            manager, leftovers = self.inventory_mgr, self._find_leftovers()
+            for ck, failure in self._failures.items():
+                row = self._failed_row(ck)
+                if row and not (failure.kept and os.path.exists(failure.part)):
+                    row.reword_error(self._failure_text(ck, leftovers))
             paths, busy = self._spoken_for(), self._busy_editions()
-            manager = self.inventory_mgr
             # One pulled out with the drive has a row of its own that says so.
             copies = [found for found in [*find_copies(manager.managed_dir),
                                           *find_copies(manager.menu_root())]
                       if self._copy_key(found.partial.path[:-len(PART_SUFFIX)])
                       not in self.download_cards]
             self.leftovers.show([
-                found for found in [*find_leftovers(manager.managed_dir), *copies]
+                found for found in [*leftovers, *copies]
                 if found.partial.path not in paths and found.edition not in busy])
         self._sync_downloads_heading()
 

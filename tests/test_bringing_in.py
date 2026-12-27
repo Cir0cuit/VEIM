@@ -11,6 +11,7 @@ from PySide6.QtCore import QMimeData, QPoint, QPointF, Qt, QUrl
 from PySide6.QtGui import QDragEnterEvent, QDragLeaveEvent, QDropEvent
 
 from src.core import downloader
+from src.core.definitions import registry
 from src.core.inventory import InventoryManager
 from src.ui import bringing_in
 from tests.open_drive import (  # noqa: F401 - fixtures
@@ -312,7 +313,6 @@ def test_a_failed_download_of_the_same_file_gives_way(installed, here, qapp, tmp
     part = tmp_path / "Managed_ISOs" / f"{FEDORA_ISO}.part"
     part.write_bytes(b"x" * 100)
     os.utime(part, (1.7e9, 1.7e9))
-    from src.core.definitions import registry
     lib._on_catalog_install_request(registry().get_recipe("fedora"), "workstation")
     lib._on_error_slot(FEDORA, "The mirror stopped responding.")
     assert "kept" in lib.download_cards[FEDORA].meta.text()
@@ -320,6 +320,25 @@ def test_a_failed_download_of_the_same_file_gives_way(installed, here, qapp, tmp
     lib.add_files([here(FEDORA_ISO)])
     until_quiet(qapp, lib)
     assert not lib.download_cards and not lib.leftovers.rows and FEDORA in lib.cards
+
+
+def test_a_cancelled_copy_takes_what_a_failed_download_had_kept(installed, here, qapp, tmp_path):
+    lib = installed.library
+    part = tmp_path / "Managed_ISOs" / f"{FEDORA_ISO}.part"
+    part.write_bytes(b"x" * 3_000_000)
+    os.utime(part, (1.7e9, 1.7e9))
+    lib._on_catalog_install_request(registry().get_recipe("fedora"), "workstation")
+    lib._on_error_slot(FEDORA, "The mirror stopped responding.")
+    card = lib.download_cards[FEDORA]
+    assert card.meta.text() == "The mirror stopped responding. 3 MB kept."
+
+    lib.add_files([here(FEDORA_ISO, b"image " * 10_000_000)])
+    [(ck, task)] = lib.active_tasks.items()
+    while not task.downloaded_bytes:
+        time.sleep(0.001)
+    lib._cancel_download(ck)
+    until_quiet(qapp, lib)
+    assert not part.exists() and card.meta.text() == "The mirror stopped responding."
 
 
 # ------------------------------------------------------------------- leaving

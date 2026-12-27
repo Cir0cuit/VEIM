@@ -159,10 +159,10 @@ class MakingRoom:
 
     # -- when it did not work out ---------------------------------------------
 
-    def _forget_reclaimed(self, ck: str, reason: str = ""):
+    def _forget_reclaimed(self, ck: str, failed: bool = False):
         """After a transfer whose old ISO was deleted up front ended without a
         new one: there is no file behind its row any more, and the row goes.
-        The `reason` of a failure stays, among the downloads."""
+        Why one has `failed` stays, among the downloads."""
         item = self.inventory_mgr.items.get(ck)
         if ck not in self._reclaimed or item is None:
             self._reclaimed.discard(ck)
@@ -173,7 +173,9 @@ class MakingRoom:
         self._reclaimed.discard(ck)
         self._refresh_rows()
         recipe = registry().get_recipe(item.key)
-        if reason and recipe is not None:
+        if failed and recipe is not None:
+            self._failures[ck].also = (
+                f"The old ISO had been deleted to make room, so {item.display_name} is no "
+                "longer on the drive.")
             self._add_download_card(recipe, item.flavor_id, ck).show_error(
-                f"{reason} The old ISO had been deleted to make room, so {item.display_name} "
-                "is no longer on the drive.")
+                self._failure_text(ck, self._find_leftovers()))

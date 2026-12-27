@@ -363,9 +363,7 @@ def test_a_drive_without_downloads_is_no_problem(tmp_path, monkeypatch):
 
 def test_a_report_on_its_way_does_not_take_the_word_paused_away(installed, qapp):
     lib = installed.library
-    lib._on_catalog_install_request(registry().get_recipe("tails"), "standard")
-    task = new_task(installed, TAILS_ISO, "7.1", "tails", "standard", "Tails")
-    lib._on_ready_slot(TAILS, lib._download_tokens[TAILS], task)
+    task = start_tails(installed)
     task.downloaded_bytes, task.total_bytes, task.speed_mbps = 630 * MB, 1000 * MB, 31.0
     reporting = threading.Thread(target=lambda: lib.bridge.progress_signal.emit(TAILS, task))
     reporting.start()
@@ -374,3 +372,72 @@ def test_a_report_on_its_way_does_not_take_the_word_paused_away(installed, qapp)
     qapp.processEvents()
     assert lib.download_cards[TAILS].meta.text() == "Paused at 63%  ·  630 of 1000 MB"
     assert not installed.catalog.rows["tails"].is_downloading("standard")
+
+
+# --------------------------------------------- how much is there, told anew
+
+def start_tails(ws, name=TAILS_ISO):
+    lib = ws.library
+    lib._on_catalog_install_request(registry().get_recipe("tails"), "standard")
+    task = new_task(ws, name, "7.1", "tails", "standard", "Tails")
+    lib._on_ready_slot(TAILS, lib._download_tokens[TAILS], task)
+    return task
+
+
+def test_pausing_before_the_mirror_has_answered_loses_nothing(installed, tmp_path):
+    leave_part(tmp_path / "Managed_ISOs", TAILS_ISO, 6 * MB, 10 * MB, key="tails",
+               flavor_id="standard", version="7.1")
+    lib = installed.library
+    start_tails(installed)
+    card = lib.download_cards[TAILS]
+    card.btn_pause.click()
+    assert card.meta.text() == "Paused at 60%  ·  6 of 10 MB" and card.progress.value() == 60
+
+
+def test_what_failed_with_the_drive_is_listed_once_when_it_is_back(
+        installed, tmp_path, monkeypatch):
+    lib, folder = installed.library, tmp_path / "Managed_ISOs"
+    leave_part(folder, NEW_ARCH_ISO, 6 * MB, 10 * MB, key="arch", flavor_id="standard",
+               version="2026.10.01")
+    leave_part(folder, TAILS_ISO, 3 * MB, 10 * MB, key="tails", flavor_id="standard",
+               version="7.1")
+    card, update = run_update(installed)
+    new_one = start_tails(installed)
+    there = [False]
+    monkeypatch.setattr(lib.inventory_mgr, "present", lambda: there[0])
+    for ck, task in ((ARCH, update), (TAILS, new_one)):
+        lib._on_complete_slot(ck, False, "The drive was disconnected.", task)
+    assert lib.away
+    there[0] = True
+    installed.refresh_drive()
+    assert not lib.away and shown(installed) == {}
+    assert card.meta.text() == "The drive was disconnected. 6 of 10 MB kept."
+    assert lib.download_cards[TAILS].meta.text() == "The drive was disconnected. 3 of 10 MB kept."
+
+
+@pytest.mark.parametrize("sidecar", [True, False])
+def test_what_is_no_newer_than_the_iso_there_can_only_be_discarded(installed, tmp_path, sidecar):
+    lib, older = installed.library, ARCH_ISO.replace("2026.09.01", "2026.08.01")
+    part = leave_part(tmp_path / "Managed_ISOs", older, 6 * MB, **(dict(
+        total=10 * MB, key="arch", flavor_id="standard", version="2026.08.01") if sidecar else {}))
+    lib.refresh_installed_list()
+    [row] = shown(installed).values()
+    assert row.btn_resume.isHidden() and not row.btn_discard.isHidden()
+
+    # Nor does an update that got nowhere speak for it.
+    press_update(installed)
+    lib._on_error_slot(ARCH, lib._not_newer(ARCH, "2026.09.01"))
+    assert "kept" not in lib.cards[ARCH].meta.text() and len(shown(installed)) == 1
+    list(shown(installed).values())[0].btn_discard.click()
+    assert not os.path.exists(part)
+
+
+def test_the_release_of_a_damaged_iso_can_be_gone_on_with(installed, tmp_path):
+    lib = installed.library
+    leave_part(tmp_path / "Managed_ISOs", ARCH_ISO, 600, 1000, key="arch", flavor_id="standard",
+               version="2026.09.01")
+    lib.refresh_installed_list()
+    assert list(shown(installed).values())[0].btn_resume.isHidden()
+    lib.inventory_mgr.set_damaged(ARCH)
+    lib.refresh_installed_list()
+    assert not list(shown(installed).values())[0].btn_resume.isHidden()

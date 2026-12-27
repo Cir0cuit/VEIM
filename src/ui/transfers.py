@@ -24,7 +24,7 @@ from src.ui.downloading_card import DownloadingCard
 from src.ui.editions import catalog_name, offered
 from src.ui.explain import explain_lookup
 from src.ui.library_summary import landed
-from src.ui.unfinished import amount
+from src.ui.unfinished import Failure
 
 ASIDE_TEXT = "Waiting for the others, needs the space of the old ISO"
 DISCONNECTED = "The drive was disconnected. Plug it back in and try again."
@@ -185,7 +185,7 @@ class Transfers:
         self._next_action()
         place = self._remove_download_card(ck)
         self._paused.pop(ck, None)
-        self._kept_paths.pop(ck, None)
+        self._failures.pop(ck, None)
         self._stop_verifying(ck)
 
         item = self.inventory_mgr.items.get(ck)
@@ -479,13 +479,9 @@ class Transfers:
         if self._closed:
             return
         target, task = self.download_targets.pop(ck, None), self.active_tasks.get(ck)
-        # A copy leaves nothing: what is there is a download's.
-        kept = None if ck in self._incoming else self._kept(target, task)
+        self._failures[ck] = Failure(err_msg, target, task, is_copy=ck in self._incoming)
+        told = self._failure_text(ck, self._find_leftovers())
         self._let_go_of(ck)
-        told = err_msg
-        if kept is not None:
-            self._kept_paths[ck] = kept.path
-            told = f"{err_msg} {amount(kept.size_bytes, kept.total_bytes)} kept."
 
         dcard = self.download_cards.get(ck)
         if dcard:
@@ -499,7 +495,7 @@ class Transfers:
             self.download_ended.emit(target[0], target[1], False, err_msg)
         else:
             self.drive_changed.emit()       # the catalog has nothing to hear
-        self._forget_reclaimed(ck, told)
+        self._forget_reclaimed(ck, failed=True)
         if self.inventory_mgr.unreadable:
             self._refresh_rows()
         self._refresh_leftovers()
@@ -573,6 +569,7 @@ class Transfers:
             # Cancelled, and cleared away then. By now the same key may belong
             # to a new attempt, which this must not be mistaken for.
             if not success:
+                self._refresh_leftovers()       # a copy takes a download's with it
                 self._refresh_subtitle()
                 return
             # The cancel came too late, so this is an update like any other -
@@ -639,9 +636,10 @@ class Transfers:
         if target:
             # Without a message: the user knows, and it is not a failure.
             self.download_ended.emit(target[0], target[1], False, "")
-        if ck in self._kept_paths:
-            # Of a failed one. It is told about again when the drive is opened.
-            self._dismissed.add(self._kept_paths.pop(ck))
+        failure = self._failures.pop(ck, None)
+        if failure is not None and failure.kept:
+            # It is told about again when the drive is opened.
+            self._dismissed.add(failure.part)
         self._remove_download_card(ck)
         row = self._updating_row(ck)
         if row:

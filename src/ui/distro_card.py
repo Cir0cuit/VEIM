@@ -324,6 +324,12 @@ class DistroCard(Row):
             self._error = msg
         self._render()
 
+    def reword_error(self, text: str):
+        """Its last download still failed, and there is news about that."""
+        if text != self._error:
+            self._error = text
+            self._render()
+
     # -- reading it back ----------------------------------------------------
 
     def await_verify(self):

@@ -162,6 +162,7 @@ class BringingIn:
         # what arrives gets a row of its own.
         ck = self._copy_key(incoming.dest_path)
         place = self._remove_download_card(ck)      # of an attempt that failed
+        self._failures.pop(ck, None)
         self._incoming[ck] = incoming
         self.active_tasks[ck] = None
         token = self._download_tokens[ck] = object()
@@ -213,9 +214,10 @@ class BringingIn:
     def _copy_landed(self, task: CopyTask):
         """What a download of the same file had left gave way to it."""
         self._copies_landed += 1
-        for ck in [ck for ck, path in self._kept_paths.items() if path == task.part_path]:
-            del self._kept_paths[ck]
-            self._remove_download_card(ck)
+        for ck in [ck for ck, f in self._failures.items() if f.part == task.part_path]:
+            if ck in self.download_cards and self._failed_row(ck):
+                del self._failures[ck]
+                self._remove_download_card(ck)
 
     def _new_incoming(self) -> Dict[str, Incoming]:
         self._copies_landed = 0     # of this round

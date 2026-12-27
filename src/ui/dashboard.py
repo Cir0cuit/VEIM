@@ -40,7 +40,7 @@ from src.ui.row_actions import RowActions
 from src.ui.search import SearchField
 from src.ui.section_header import SectionHeader
 from src.ui.transfers import Transfers
-from src.ui.unfinished import Leftovers, Unfinished
+from src.ui.unfinished import Failure, Leftovers, Unfinished
 from src.ui.unmanaged_row import UnmanagedRow
 from src.ui.update_checks import UpdateChecks
 from src.ui.verifying import Verifying
@@ -157,9 +157,9 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
         # Transfers the user has paused. They are over, and only their rows and
         # partial files wait to be gone on with.
         self._paused: Dict[str, DownloadTask] = {}
-        # The partial files the rows of failed ones tell about, and those of
-        # rows that were dismissed.
-        self._kept_paths: Dict[str, str] = {}
+        # Why others failed, by composite key, for as long as their rows say
+        # so, and the partial files of those that were dismissed.
+        self._failures: Dict[str, Failure] = {}
         self._dismissed: set = set()
         # The files being copied onto the drive or in line for it, by the key
         # they have in active_tasks.
@@ -491,7 +491,7 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
         self.inventory_mgr.load()
         for ck in self._reclaimed - set(self.active_tasks) - set(self._paused):
             # Could not be written down without it.
-            self._forget_reclaimed(ck, self.cards[ck].error if ck in self.cards else "")
+            self._forget_reclaimed(ck, failed=ck in self._failures)
         self.refresh_installed_list()
         self._tidy_soon.start()
         self.queue.advance()
