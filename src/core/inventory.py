@@ -23,6 +23,9 @@ IN_FLIGHT_SUFFIXES = (".part", ".unpacking", ".tmp", ".crdownload", ".download",
 # A file that has changed this recently may still be arriving - copied in by
 # Explorer, say, which writes the final name from the first byte.
 SETTLE_SECONDS = 60
+# What a download records about its partial file is beside it under the same
+# name with this in place of ".part".
+PART_RECORD = ".meta.part"
 # What Windows and macOS put in any folder they open, and put back if moved.
 OS_LITTER = {".ds_store", "thumbs.db", "desktop.ini"}
 # A folder holding a file whose name starts with this is skipped by Ventoy,
@@ -408,6 +411,12 @@ class InventoryManager:
         reading and can change with what else is on the drive."""
         return next((ck for ck, item in self.items.items()
                      if item.filename.lower() == filename.lower()), "") if filename else ""
+
+    def may_overwrite(self, filename: str) -> bool:
+        """Whether a file of this name in Managed_ISOs is VEIM's: managed, or
+        replaced by an update and still to be deleted."""
+        return bool(self.key_for_file(filename)) or filename.lower() in {
+            name.lower() for name in self.to_delete}
 
     def _is_awaiting(self, filename: str) -> bool:
         return filename.lower() in {name.lower() for name in self.awaiting}
@@ -1150,6 +1159,7 @@ class InventoryManager:
         busy |= {name.lower() for name in self.to_delete}
         if self._names_due:
             self._name_in_menu()        # said when it first failed
+        self._drop_part_records(busy, now)
 
         def recent(st: os.stat_result) -> bool:
             age = now - st.st_mtime
@@ -1303,6 +1313,23 @@ class InventoryManager:
         if (self.to_delete, self.moved) != before:
             self._save()
         return done
+
+    def _drop_part_records(self, busy: Set[str], now: float):
+        """Delete what is recorded about partial files that are gone: an older
+        VEIM finishes a download and leaves the record, of which it knows
+        nothing."""
+        for name in os.listdir(self.managed_dir):
+            stem = name[:-len(PART_RECORD)]
+            path = os.path.join(self.managed_dir, name)
+            if (not name.lower().endswith(PART_RECORD) or stem.lower() in busy
+                    or os.path.lexists(os.path.join(self.managed_dir, stem + ".part"))):
+                continue
+            try:
+                if now - os.stat(path).st_mtime >= SETTLE_SECONDS:
+                    os.remove(path)
+                    log.info(f"Deleted {name}: there is no partial file to it")
+            except OSError as e:
+                log.warning(f"Could not delete {name}: {e}")
 
     def _delete_replaced(self, name: str) -> bool:
         """Delete an old ISO that an update has replaced. False when it is not

@@ -9,9 +9,9 @@ from typing import Callable, Dict, List, Optional, Set, Tuple
 
 from PySide6.QtWidgets import QProgressBar, QVBoxLayout
 
+from src.core import definitions
 from src.core.definitions import identify
-from src.core.downloader import (
-    PART_SUFFIX, DownloadTask, Partial, discard_partial, find_partials, read_meta)
+from src.core.downloader import DownloadTask, Partial, discard_partial, find_partials, read_meta
 from src.core.inventory import SETTLE_SECONDS
 from src.core.logger import log
 from src.core.recipe_base import is_older
@@ -76,6 +76,13 @@ def find_copies(folder: str) -> List[Leftover]:
             for partial in find_partials(folder) if partial.is_copy]
 
 
+def _edition_of(partial: Partial) -> Tuple[str, str]:
+    """As the catalog has it now: an edition can move to another entry while
+    its download waits."""
+    edition = partial.key, partial.flavor_id
+    return definitions.get().moved_flavors.get(edition, partial.key), partial.flavor_id
+
+
 def find_leftovers(folder: str) -> List[Leftover]:
     """What is there to go on with, or to discard."""
     found: List[Leftover] = []
@@ -84,7 +91,7 @@ def find_leftovers(folder: str) -> List[Leftover]:
     for partial in find_partials(folder):
         if partial.is_copy:
             continue            # see find_copies()
-        key, flavor_id, version = partial.key, partial.flavor_id, partial.version
+        (key, flavor_id), version = _edition_of(partial), partial.version
         if not key:
             # From a VEIM that wrote nothing down beside it - or a browser's,
             # which is not to be offered while it is still being written.
@@ -145,8 +152,12 @@ class LeftoverRow(Row):
         self.progress.setVisible(partial.total_bytes > 0)
 
         self.btn_resume = make_button("Resume", "tonal", lambda: on_resume(leftover))
-        self.btn_resume.setToolTip("Go on from where it stopped, or fetch the newer release "
-                                   "if there is one")
+        self.btn_resume.setToolTip(
+            "Go on from where it stopped, or fetch the newer release if there is one"
+            if partial.url else
+            # Written by an older VEIM, which kept no record of what it is.
+            "Go on from where it stopped. Without a checksum from the project, or with a newer "
+            "release, it starts over.")
         self.add_action(self.btn_resume)
         self.btn_resume.setVisible(not partial.is_copy and not leftover.outdated
                                    and offered(leftover.key, leftover.flavor_id) is not None)
@@ -256,8 +267,7 @@ class Unfinished:
             # One pulled out with the drive has a row of its own that says so.
             copies = [found for found in [*find_copies(manager.managed_dir),
                                           *find_copies(manager.menu_root())]
-                      if self._copy_key(found.partial.path[:-len(PART_SUFFIX)])
-                      not in self.download_cards]
+                      if self._copy_key(found.partial.dest_path) not in self.download_cards]
             self.leftovers.show([
                 found for found in [*leftovers, *copies]
                 if found.partial.path not in paths and found.edition not in busy])
@@ -303,7 +313,8 @@ class Unfinished:
             return
         paused = {t.part_path for t in self._paused.values()}
         for partial in find_partials(self.inventory_mgr.managed_dir):
-            if ((partial.key, partial.flavor_id) == (about["key"], about.get("flavor_id"))
+            if (not partial.is_copy and _edition_of(partial) == (about["key"],
+                                                                about.get("flavor_id"))
                     and partial.path not in paused
                     and not is_older(about.get("version", ""), partial.version)):
                 error = discard_partial(partial)

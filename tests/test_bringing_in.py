@@ -309,15 +309,15 @@ def test_a_copy_cut_off_by_a_crash_can_only_be_discarded(open_workspace, tmp_pat
     managed = tmp_path / "Managed_ISOs"
     managed.mkdir()
     for folder, name in ((tmp_path, WINDOWS_ISO), (managed, FEDORA_ISO)):
-        (folder / f"{name}.part").write_bytes(b"x" * 500)
-        (folder / f"{name}.meta.part").write_text(json.dumps(
-            {"url": "", "total": 1000, "display_name": name}), encoding="utf-8")
+        (folder / f"{name}.copy.part").write_bytes(b"x" * 500)
+        (folder / f"{name}.copy.meta.part").write_text(json.dumps(
+            {"total": 1000, "display_name": name}), encoding="utf-8")
     (tmp_path / "firefox.iso.part").write_bytes(b"x")       # not VEIM's to list
     rows = open_workspace().library.leftovers.rows
     assert len(rows) == 2
     for row in rows.values():
         assert row.meta.text().startswith("Copy interrupted at 50%") and row.btn_resume.isHidden()
-    rows[str(tmp_path / f"{WINDOWS_ISO}.part")].btn_discard.click()
+    rows[str(tmp_path / f"{WINDOWS_ISO}.copy.part")].btn_discard.click()
     assert sorted(p.name for p in tmp_path.iterdir() if p.is_file()) == ["firefox.iso.part"]
     assert len(rows) == 1
 
@@ -327,8 +327,8 @@ def test_a_copy_pulled_out_with_the_drive_is_listed_once(installed, here, monkey
     lib = installed.library
     lib.add_files([here(WINDOWS_ISO)])
     [ck] = lib.active_tasks
-    (tmp_path / f"{WINDOWS_ISO}.part").write_bytes(b"x" * 500)
-    (tmp_path / f"{WINDOWS_ISO}.meta.part").write_text('{"url": "", "total": 1000}')
+    (tmp_path / f"{WINDOWS_ISO}.copy.part").write_bytes(b"x" * 500)
+    (tmp_path / f"{WINDOWS_ISO}.copy.meta.part").write_text('{"total": 1000}')
     lib._on_error_slot(ck, "The drive was disconnected.")
     lib.refresh_installed_list()
     assert list(lib.download_cards) == [ck] and not lib.leftovers.rows
@@ -351,7 +351,7 @@ def test_a_failed_download_of_the_same_file_gives_way(installed, here, qapp, tmp
     assert not lib.download_cards and not lib.leftovers.rows and FEDORA in lib.cards
 
 
-def test_a_cancelled_copy_takes_what_a_failed_download_had_kept(installed, here, qapp, tmp_path):
+def test_a_cancelled_copy_leaves_what_a_failed_download_had_kept(installed, here, qapp, tmp_path):
     lib = installed.library
     part = tmp_path / "Managed_ISOs" / f"{FEDORA_ISO}.part"
     part.write_bytes(b"x" * 3_000_000)
@@ -367,7 +367,7 @@ def test_a_cancelled_copy_takes_what_a_failed_download_had_kept(installed, here,
         time.sleep(0.001)
     lib._cancel_download(ck)
     until_quiet(qapp, lib)
-    assert not part.exists() and card.meta.text() == "The mirror stopped responding."
+    assert part.exists() and card.meta.text() == "The mirror stopped responding. 3 MB kept."
 
 
 # ------------------------------------------------------------------- leaving

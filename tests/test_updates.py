@@ -380,6 +380,24 @@ def test_an_update_never_installs_what_is_not_newer(work, installed, version, sa
     assert installed.library.active_tasks == {}
 
 
+def test_a_file_veim_does_not_manage_is_in_the_way(installed, tmp_path):
+    """Regression: a customised image under the official name was replaced
+    without a word."""
+    theirs = tmp_path / "Managed_ISOs" / NEW_ARCH_ISO
+    theirs.write_bytes(b"theirs")
+    card, task = run_update(installed)
+    assert not card.is_downloading and not hasattr(task, "callbacks")
+    assert NEW_ARCH_ISO in card.meta.text() and "not replaced" in card.meta.text()
+    assert (tmp_path / "Managed_ISOs" / ARCH_ISO).exists() and theirs.read_bytes() == b"theirs"
+
+
+@pytest.mark.parametrize("filename, may", [(NEW_ARCH_ISO, False), (ARCH_ISO, True)])
+def test_only_what_veim_manages_is_written_over(installed, filename, may):
+    installed.library._again.add(ARCH)
+    _, task = run_update(installed, filename=filename)
+    assert task.overwrites is may
+
+
 def test_the_partial_file_can_be_named(work, installed, tmp_path):
     work(_Recipe())
     task = installed.library.active_tasks[ARCH]

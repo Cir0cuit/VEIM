@@ -306,6 +306,23 @@ def test_an_interrupted_update_goes_on_on_its_row(installed, tmp_path):
     assert lib._replaces[ARCH] == ARCH_ISO
 
 
+def test_an_edition_that_moved_in_the_catalog_can_still_be_gone_on_with(
+        open_workspace, tmp_path, monkeypatch):
+    from src.core import definitions
+    managed, used = tmp_path / "Managed_ISOs", definitions.get()
+    monkeypatch.setitem(used.moved_flavors, ("tails_old", "standard"), "tails")
+    leave_part(managed, TAILS_ISO, key="tails_old", flavor_id="standard", version="7.1")
+    ws = open_workspace()
+    [row] = shown(ws).values()
+    assert row.btn_resume.isVisible() and row.title.fullText() == "Tails"
+    row.btn_resume.click()
+    assert ws.library.running_downloads() == [TAILS]
+    task = new_task(ws, "tails-amd64-7.2.iso", "7.2", "tails", "standard", "Tails")
+    ws.library._on_ready_slot(TAILS, ws.library._download_tokens[TAILS], task)
+    land(ws, TAILS, task)
+    assert not (managed / (TAILS_ISO + ".part")).exists(), "older than what has arrived"
+
+
 def test_discard_deletes_it(found, tmp_path):
     shown(found)[TAILS_ISO + ".part"].btn_discard.click()
     left = os.listdir(tmp_path / "Managed_ISOs")

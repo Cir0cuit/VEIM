@@ -1805,7 +1805,7 @@ def test_a_local_image_is_copied_checked_and_kept(tmp_path, flushes):
     assert task.digest == _sha(payload)
     assert task.downloaded_bytes == task.total_bytes == len(payload)
     assert [phase for _, phase in said if phase] == ["flushing", "verifying", "flushing"]
-    assert ("x.iso.part", len(payload)) in flushes.done
+    assert ("x.iso.copy.part", len(payload)) in flushes.done
     assert _left(tmp_path / "drive") == ["x.iso"]
 
 
@@ -1943,16 +1943,63 @@ def test_the_folder_may_be_made_by_another_download_at_the_same_moment(tmp_path,
     assert not ok and not (tmp_path / "gone").exists(), "it was put on whatever is there now"
 
 
-def test_a_download_takes_over_nothing_from_a_copy(tmp_path):
-    """A VEIM killed while it checked a copy leaves all of it."""
-    dest, theirs, payload = tmp_path / "x.iso", _iso_bytes(seed=1), _iso_bytes(seed=2)
-    about = {"key": "arch", "version": "9"}
-    (tmp_path / "x.iso.part").write_bytes(theirs)
-    (tmp_path / "x.iso.meta.part").write_text(json.dumps(
-        {"url": "", "total": len(theirs), "written": len(theirs), **about}))
+def test_a_copy_writes_where_no_download_would_go_on(tmp_path):
+    """Nor an older VEIM, for which any "<image>.part" is the start of one."""
+    folder = tmp_path / "drive"
+    folder.mkdir()
+    dest, source = _interrupted(folder, _iso_bytes()), tmp_path / "mine.iso"
+    source.write_bytes(_iso_bytes(300_000, seed=3))
+    begun = (folder / "x.iso.part").read_bytes()
+    seen = []
+
+    class Killed(downloader.CopyTask):
+        def _discard(self):
+            pass
+
+    task = Killed(str(source), str(dest))
+    task._report = lambda *a, **kw: seen.append(_left(folder)) or (
+        task.cancel() if "verifying" in a else None)
+    assert not _run(task)[0]
+    assert (folder / "x.iso.part").read_bytes() == begun
+    assert _left(folder) == ["x.iso.copy.meta.part", "x.iso.copy.part", "x.iso.meta.part",
+                             "x.iso.part"]
+    # Once the image is there, neither is of any use.
+    assert _run(downloader.CopyTask(str(source), str(dest)))[0]
+    assert _left(folder) == ["x.iso"]
+
+
+@pytest.mark.parametrize("archive", ["", "zip"])
+def test_a_file_of_somebody_elses_is_not_replaced(tmp_path, archive):
+    """One that turned up while the download ran. What has arrived is kept."""
+    payload = _zipped(_iso_bytes()) if archive else _iso_bytes()
+    dest = tmp_path / "drive" / "x.iso"
+    dest.parent.mkdir()
+    task = _task(Mirror(payload), dest, archive=archive)
+    task.overwrites = False
+    task._report = lambda *a, **kw: dest.write_bytes(b"theirs")
+    ok, msg, _ = _run(task)
+    assert not ok and "x.iso has turned up on the drive" in msg
+    assert dest.read_bytes() == b"theirs"
+    assert _left(dest.parent) == ["x.iso", "x.iso.meta.part", "x.iso.part"]
+
+
+@pytest.mark.parametrize("checked, more, resumes_at", [
+    (True, 5000, 21384), (True, 1500, 16384), (False, 5000, 16384)])
+def test_what_an_older_version_added_is_used_where_a_checksum_will_tell(
+        tmp_path, monkeypatch, checked, more, resumes_at):
+    """It goes on with a file and leaves the record of it as it was. A little
+    more than is recorded can be what a stick had not written out."""
+    payload = _iso_bytes()
+    dest = _interrupted(tmp_path, payload, sha256=_sha(payload) if checked else "")
+    monkeypatch.setattr(downloader, "FLUSH_EVERY_BYTES", 1000)
+    monkeypatch.setattr(downloader, "BLOCK_BYTES", 1000)
+    with open(tmp_path / "x.iso.part", "ab") as f:
+        f.write(payload[16384:16384 + more])
+    assert downloader.find_partials(str(tmp_path))[0].size_bytes == resumes_at, \
+        "a row promises no more than is built on"
     mirror = Mirror(payload)
-    assert _run(_task(mirror, dest, about=about))[0]
-    assert mirror.asked == [""] and dest.read_bytes() == payload
+    assert _run(_task(mirror, dest, sha256=_sha(payload) if checked else ""))[0]
+    assert mirror.asked == [f"bytes={resumes_at}-"] and dest.read_bytes() == payload
 
 
 @pytest.mark.parametrize("mirror, says", [

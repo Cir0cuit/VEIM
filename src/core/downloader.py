@@ -81,6 +81,9 @@ IN_USE_PATIENCE_SECONDS = 10
 # leaves both alone.
 PART_SUFFIX = ".part"
 META_SUFFIX = ".meta.part"
+# Between the image's name and those for a copy: an unfinished one is no
+# beginning of a download, and VEIM 1.3 goes on with any "<image>.part".
+COPY_INFIX = ".copy"
 
 T = TypeVar("T")
 
@@ -637,30 +640,46 @@ def _is_being_written(dest_path: str) -> bool:
     return lock.error() == QLockFile.LockError.LockFailedError
 
 
-def discard_files(dest_path: str, owner: Optional["DownloadTask"] = None) -> str:
-    """Delete what a transfer to `dest_path` left unfinished, unless a task
-    other than `owner` is at work on it. Returns "" or what went wrong."""
+def discard_files(dest_path: str, owner: Optional["DownloadTask"] = None,
+                  infix: str = "") -> str:
+    """Delete what a download to `dest_path` left unfinished, or a copy with
+    COPY_INFIX, unless a task other than `owner` is at work on it. Returns ""
+    or what went wrong."""
     with _lock:
         if _writing.get(_path_key(dest_path)) not in (None, owner):
             return f"{os.path.basename(dest_path)} is being downloaded."
     error = ""
     # The sidecar last, so that a .part that stays can still be named.
     for suffix in (PART_SUFFIX, META_SUFFIX + ".tmp", META_SUFFIX):
+        path = dest_path + infix + suffix
         try:
-            os.remove(dest_path + suffix)
+            os.remove(path)
         except FileNotFoundError:
             pass
         except OSError as e:
-            error = error or f"Could not delete {os.path.basename(dest_path + suffix)}: " \
-                             f"{e.strerror or e}"
+            error = error or f"Could not delete {os.path.basename(path)}: {e.strerror or e}"
             if suffix == PART_SUFFIX:
                 break
     return error
 
 
+def usable_bytes(size: int, meta: dict, checked: bool) -> int:
+    """How much of a partial file of `size` bytes can be built on. `checked`
+    says that a published checksum will tell whether the whole is right.
+
+    Bytes past the last flush may be holes, if the drive was pulled out. But
+    more of them than ever go unflushed were added after that by an older
+    VEIM, which goes on with the file and leaves the record as it is.
+    """
+    if checked and size - meta["written"] > FLUSH_EVERY_BYTES + BLOCK_BYTES:
+        return size
+    return min(size, meta["written"])
+
+
 class DownloadTask:
     # Whether an unfinished .part is worth keeping.
     _resumes = True
+    _infix = ""
     # What to do about a drive that was pulled out.
     _reconnect = ("Plug it back in and start the download again: it continues from "
                   "where it stopped.")
@@ -671,8 +690,11 @@ class DownloadTask:
                  archive: str = "", about: Optional[dict] = None):
         self.url = url
         self.dest_path = dest_path
-        self.part_path = dest_path + PART_SUFFIX
-        self.meta_path = dest_path + META_SUFFIX
+        self.part_path = dest_path + self._infix + PART_SUFFIX
+        self.meta_path = dest_path + self._infix + META_SUFFIX
+        # Whether a file that has the image's name by the time that is there
+        # is an old release, or one somebody else has put there.
+        self.overwrites = True
         # Published checksum, verified before .part is promoted to .iso.
         self.sha256 = (sha256 or "").strip().lower()
         # "zip" when the fetched file is an archive to unpack, "" for a raw ISO.
@@ -855,8 +877,7 @@ class DownloadTask:
         discarded = give_up = False
         while True:
             with _lock:
-                # A copy starts from zero, so what it wrote is of no use. But
-                # until it wrote, .part is a download somebody paused.
+                # A copy starts from zero, so what it wrote is of no use.
                 unwanted = self.is_cancelled if self._resumes else self._opened_part
                 if discarded or success or not self._owns_files or not unwanted:
                     # In one step: a cancel() either comes before this and is
@@ -1023,7 +1044,7 @@ class DownloadTask:
         reserve(self, remaining)
 
     def _discard(self) -> None:
-        error = discard_files(self.dest_path, owner=self)
+        error = discard_files(self.dest_path, owner=self, infix=self._infix)
         if error:
             log.warning(error)
         self._meta = None
@@ -1063,8 +1084,6 @@ class DownloadTask:
             # Left by a VEIM that recorded nothing. Only a published checksum
             # can tell whether these bytes belong to this release.
             return size if self.sha256 else 0
-        if not meta["url"]:
-            return 0            # the user's own file, from a copy that was cut off
         same_release = False
         if self.sha256 and meta["sha256"]:
             if self.sha256 != meta["sha256"]:
@@ -1073,8 +1092,7 @@ class DownloadTask:
             same_release = meta["version"] == str(self.about["version"])
             if not same_release:
                 return 0
-        # Bytes past the last flush may be holes, if the drive was pulled out.
-        usable = min(size, meta["written"])
+        usable = usable_bytes(size, meta, bool(self.sha256))
         if not usable:
             return 0
         complete = usable == meta["total"]
@@ -1515,10 +1533,12 @@ class DownloadTask:
                     os.remove(unpacking)
         else:
             self._swap(self.part_path)
-        # The image is there: what is left over is litter, not a failure.
-        error = discard_files(self.dest_path, owner=self)
-        if error:
-            log.warning(error)
+        # The image is there: what is left over is litter, not a failure. So is
+        # what a download of the same image had begun, when this is a copy.
+        for infix in {self._infix, ""}:
+            error = discard_files(self.dest_path, owner=self, infix=infix)
+            if error:
+                log.warning(error)
         log.info(f"Successfully finished: {self.dest_path}")
 
     def _unpack(self, target: str) -> None:
@@ -1543,6 +1563,9 @@ class DownloadTask:
         self._report("Finishing writing to the drive…", "flushing")
 
         def rename():
+            if not self.overwrites and os.path.lexists(self.dest_path):
+                raise DownloadError(f"A file named {os.path.basename(self.dest_path)} has turned "
+                                    "up on the drive, and was not replaced.")
             try:
                 os.replace(source, self.dest_path)
             except PermissionError:
@@ -1571,7 +1594,7 @@ class Partial:
     record of it, only the filename and the size are known."""
     path: str
     filename: str               # the image it becomes
-    size_bytes: int
+    size_bytes: int             # as far as it can be built on
     total_bytes: int = 0        # 0 when unknown
     key: str = ""
     flavor_id: str = ""
@@ -1579,11 +1602,12 @@ class Partial:
     version: str = ""
     url: str = ""
     replaces: Optional[str] = None      # see REPLACES; None when it is not known
+    # What a CopyTask left when VEIM was killed. Nothing can go on with it.
+    is_copy: bool = False
 
     @property
-    def is_copy(self) -> bool:
-        """What a CopyTask left when VEIM was killed. Nothing can go on with it."""
-        return self.total_bytes > 0 and not self.url
+    def dest_path(self) -> str:
+        return os.path.join(os.path.dirname(self.path), self.filename)
 
 
 def find_partials(folder: str) -> List[Partial]:
@@ -1595,7 +1619,9 @@ def find_partials(folder: str) -> List[Partial]:
         log.warning(f"Could not list {folder}: {e}")
         return found
     for name in names:
-        image = name[:-len(PART_SUFFIX)]
+        stem = name[:-len(PART_SUFFIX)]
+        is_copy = stem.lower().endswith(COPY_INFIX)
+        image = stem[:-len(COPY_INFIX)] if is_copy else stem
         # A sidecar's own name does not end in an image's extension.
         if (not name.lower().endswith(PART_SUFFIX) or not is_bootable(image)
                 or name.startswith("._")):
@@ -1607,9 +1633,11 @@ def find_partials(folder: str) -> List[Partial]:
             continue            # finished or discarded since the listing
         if not size or _is_being_written(dest_path):
             continue
-        meta = read_meta(dest_path + META_SUFFIX) or {}
+        meta = read_meta(os.path.join(folder, stem + META_SUFFIX)) or {}
+        if meta:
+            size = usable_bytes(size, meta, bool(meta["sha256"]))
         found.append(Partial(
-            path=os.path.join(folder, name), filename=image, size_bytes=size,
+            path=os.path.join(folder, name), filename=image, size_bytes=size, is_copy=is_copy,
             total_bytes=meta.get("total", 0), url=meta.get("url", ""),
             replaces=meta.get(REPLACES),
             **{field: meta.get(field, "") for field in ABOUT_FIELDS}))
@@ -1618,10 +1646,9 @@ def find_partials(folder: str) -> List[Partial]:
 
 def discard_partial(partial: Partial) -> str:
     """Delete an unfinished download. Returns "" or what went wrong."""
-    dest_path = partial.path[:-len(PART_SUFFIX)]
-    if _is_being_written(dest_path):
+    if _is_being_written(partial.dest_path):
         return f"{partial.filename} is being downloaded."
-    return discard_files(dest_path)
+    return discard_files(partial.dest_path, infix=COPY_INFIX if partial.is_copy else "")
 
 
 class CopyTask(DownloadTask):
@@ -1630,16 +1657,17 @@ class CopyTask(DownloadTask):
     It is flushed and put in place like a download. Reading the source again
     costs little, so an unfinished copy is not kept and nothing resumes. The
     copy is always read back and compared with what was read from the source.
-    A paused download of the same image gives way to it, but only once the
-    copy is known to be possible.
+    A paused download of the same image gives way to it once it is there.
     """
     _resumes = False
+    _infix = COPY_INFIX
     _reconnect = "Plug it back in and try again."
     _verifying = "Verifying the copy"
 
     def __init__(self, source_path: str, dest_path: str, about: Optional[dict] = None):
         super().__init__("", dest_path, about=about)
         self.source_path = source_path
+        self.overwrites = False
 
     def _receive(self) -> None:
         name = os.path.basename(self.source_path)
@@ -1656,9 +1684,8 @@ class CopyTask(DownloadTask):
                 raise DownloadError(f"{name} is empty.")
             self.total_bytes = total
             self._check_space(total, on_drive=self._size_on_drive())
-            # Should VEIM be killed, this tells whose the partial file is. It
-            # names no address, which is what makes it a copy's.
-            self._meta = {"url": "", "total": total,
+            # Should VEIM be killed, this tells what the partial file is.
+            self._meta = {"total": total,
                           **{k: str(self.about.get(k) or "") for k in ABOUT_FIELDS}}
             self._store(self._blocks(source, name), 0)
         if self._size_on_drive() != total:
@@ -1674,13 +1701,6 @@ class CopyTask(DownloadTask):
     def _store(self, chunks: Iterable[bytes], offset: int) -> None:
         super()._store(chunks, offset)
         self._source_digest = self._hash.hexdigest()
-
-    def _place(self) -> None:
-        # What was put there meanwhile is somebody's, and no old release.
-        if os.path.lexists(self.dest_path):
-            raise DownloadError(f"A file named {os.path.basename(self.dest_path)} has turned up "
-                                "on the drive, and was not replaced.")
-        super()._place()
 
     def _expected_digest(self) -> str:
         return self._source_digest

@@ -11,7 +11,8 @@ from typing import Dict, List, Optional, Union
 from PySide6.QtWidgets import QFileDialog
 
 from src.core.definitions import identify
-from src.core.downloader import CopyTask, DownloadTask, looks_like_iso, too_large_for
+from src.core.downloader import (
+    PART_SUFFIX, CopyTask, DownloadTask, looks_like_iso, too_large_for)
 from src.core.inventory import UNREADABLE
 from src.core.recipe_base import DistroRecipe, IsoIdentity
 from src.core.ventoy_config import BOOTABLE_EXTS, is_bootable
@@ -232,7 +233,8 @@ class BringingIn:
         """What a download of the same file had left gave way to it."""
         if self.queue.holds(ck):        # not one that was cancelled too late
             self._copies_landed += 1
-        for ck in [ck for ck, f in self._failures.items() if f.part == task.part_path]:
+        for ck in [ck for ck, f in self._failures.items()
+                   if f.part == task.dest_path + PART_SUFFIX]:
             if ck in self.download_cards and self._failed_row(ck):
                 del self._failures[ck]
                 self._remove_download_card(ck)

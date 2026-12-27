@@ -450,6 +450,13 @@ class Transfers:
         if not self._drive_is_there():
             self._on_error_slot(ck, DISCONNECTED)
             return False
+        name = os.path.basename(task.dest_path)
+        if (not self.is_copy(task) and os.path.lexists(task.dest_path)
+                and not self.inventory_mgr.may_overwrite(name)):
+            # Said now, not after gigabytes, and before an old ISO goes for it.
+            self._on_error_slot(ck, f"{MANAGED_DIRNAME} has a file named {name} already, which "
+                                    "VEIM does not manage. It was not replaced.")
+            return False
         return True
 
     def _plan_again(self, ck: str, needed: int) -> Union[None, str, SpacePlan]:
@@ -474,6 +481,9 @@ class Transfers:
 
     def _start(self, ck: str, task: DownloadTask, needed: int):
         self._stop_verifying_file(task.dest_path)
+        if not self.is_copy(task):
+            # Another file of that name can still turn up while it runs.
+            task.overwrites = self.inventory_mgr.may_overwrite(os.path.basename(task.dest_path))
         self.active_tasks[ck] = task
         self.queue.attach(ck, task)
         if needed:
@@ -614,7 +624,7 @@ class Transfers:
             # Cancelled, and cleared away then. By now the same key may belong
             # to a new attempt, which this must not be mistaken for.
             if not success:
-                self._refresh_leftovers()       # a copy takes a download's with it
+                self._refresh_leftovers()       # some of its files are gone only now
                 self._refresh_subtitle()
                 return
             # The cancel came too late, so this is an update like any other -

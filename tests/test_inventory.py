@@ -1900,6 +1900,19 @@ def test_a_checksum_waits_for_the_image_that_is_still_arriving(drive_root, manag
     assert InventoryManager(drive_root).tidy_managed(_names_for_catalog, now=now) == []
 
 
+def test_the_record_of_a_partial_file_goes_when_that_is_gone(drive_root, managed_dir):
+    """An older VEIM finishes a download and knows nothing of the record."""
+    for name in ("done.iso.meta.part", "busy.iso.meta.part", "half.iso.part",
+                 "half.iso.meta.part", "c.iso.copy.part", "c.iso.copy.meta.part"):
+        _put(managed_dir, name)
+    inv = InventoryManager(drive_root)
+    inv.tidy_managed(_names_for_catalog, busy={"busy.iso"})
+    assert "done.iso.meta.part" in _files(managed_dir), "it may be a download just beginning"
+    inv.tidy_managed(_names_for_catalog, busy={"busy.iso"}, now=_LATER)
+    assert _files(managed_dir) == ["busy.iso.meta.part", "c.iso.copy.meta.part", "c.iso.copy.part",
+                                   "half.iso.meta.part", "half.iso.part"]
+
+
 @pytest.mark.parametrize("inside, moved", [("fresh.iso", False), ("fresh.txt", False),
                                            ("old.iso.part", True)])
 def test_a_folder_something_is_being_copied_into_is_left_alone(drive_root, managed_dir,
