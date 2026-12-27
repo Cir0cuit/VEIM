@@ -129,13 +129,14 @@ class CatalogRow(Row):
                  on_cancel: Optional[Callable[[DistroRecipe, str], None]] = None,
                  parent=None, lookup: Optional[ReleaseLookup] = None,
                  on_adopt: Optional[Callable[[DistroRecipe, str], None]] = None,
-                 free_bytes: Optional[Callable[[], int]] = None):
+                 free_bytes: Optional[Callable[[], int]] = None,
+                 too_large: Callable[[int], bool] = lambda size: False):
         super().__init__(parent)
         self.recipe = recipe
         self.on_install = on_install
         self.on_cancel = on_cancel or (lambda r, f: None)
         self.on_adopt = on_adopt
-        self.free_bytes = free_bytes
+        self.free_bytes, self.too_large = free_bytes, too_large
         self.lookup = lookup or ReleaseLookup(self)
         self._installed = installed_flavors or set()
         # flavor id -> a copy on the drive that VEIM does not manage
@@ -332,6 +333,10 @@ class CatalogRow(Row):
             # and adopting it takes no space.
             bits[0] = f"Current version {release.version}"
             return "  ·  ".join(bits) + "\n" + self._copy_line(flavor), style
+        if (release.size_bytes and self.too_large(release.size_bytes)
+                and flavor not in self._installed):
+            bits.append("too large for this drive: FAT32 holds files under 4 GB")
+            return "  ·  ".join(bits), "rowWarn"
         # Whether it fits is no question about an edition that is there.
         if release.size_bytes and self.free_bytes and flavor not in self._installed:
             try:
@@ -490,6 +495,7 @@ class CatalogView(QWidget):
                  on_drive_lookup: Optional[Callable[[str], Dict[str, str]]] = None,
                  on_adopt: Optional[Callable[[DistroRecipe, str], None]] = None,
                  free_bytes: Optional[Callable[[], int]] = None,
+                 too_large: Callable[[int], bool] = lambda size: False,
                  parent=None):
         super().__init__(parent)
         self.on_install = on_install
@@ -497,7 +503,7 @@ class CatalogView(QWidget):
         self.installed_lookup = installed_lookup or (lambda key: set())
         self.on_drive_lookup = on_drive_lookup or (lambda key: {})
         self.on_adopt = on_adopt
-        self.free_bytes = free_bytes
+        self.free_bytes, self.too_large = free_bytes, too_large
         self.lookup = ReleaseLookup(self)
         self.lookup.changed.connect(self._on_release)
         self.rows: Dict[str, CatalogRow] = {}
@@ -598,7 +604,7 @@ class CatalogView(QWidget):
         for recipe in recipes:
             row = CatalogRow(recipe, self.on_install, on_cancel=self.on_cancel,
                              lookup=self.lookup, on_adopt=self.on_adopt,
-                             free_bytes=self.free_bytes)
+                             free_bytes=self.free_bytes, too_large=self.too_large)
             self.rows[recipe.key] = row
             self.list_layout.insertWidget(self.list_layout.count() - 1, row)
         self.refresh_installed()

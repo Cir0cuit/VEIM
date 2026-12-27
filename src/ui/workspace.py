@@ -11,6 +11,7 @@ from PySide6.QtCore import QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import QWidget, QHBoxLayout, QPushButton, QStackedWidget
 
+from src.core.downloader import too_large_for
 from src.ui import questions
 from src.ui.components import EmptyState
 from src.ui.sidebar import Sidebar
@@ -55,6 +56,7 @@ class Workspace(QWidget):
             on_drive_lookup=self.library.copies_on_drive,
             on_adopt=self.library.adopt_copy,
             free_bytes=self.library.free_bytes,
+            too_large=lambda size: bool(too_large_for(drive_path, size)),
         )
         self.gone = self._build_gone_page()     # also while it is being ejected
 

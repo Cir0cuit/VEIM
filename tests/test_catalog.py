@@ -360,6 +360,14 @@ def test_a_release_that_does_not_fit_stands_out(make_view, lookups):
     assert row.note.objectName() == "rowWarn"
 
 
+def test_a_release_the_file_system_cannot_hold_does_not_fit(make_view, lookups):
+    view = make_view(free_bytes=lambda: 40 * GIB, too_large=lambda size: size > GIB)
+    row = view.rows["arch"]
+    row.look_up()
+    _wait(lambda: "too large for this drive" in row.note.text())
+    assert "free" not in row.note.text() and row.note.objectName() == "rowWarn"
+
+
 def test_more_reserved_than_free_is_no_room_not_less_than_none(make_view, lookups):
     view = make_view(free_bytes=lambda: -600 * 1024 ** 2)
     row = view.rows["arch"]
