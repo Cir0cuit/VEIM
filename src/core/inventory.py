@@ -347,6 +347,9 @@ class InventoryManager:
         self.moved: Dict[str, str] = {}
         # Downloads that arrived and could not be recorded on the drive yet.
         self._unwritten: List[_Landing] = []
+        # The menu names on the drive may not be those of its records: what
+        # wrote them last, here or before, may not have got through.
+        self._names_due = True
         # What the last write to the drive could not do, "" when it worked.
         self.last_error = ""
         self._unsaved = False       # the last write of the inventory itself failed
@@ -606,6 +609,7 @@ class InventoryManager:
             # Not in the way of the change when it fails again: deleting
             # something may be what makes the room for it.
             self._note(self._write())
+            self._names_due = True
         return ""
 
     def _writable(self) -> bool:
@@ -628,9 +632,15 @@ class InventoryManager:
         if self._writable() and not self._unwritten:
             self._note(self._carry_over())
         problem = self._note(self._write())
+        self._names_due = True
         if self._writable():
-            self._note(self.ventoy_config.sync_aliases(
-                [item.to_dict() for item in self.items.values()]))
+            self._note(self._name_in_menu())
+        return problem
+
+    def _name_in_menu(self) -> str:
+        """Give every record its menu name. "" or why that did not work."""
+        problem = self.ventoy_config.sync_aliases([i.to_dict() for i in self.items.values()])
+        self._names_due = bool(problem)
         return problem
 
     def _write(self) -> str:
@@ -856,13 +866,33 @@ class InventoryManager:
         try:
             if not os.path.isdir(os.path.dirname(dst)):
                 os.mkdir(os.path.dirname(dst))
-            os.rename(self._full_path(image), dst)
+            self._rename(image.ventoy_path, moved.ventoy_path)
         except OSError as e:
             log.error(f"Could not move {image.ventoy_path} to {where}: {e}")
             return f"Could not move {image.filename}: {reason_of(e)}"
-        log.info(f"Moved {image.ventoy_path} to {moved.ventoy_path}")
-        self._has_moved(image.ventoy_path, moved.ventoy_path)
         return ""
+
+    def _rename(self, old: str, new: str):
+        """Move a file or folder on the drive, and let what is set for it
+        follow. Written down first where there is something to follow: should
+        the stick be pulled out in between, the next start sees to it. Raises
+        OSError when it cannot be moved."""
+        if self._has_settings(old):
+            self.moved[old] = new
+            self._write()
+        try:
+            os.rename(self._at(old), self._at(new))
+        except OSError:
+            if self.moved.pop(old, None):
+                self._write()
+            raise
+        log.info(f"Moved {old} to {new}")
+        self._has_moved(old, new)
+
+    def _has_settings(self, path: str) -> bool:
+        """Whether something goes by where this file or folder is."""
+        return (self.ventoy_config.mentions(path)
+                or any(os.path.isfile(self._at(path) + s) for s in COMPANION_SUFFIXES))
 
     def _has_moved(self, old: str, new: str):
         """Let what is set for a file or folder follow it from `old` to `new`,
@@ -881,7 +911,7 @@ class InventoryManager:
                       if not (a == new and b == old)}
 
     def _follow(self, old: str, new: str, suffixes: Tuple[str, ...],
-                keep_existing: bool = False) -> str:
+                keep_existing: bool = False, reread: bool = True) -> str:
         """Hand over what ventoy.json says about `old`, and the files Ventoy
         pairs with an image - never over one that is there already. Can be
         repeated until it works. "" or what could not be done."""
@@ -897,7 +927,7 @@ class InventoryManager:
                                     f"with its image: {reason_of(e)}.")
         # An entry can name the .vcfg too. Only once it is at the new place.
         went = (VCFG,) if _gone(old_file + VCFG) and os.path.isfile(new_file + VCFG) else ()
-        problems.append(self.ventoy_config.move_alias(old, new, keep_existing, went))
+        problems.append(self.ventoy_config.move_alias(old, new, keep_existing, went, reread))
         return " ".join(p for p in problems if p)
 
     def _carry_over(self) -> str:
@@ -905,6 +935,8 @@ class InventoryManager:
         what still does not work; self.moved holds what is left to do."""
         problems = []
         replaced = {f"/{MANAGED_DIRNAME}/{name}" for name in self.to_delete}
+        if self.moved:
+            self.ventoy_config.load()       # once for all of them
         # The newest first: what was set for the ISO before last comes after
         # what was set for the last one.
         for old, new in reversed(list(self.moved.items())):
@@ -915,12 +947,13 @@ class InventoryManager:
             if own_again or (_gone(new_file) and name not in self.made_room):
                 del self.moved[old]         # it is not the old file's successor any more
                 continue
-            problem = self._follow(old, new, (VCFG,), keep_existing=True)
+            problem = self._follow(old, new, (VCFG,), keep_existing=True, reread=False)
             if problem:
                 problems.append(problem)
             else:
                 del self.moved[old]
-        return " ".join(problems)
+        # A ventoy.json that cannot be read is the same problem for each.
+        return " ".join(dict.fromkeys(problems))
 
     @staticmethod
     def _remove_checksums(path: str):
@@ -999,6 +1032,8 @@ class InventoryManager:
             version=found.version, filename=filename, size_bytes=os.path.getsize(path))
         self.excluded.discard(filename)
         self._forget_deletion(filename)
+        # Copied in by hand, it is still what a download was to bring.
+        self._inherit(found.key, found.flavor_id, filename)
         error = self._save()
         if error:
             # Nothing on the drive says it is managed, so neither does VEIM.
@@ -1073,11 +1108,9 @@ class InventoryManager:
         Returns (the name it has now, "") or ("", what went wrong)."""
         new = self._free_root_name(name)
         try:
-            os.rename(os.path.join(self.managed_dir, name), os.path.join(self.ventoy_root, new))
+            self._rename(f"/{MANAGED_DIRNAME}/{name}", f"/{new}")
         except OSError as e:
             return "", reason_of(e)
-        log.info(f"Moved /{MANAGED_DIRNAME}/{name} to /{new}")
-        self._has_moved(f"/{MANAGED_DIRNAME}/{name}", f"/{new}")
         return new, ""
 
     def tidy_managed(self, name_for: Callable[[UnmanagedImage], Optional[str]],
@@ -1115,6 +1148,8 @@ class InventoryManager:
         # First, so that an old ISO an update replaced is not adopted again.
         done = self._finish_updates(busy)
         busy |= {name.lower() for name in self.to_delete}
+        if self._names_due:
+            self._name_in_menu()        # said when it first failed
 
         def recent(st: os.stat_result) -> bool:
             age = now - st.st_mtime
@@ -1351,17 +1386,18 @@ class InventoryManager:
 
         What ventoy.json and a .vcfg set for the old file goes over to the new
         one. An ISO that make_room() deleted for this edition counts as the old
-        file when no other is named. Returns "" or what could not be done, in
-        sentences.
+        file when no other is named. While the inventory cannot be read, the
+        ISO is known here alone, and recorded with the first change after that.
+        Returns "" or what could not be done, in sentences.
         """
         ck = ck or self._composite_key(key, flavor_id)
         if replaces is None:
             replaces = self.items[ck].filename if ck in self.items else ""
         old_item = self.items.get(self.key_for_file(replaces))
         refilled = filename in self.made_room       # not after reading: the file is back
-        if self._begin():
+        if self._begin() and not self.present():
             return self.last_error
-        replaces = replaces or self._made_room_for(key, flavor_id)
+        replaces = replaces or next(iter(self._made_room_for(key, flavor_id)), "")
 
         new_path = os.path.join(self.managed_dir, filename)
         old_path = os.path.join(self.managed_dir, replaces)
@@ -1453,17 +1489,29 @@ class InventoryManager:
             self.made_room.pop(name, None)
         self.excluded.discard(filename)
         self._forget_deletion(filename)
-        new = f"/{MANAGED_DIRNAME}/{filename}"
-        self.moved.pop(new, None)
+        self.moved.pop(f"/{MANAGED_DIRNAME}/{filename}", None)
+        self._inherit(landing.item.key, landing.item.flavor_id, filename)
         if replaces:
-            old = f"/{MANAGED_DIRNAME}/{replaces}"
-            self._retarget(old, new)
-            self.moved[old] = new
+            self._hand_over(replaces, filename)
             for deletion in self.to_delete.values():
                 if deletion.new.lower() == replaces.lower():
                     deletion.new = filename
             if landing.deletion and old_ck:
                 self.to_delete[replaces] = replace(landing.deletion)
+
+    def _hand_over(self, old_name: str, new_name: str):
+        """Note that what is set for one ISO is to go to another."""
+        old, new = f"/{MANAGED_DIRNAME}/{old_name}", f"/{MANAGED_DIRNAME}/{new_name}"
+        self._retarget(old, new)
+        self.moved[old] = new
+
+    def _inherit(self, key: str, flavor_id: str, filename: str):
+        """An ISO of this edition has arrived, by whatever way: what was set
+        for one deleted to make room is waiting for it."""
+        for name in self._made_room_for(key, flavor_id):
+            del self.made_room[name]
+            if name != filename:
+                self._hand_over(name, filename)
 
     def make_room(self, ck: str) -> str:
         """Delete a record's ISO ahead of the download that replaces it.
@@ -1476,29 +1524,35 @@ class InventoryManager:
         error = self._begin()
         if error:
             return error
-        if not self.key_for_file(filename):
+        ck = self.key_for_file(filename)
+        if not ck:
             return self._note(f"{filename or 'That ISO'} is not managed by VEIM any more.")
+        # Remembered for the next start too: a download that is interrupted
+        # is resumed then, and nothing else says what it was to replace. Before
+        # the file goes, should the stick be pulled out in between; an entry
+        # whose file is there after all is dropped. A full drive may have no
+        # room for it, and then this is what makes some.
+        self.made_room[filename] = (self.items[ck].key, self.items[ck].flavor_id)
+        self._write()
         try:
             os.remove(os.path.join(self.managed_dir, filename))
         except FileNotFoundError:
             pass
         except OSError as e:
             log.error(f"Could not delete {filename} to make room: {e}")
+            del self.made_room[filename]
+            self._write()
             return self._note(f"Could not delete {filename}: {reason_of(e)}.")
         log.info(f"Deleted {filename} to make room for its update")
         self.awaiting.add(filename)
-        item = self.items[self.key_for_file(filename)]
-        self.made_room[filename] = (item.key, item.flavor_id)
-        # Remembered for the next start too: a download that is interrupted
-        # is resumed then, and nothing else says what it was to replace.
         self._save()
         return ""
 
-    def _made_room_for(self, key: str, flavor_id: str) -> str:
-        """The ISO deleted to make room for this edition by an update that was
-        interrupted, "" when there is none."""
-        return next((name for name, edition in self.made_room.items()
-                     if edition == (key, flavor_id) and not self._is_awaiting(name)), "")
+    def _made_room_for(self, key: str, flavor_id: str) -> List[str]:
+        """The ISOs deleted to make room for this edition by updates that were
+        interrupted."""
+        return [name for name, edition in self.made_room.items()
+                if edition == (key, flavor_id) and not self._is_awaiting(name)]
 
     def _change(self, ck: str, **values) -> str:
         """Set fields of one record. "" or why that could not be written."""
@@ -1587,11 +1641,16 @@ class InventoryManager:
         A distro and flavor do not always name one record: a second ISO of the
         same pair is filed under a longer key (see _free_key). Looking that one
         up by distro and flavor finds the first ISO instead, and deletes its file.
-        Returns "" or what went wrong.
+        Returns "" or what went wrong. When only the record of a file that is
+        deleted could not be written, that is in last_error alone: a record
+        without a file is dropped by itself.
         """
         filename = self.items[ck].filename if ck in self.items else ""
         error = self._begin()
         if error:
+            if self.unreadable and self._is_awaiting(filename) and not delete_file:
+                self.items.pop(ck)          # there is no file, and none is coming
+                self.awaiting = {n for n in self.awaiting if n.lower() != filename.lower()}
             return error
         path = os.path.join(self.managed_dir, filename)
         ck = self.key_for_file(filename)
@@ -1614,4 +1673,5 @@ class InventoryManager:
             # still gets what was set for it.
             self.made_room.pop(filename, None)
         self._keep_replaced_by(filename)
-        return self._save()
+        error = self._save()
+        return "" if ck and delete_file else error

@@ -387,8 +387,19 @@ class VentoyConfig:
                 self.data[key], changed = kept, True
         return self.save() if changed else ""
 
+    def mentions(self, path: str) -> bool:
+        """Whether anything in ventoy.json, as it was last read, goes by this
+        file or folder. One that could not be read may."""
+        def names(value) -> bool:
+            if isinstance(value, str):
+                return path in value
+            if isinstance(value, dict):
+                return any(names(v) for v in value.values())
+            return isinstance(value, list) and any(names(v) for v in value)
+        return self.unreadable or names(self.data)
+
     def move_alias(self, old_path: str, new_path: str, keep_existing: bool = False,
-                   beside: Tuple[str, ...] = ()) -> str:
+                   beside: Tuple[str, ...] = (), reread: bool = True) -> str:
         """Let everything ventoy.json says about a file, or a whole folder,
         follow it when it moves: its menu name, and its persistence, auto
         install, injection, password and every other plugin entry.
@@ -396,10 +407,12 @@ class VentoyConfig:
         With `keep_existing`, a list that already has an entry for the new path
         keeps that one, and the old entry stays as it is beside it. `beside`
         names files that went along, by what their names add to the image's
-        (".vcfg"): an entry can name one of those as well.
+        (".vcfg"): an entry can name one of those as well. Without `reread`
+        the file has only just been read.
         Returns "" or why it could not be written.
         """
-        self.load()
+        if reread:
+            self.load()
         if self.unreadable:
             return self._unreadable_text()
 

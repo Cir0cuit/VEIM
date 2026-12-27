@@ -3,6 +3,7 @@
 The dashboard renders one card per inventory entry, so any bookkeeping slip
 here shows up directly as a wrong or duplicated card in the UI.
 """
+import contextlib
 import json
 import time
 import os
@@ -925,6 +926,11 @@ def _files(folder):
     return sorted(n for n in os.listdir(folder) if n != "veim_inventory.json")
 
 
+def _raw_text(managed_dir):
+    with open(os.path.join(managed_dir, "veim_inventory.json"), encoding="utf-8") as fh:
+        return fh.read()
+
+
 def _raw(managed_dir):
     with open(os.path.join(managed_dir, "veim_inventory.json"), encoding="utf-8") as fh:
         return json.load(fh)
@@ -1245,6 +1251,81 @@ def test_a_download_beside_an_update_under_way_takes_nothing_from_it(drive_root,
     assert _files(managed_dir) == [ARCH_2, ARCH_3, ARCH_3 + ".vcfg"]
 
 
+def test_the_new_release_copied_in_by_hand_gets_the_settings(drive_root, managed_dir, make_iso):
+    inv = InventoryManager(drive_root)
+    _record(inv, make_iso(ARCH_1))
+    _with_settings(drive_root, managed_dir, ARCH_1)
+    inv.make_room("arch::standard")
+
+    inv = InventoryManager(drive_root)
+    make_iso(ARCH_2)
+    [done] = inv.tidy_managed(lambda image: "Arch Linux", now=_LATER)
+
+    assert done.outcome == "adopted" and _password_for(drive_root) == ARCH_2
+    assert _files(managed_dir) == [ARCH_2, ARCH_2 + ".vcfg"]
+    assert "_made_room" not in _raw(managed_dir)
+
+
+def test_settings_left_over_go_to_the_next_update_as_well(drive_root, managed_dir, make_iso):
+    """One that names the ISO it replaces, which is another."""
+    inv = InventoryManager(drive_root)
+    _record(inv, make_iso(ARCH_1))
+    _record(inv, make_iso(ARCH_2), replaces="")
+    _with_settings(drive_root, managed_dir, ARCH_1)
+    inv.make_room("arch::standard")
+    inv = InventoryManager(drive_root)
+    _record(inv, make_iso(ARCH_3), replaces=ARCH_2)
+    assert _password_for(drive_root) == ARCH_3 and inv.made_room == {}
+
+
+@contextlib.contextmanager
+def _pulled_out_at(monkeypatch, name, call):
+    """The stick goes as soon as `name` is no longer where it was."""
+    class PulledOut(Exception):
+        pass
+    real = getattr(os, call)
+
+    def last(path, *a):
+        real(path, *a)
+        if path.endswith(name):
+            raise PulledOut()
+    with monkeypatch.context() as patch:
+        patch.setattr(inventory.os, call, last)
+        with pytest.raises(PulledOut):
+            yield
+
+
+def test_making_room_is_written_down_before_the_iso_goes(drive_root, managed_dir, make_iso,
+                                                         monkeypatch):
+    inv = InventoryManager(drive_root)
+    _record(inv, make_iso(ARCH_1))
+    _with_settings(drive_root, managed_dir, ARCH_1)
+    with _pulled_out_at(monkeypatch, ARCH_1, "remove"):
+        inv.make_room("arch::standard")
+    _record(InventoryManager(drive_root), make_iso(ARCH_2), replaces="")
+    assert _password_for(drive_root) == ARCH_2
+
+
+def test_a_move_is_written_down_before_it_is_made(drive_root, managed_dir, make_iso, monkeypatch):
+    inv = InventoryManager(drive_root)
+    _record(inv, make_iso(ARCH_1))
+    _with_settings(drive_root, managed_dir, ARCH_1)
+    with _pulled_out_at(monkeypatch, ARCH_1, "rename"):
+        inv.release("arch::standard", exclude=True)
+    InventoryManager(drive_root).tidy_managed(_names_for_catalog, now=_LATER)
+    data = _read_ventoy_json(drive_root)
+    assert data["password"]["menupwd"][0]["file"] == "/" + ARCH_1
+    assert "_moved" not in _raw(managed_dir)
+
+
+def test_a_move_nothing_goes_by_costs_no_write(drive_root, managed_dir, monkeypatch):
+    _put(managed_dir, "custom.iso")
+    inv = InventoryManager(drive_root)
+    monkeypatch.setattr(inventory, "write_whole", lambda *a: pytest.fail("a write"))
+    [done] = inv.tidy_managed(_names_for_catalog, now=_LATER)
+    assert done.outcome == "moved"
+
+
 def test_an_iso_put_back_keeps_its_own_settings(drive_root, managed_dir, make_iso):
     inv = InventoryManager(drive_root)
     _record(inv, make_iso(ARCH_1))
@@ -1317,6 +1398,50 @@ def test_settings_are_handed_over_once_ventoy_json_allows_it(drive_root, managed
     assert _password_for(drive_root) == ARCH_2
     assert _files(managed_dir) == [ARCH_2, ARCH_2 + ".vcfg"]
     assert "_moved" not in _raw(managed_dir)
+
+
+@pytest.mark.parametrize("held", ["ventoy.json", "veim_inventory.json"])
+@pytest.mark.parametrize("restart", [False, True])
+def test_a_menu_name_that_could_not_be_written_is_caught_up(drive_root, managed_dir, make_iso,
+                                                            monkeypatch, held, restart):
+    if restart and held == "veim_inventory.json":
+        pytest.skip("the drive does not know the ISO then, and adopts it")
+    inv, real = InventoryManager(drive_root), os.replace
+
+    def refuse(src, dst):
+        if dst.endswith(held):
+            raise PermissionError(13, "Access is denied")
+        real(src, dst)
+    monkeypatch.setattr("src.core.ventoy_config.os.replace", refuse)
+    assert "Access is denied" in _record(inv, make_iso(ARCH_1))
+    assert inv.tidy_managed(_names_for_catalog, now=_LATER) == []
+    monkeypatch.setattr("src.core.ventoy_config.os.replace", real)
+
+    if restart:
+        inv = InventoryManager(drive_root)
+    assert inv.tidy_managed(_names_for_catalog, now=_LATER) == []
+    [entry] = _read_ventoy_json(drive_root)["menu_alias"]
+    assert entry["image"] == "/Managed_ISOs/" + ARCH_1
+
+
+def test_a_ventoy_json_that_cannot_be_read_is_told_once(drive_root, make_iso, monkeypatch):
+    """Regression: once more with every update, until it covered the page."""
+    inv = InventoryManager(drive_root)
+    _record(inv, make_iso(ARCH_1))
+    os.makedirs(os.path.join(drive_root, "ventoy"), exist_ok=True)
+    with open(os.path.join(drive_root, "ventoy", "ventoy.json"), "w", encoding="utf-8") as fh:
+        fh.write("{ broken")
+    _record(inv, make_iso(ARCH_2))
+    reads, real = [], VentoyConfig.load
+    monkeypatch.setattr(VentoyConfig, "load", lambda self: reads.append(1) or real(self))
+    problem = _record(inv, make_iso(ARCH_3))
+    assert len(inv.moved) == 2 and problem.count("could not be read") == 1
+    for n in range(4, 10):
+        _record(inv, make_iso(ARCH_3.replace("2026", f"203{n}")))
+    before = len(reads)
+    assert inv.set_held("arch::standard", True) == ""
+    assert inv.last_error.count("could not be read") == 1
+    assert len(reads) - before <= 3, "read again for every update there was"
 
 
 def test_a_vcfg_in_use_is_told_and_follows_later(drive_root, managed_dir, make_iso, monkeypatch):
@@ -1510,9 +1635,64 @@ def test_a_damaged_inventory_refuses_every_change_and_says_so(drive_root, manage
     image = _only(inv, "/Managed_ISOs/" + ARCH_1)
 
     for failed in (inv.adopt(image, "Arch Linux"), inv.delete_image(image), inv.save(),
-                   _record(inv, make_iso(ARCH_2)), inv.set_excluded(ARCH_1, True)):
+                   inv.set_excluded(ARCH_1, True)):
         assert "could not be read" in failed and inv.last_error
-    assert inv.items == {} and _files(managed_dir) == [ARCH_1, ARCH_2]
+    assert inv.items == {} and _files(managed_dir) == [ARCH_1]
+
+
+def test_a_download_that_lands_while_the_inventory_is_damaged_is_recorded_later(
+        drive_root, managed_dir, make_iso):
+    """Regression: the new ISO was adopted under a second key, and what was set
+    for the one deleted to make room stayed with that for good."""
+    inv = InventoryManager(drive_root)
+    _record(inv, make_iso(ARCH_1))
+    _with_settings(drive_root, managed_dir, ARCH_1)
+    inv.make_room("arch::standard")
+    good = _raw(managed_dir)
+    _damage(managed_dir)
+
+    assert "could not be read" in _record(inv, make_iso(ARCH_2), ck="arch::standard",
+                                          replaces=ARCH_1)
+    assert inv.unrecorded and inv.items["arch::standard"].filename == ARCH_2
+    assert _raw_text(managed_dir).startswith('{"arch::')
+
+    with open(inv.inventory_file, "w", encoding="utf-8") as fh:
+        json.dump(good, fh)
+    assert inv.tidy_managed(_names_for_catalog, now=_LATER) == []
+    assert not inv.unrecorded
+    assert [i.filename for i in InventoryManager(drive_root).items.values()] == [ARCH_2]
+    assert _password_for(drive_root) == ARCH_2
+    assert _files(managed_dir) == [ARCH_2, ARCH_2 + ".vcfg"]
+
+
+def test_the_old_iso_goes_once_the_inventory_can_be_read_again(drive_root, managed_dir, make_iso):
+    inv = InventoryManager(drive_root)
+    _record(inv, make_iso(ARCH_1))
+    good = _raw(managed_dir)
+    _damage(managed_dir)
+    _record(inv, make_iso(ARCH_2))
+    assert _files(managed_dir) == [ARCH_1, ARCH_2]
+    with open(inv.inventory_file, "w", encoding="utf-8") as fh:
+        json.dump(good, fh)
+    [done] = inv.tidy_managed(_names_for_catalog, now=_LATER)
+    assert (done.name, done.outcome) == (ARCH_1, "deleted")
+    assert _files(managed_dir) == [ARCH_2]
+
+
+def test_a_failed_update_leaves_no_record_behind_a_damaged_inventory(drive_root, managed_dir,
+                                                                     make_iso):
+    """Regression: a row stayed for an ISO that is not there."""
+    inv = InventoryManager(drive_root)
+    _record(inv, make_iso(ARCH_1))
+    inv.make_room("arch::standard")
+    good = _raw(managed_dir)
+    _damage(managed_dir)
+    assert "could not be read" in inv.remove_entry("arch::standard", delete_file=False)
+    assert inv.items == {} and inv.awaiting == set()
+    with open(inv.inventory_file, "w", encoding="utf-8") as fh:
+        json.dump(good, fh)
+    inv.load()
+    assert inv.items == {} and list(inv.made_room) == [ARCH_1]
 
 
 def test_setting_a_damaged_inventory_aside_starts_a_new_one(drive_root, managed_dir, make_iso):
@@ -1583,6 +1763,17 @@ def test_a_failed_write_is_told_and_not_shown_as_done(drive_root, managed_dir, m
 
     read_only.clear()
     assert inv.set_held("arch::standard", True) == "" and inv.last_error == ""
+
+
+def test_a_deleted_iso_is_not_told_as_one_that_could_not_be(drive_root, managed_dir, make_iso,
+                                                            read_only):
+    inv = InventoryManager(drive_root)
+    _record(inv, make_iso(ARCH_1))
+    read_only.append(True)
+    assert inv.remove_entry("arch::standard", delete_file=True) == ""
+    assert "No space left" in inv.last_error
+    assert _files(managed_dir) == [] and inv.items == {}
+    assert InventoryManager(drive_root).items == {}
 
 
 def test_an_iso_that_landed_is_not_forgotten_when_it_cannot_be_recorded(

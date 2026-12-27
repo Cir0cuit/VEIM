@@ -161,13 +161,17 @@ def test_a_list_that_got_damaged_meanwhile_stops_the_update_at_once(installed, t
     assert "could not be read" in lib.notices.text("inventory")
 
 
-def test_a_list_that_is_damaged_when_the_download_lands_has_a_way_out(installed, tmp_path):
+def test_a_list_that_is_damaged_when_the_download_lands_has_a_way_out(installed, asked, tmp_path):
     lib = installed.library
     card, task = run_update(installed)
     (tmp_path / "Managed_ISOs" / "veim_inventory.json").write_text("{broken", encoding="utf-8")
     land(installed, ARCH, task)
-    assert "could not be read" in card.meta.text()
+    assert card.item.version == "2026.10.01" and not card.error
     assert "could not be read" in lib.notices.text("inventory")
+    asked.answer = True
+    lib.notices.notice("inventory").btn_action.click()
+    assert lib.notices.text("inventory") == "" and not lib.inventory_mgr.unrecorded
+    assert InventoryManager(str(tmp_path)).items[ARCH].filename == os.path.basename(task.dest_path)
 
 
 def test_a_new_list_is_started_only_when_told_what_is_lost(damaged, asked, tmp_path):
