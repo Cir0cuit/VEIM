@@ -98,7 +98,7 @@ class Checking:
         if self._landed_text:
             self._landed_text = "  ·  ".join(t for t in (
                 self._landed_text, OFFLINE if self._offline else "",
-                checks_found(self.cards.values(), self._offline)) if t)
+                checks_found(self.cards.values(), len(self._updatable()), self._offline)) if t)
 
     def _got_through(self):
         """A download has shown that there is a connection after all."""

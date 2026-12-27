@@ -781,7 +781,7 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
             return
 
         self.subtitle.setText(summary(
-            self.cards.values(), count, asked=self._checks_asked,
+            self.cards.values(), count, len(self._updatable()), asked=self._checks_asked,
             pending=len(self._pending_checks), offline=self._offline))
 
     def _refresh_adoption(self, images: List[UnmanagedImage]):

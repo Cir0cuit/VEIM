@@ -162,9 +162,21 @@ class Transfers:
         self._enqueue(recipe, flavor_id, ck)
 
     def _updatable(self) -> List[str]:
-        """The rows Update All is about."""
-        return [ck for ck, card in self.cards.items() if card.wants_update
-                and not (card.is_downloading or card.is_paused or card.is_checking)]
+        """The rows Update All is about. Of several ISOs of one edition only the
+        newest, and none once one has the new release: the others would each
+        fetch the same file again."""
+        there = {(c.item.key, c.item.flavor_id, c.item.version) for c in self.cards.values()}
+        coming, newest = self._unfinished_editions(), {}
+        for ck, card in self.cards.items():
+            item = card.item
+            edition = item.key, item.flavor_id
+            if (not card.wants_update or card.is_checking or edition in coming
+                    or (*edition, card.latest) in there):
+                continue
+            other = newest.get(edition)
+            if other is None or is_older(self.cards[other].item.version, item.version):
+                newest[edition] = ck
+        return list(newest.values())
 
     def _handle_update_all(self):
         if not self._drive_is_there():

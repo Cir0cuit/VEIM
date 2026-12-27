@@ -311,3 +311,24 @@ def test_the_plan_is_made_anew_for_each(tight, asked, monkeypatch):
     assert is_there(tight, second), "deleted although the update does not fit even so"
     assert "Not enough space on drive" in tight.library.cards[second].meta.text()
     assert not isinstance(tight.library._plan_now(second, 1000), SpacePlan)
+
+
+def test_two_isos_of_one_edition_fetch_its_release_once(drive, tmp_path, asked, told):
+    lib, older = drive.library, "archlinux-2026.08.01-x86_64.iso"
+    (tmp_path / "Managed_ISOs" / older).write_bytes(b"y" * 1000)
+    second = f"{ARCH}::{older}"
+    lib.inventory_mgr.add_or_update("arch", "standard", "Arch Linux", "2026.08.01", older, 1000,
+                                    ck=second, replaces="")
+    lib._refresh_rows()
+    lib._on_check_slot(second, NEW[ARCH])
+    assert lib.cards[second].wants_update and lib.btn_update_all.text() == "Update All (4)"
+    assert "4 updates available" in lib.subtitle.text()
+
+    lib.btn_update_all.click()
+    assert set(lib.active_tasks) == set(OLD), "the older one as well"
+    assert lib.btn_update_all.isHidden()
+    for ck in list(lib.active_tasks):
+        finish(drive, ck, ready(drive, ck))
+    assert "failed" not in lib.subtitle.text() and lib.btn_update_all.isHidden()
+    assert lib.cards[second].item.version == "2026.08.01"
+    assert (tmp_path / "Managed_ISOs" / older).exists()
