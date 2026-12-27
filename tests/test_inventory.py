@@ -923,7 +923,7 @@ def _record(inv, name, version="", **kwargs):
 
 
 def _files(folder):
-    return sorted(n for n in os.listdir(folder) if n != "veim_inventory.json")
+    return sorted(n for n in os.listdir(folder) if not n.startswith("veim_"))
 
 
 def _raw_text(managed_dir):
@@ -2060,3 +2060,79 @@ def test_nothing_is_moved_to_where_uefi_does_not_look(drive_root, managed_dir):
     [candidate] = inv.find_candidates()
     assert "boot menu" in inv.adopt(candidate, "Debian Netinst")
     assert os.path.exists(os.path.join(drive_root, "ISO", name))
+
+
+# ------------------------------------------------ written by an older VEIM
+
+def _saved_by_an_older_version(managed_dir, **changes):
+    """VEIM 1.3 writes the fields it knows, and drops every other entry."""
+    known = ("key", "flavor_id", "display_name", "version", "filename", "size_bytes", "sha256",
+             "url", "installed_at")
+    data = {ck: {**{k: val[k] for k in known}, **changes} for ck, val in _raw(managed_dir).items()
+            if isinstance(val, dict)}
+    with open(os.path.join(managed_dir, "veim_inventory.json"), "w", encoding="utf-8") as fh:
+        json.dump(data, fh)
+
+
+def test_what_was_said_about_an_iso_outlives_an_older_version(drive_root, managed_dir, make_iso):
+    """Regression: a version the user keeps was deleted by the next Update All."""
+    inv = InventoryManager(drive_root)
+    _record(inv, make_iso(ARCH_1))
+    inv.set_held("arch::standard", True)
+    inv.skip_version("arch::standard", "2026.12.01")
+    inv.set_verified("arch::standard", "a" * 64)
+    before = inv.items["arch::standard"].to_dict()
+
+    _saved_by_an_older_version(managed_dir)
+    inv = InventoryManager(drive_root)
+    assert inv.items["arch::standard"].to_dict() == before
+    inv.set_damaged("arch::standard")
+    _saved_by_an_older_version(managed_dir)
+    assert InventoryManager(drive_root).items["arch::standard"].damaged
+
+
+def test_what_was_taken_back_does_not_return(drive_root, managed_dir, make_iso):
+    inv = InventoryManager(drive_root)
+    _record(inv, make_iso(ARCH_1))
+    inv.set_held("arch::standard", True)
+    notes = os.path.join(managed_dir, inventory.NOTES_FILENAME)
+    assert os.path.exists(notes)
+    inv.set_held("arch::standard", False)
+    assert not os.path.exists(notes) and "_noted" not in _raw(managed_dir), \
+        "a drive that needs none has no new file"
+    assert not InventoryManager(drive_root).items["arch::standard"].held
+
+    # Nor when an older version has downloaded something else since.
+    inv.set_held("arch::standard", True)
+    inv.set_damaged("arch::standard")
+    _saved_by_an_older_version(managed_dir, installed_at="2026-12-20 10:00:00")
+    item = InventoryManager(drive_root).items["arch::standard"]
+    assert item.held and not item.damaged, "the same release, in another file"
+    _saved_by_an_older_version(managed_dir, version="2026.04.01", filename="x.iso")
+    make_iso("x.iso")
+    assert not InventoryManager(drive_root).items["arch::standard"].held
+
+
+def test_what_is_left_to_do_outlives_an_older_version(drive_root, managed_dir, make_iso):
+    inv = InventoryManager(drive_root)
+    _record(inv, make_iso(ARCH_1))
+    _with_settings(drive_root, managed_dir, ARCH_1)
+    inv.make_room("arch::standard")
+    # It also takes the .vcfg for something that does not belong there.
+    _saved_by_an_older_version(managed_dir)
+    os.rename(os.path.join(managed_dir, ARCH_1 + ".vcfg"),
+              os.path.join(drive_root, ARCH_1 + ".vcfg"))
+
+    _record(InventoryManager(drive_root), make_iso(ARCH_2), replaces="")
+    assert _password_for(drive_root) == ARCH_2
+    assert _files(managed_dir) == [ARCH_2, ARCH_2 + ".vcfg"]
+
+
+def test_notes_that_cannot_be_read_are_none(drive_root, managed_dir, make_iso):
+    inv = InventoryManager(drive_root)
+    _record(inv, make_iso(ARCH_1))
+    _saved_by_an_older_version(managed_dir)
+    for broken in ("{", "[]", '{"records": 5}', '{"records": [5, {"filename": null}]}'):
+        with open(os.path.join(managed_dir, inventory.NOTES_FILENAME), "w") as fh:
+            fh.write(broken)
+        assert len(InventoryManager(drive_root).items) == 1

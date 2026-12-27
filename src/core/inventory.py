@@ -64,6 +64,14 @@ DEFINITIONS_KEY = "_definitions"
 TO_DELETE_KEY = "_to_delete"
 MOVED_KEY = "_moved"
 MADE_ROOM_KEY = "_made_room"
+# VEIM up to 1.3 drops all three when it writes the inventory, and with them
+# what it does not know of a record: that the user keeps this version, say,
+# which the next Update All would then delete. So there is a second copy, in a
+# file whose ending makes every version leave it where it is. NOTED_KEY in the
+# inventory says that whoever wrote that wrote this one too. An inventory
+# without it is an older version's, and is completed from here.
+NOTES_FILENAME = "veim_notes.part"
+NOTED_KEY = "_noted"
 
 NOT_CONNECTED = "The drive is not connected any more, so nothing was changed on it."
 UNREADABLE = (f"{INVENTORY_FILENAME} on this drive could not be read, so VEIM does not know "
@@ -73,6 +81,10 @@ UNREADABLE = (f"{INVENTORY_FILENAME} on this drive could not be read, so VEIM do
 # Fields of a record that are written only when set, so a drive that uses none
 # of them keeps the file every earlier version wrote.
 OPTIONAL_FIELDS = ("digest", "digest_is_own", "verified_at", "damaged", "held", "skipped_version")
+# What the user has said about an ISO, and what is known of its file. A digest
+# alone is not worth a second copy.
+USER_MARKS = ("held", "skipped_version")
+FILE_MARKS = ("digest", "digest_is_own", "verified_at", "damaged")
 
 
 @dataclass(eq=False)
@@ -327,6 +339,7 @@ class InventoryManager:
         self.ventoy_root = ventoy_root
         self.managed_dir = os.path.join(ventoy_root, MANAGED_DIRNAME)
         self.inventory_file = os.path.join(self.managed_dir, INVENTORY_FILENAME)
+        self._notes_file = os.path.join(self.managed_dir, NOTES_FILENAME)
         self.ventoy_config = VentoyConfig(ventoy_root)
         self.items: Dict[str, InventoryItem] = {}  # keyed by f"{key}::{flavor_id}"
         # Filenames the user has said to leave alone, so they are not offered
@@ -444,6 +457,9 @@ class InventoryManager:
                 raw = json.loads(read_shared(self.inventory_file, "utf-8-sig"))
             except FileNotFoundError:
                 raw = {}
+            notes = {} if NOTED_KEY in raw else self._read_notes()
+            raw = {**{k: v for k, v in notes.items() if k != "records"}, **raw}
+            noted = {str(n.get("filename")).lower(): n for n in notes.get("records", ())}
             if isinstance(raw.get(EXCLUDED_KEY), list):
                 excluded = {str(name) for name in raw[EXCLUDED_KEY]}
 
@@ -472,6 +488,8 @@ class InventoryManager:
                 if k in (EXCLUDED_KEY, DEFINITIONS_KEY) or not isinstance(val, dict):
                     continue
                 item = InventoryItem.from_dict(val)
+                if item.filename.lower() in noted:
+                    item = self._completed(item, noted[item.filename.lower()])
                 item.key = moved_flavors.get((item.key, item.flavor_id), item.key)
                 size: Optional[int] = None
                 gone = False
@@ -532,6 +550,47 @@ class InventoryManager:
         for landing in self._unwritten:
             self._apply(landing)
         log.info(f"Loaded {len(self.items)} installed items from inventory.")
+
+    @staticmethod
+    def _completed(item: InventoryItem, note: Dict[str, Any]) -> InventoryItem:
+        """A record an older version has written, with what it dropped - as far
+        as that is about the same release, and the same file of it."""
+        before = InventoryItem.from_dict(note)
+        if before.version != item.version:
+            return item
+        marks = USER_MARKS
+        if (before.installed_at, before.size_bytes) == (item.installed_at, item.size_bytes):
+            marks += FILE_MARKS
+        return replace(item, **{name: getattr(before, name) for name in marks})
+
+    def _read_notes(self) -> Dict[str, Any]:
+        """The second copy, {} when there is none worth reading."""
+        try:
+            notes = json.loads(read_shared(self._notes_file, "utf-8"))
+        except (OSError, ValueError):
+            return {}
+        if not isinstance(notes, dict) or not isinstance(notes.get("records", []), list):
+            return {}
+        notes["records"] = [n for n in notes.get("records", []) if isinstance(n, dict)]
+        return notes
+
+    def _write_notes(self, left_to_do: Dict[str, list]) -> bool:
+        """Bring the second copy up to date, before the inventory. False when
+        there is nothing to put in it, and then there is no file either."""
+        records = [item.to_dict() for item in self.items.values()
+                   if any(getattr(item, name) for name in
+                          (*USER_MARKS, "verified_at", "damaged"))]
+        notes = {"records": records, **left_to_do}
+        try:
+            if not records and not left_to_do:
+                if os.path.lexists(self._notes_file):
+                    os.remove(self._notes_file)
+                return False
+            if self._read_notes() != notes:
+                write_whole(self._notes_file, notes)
+        except OSError as e:
+            log.warning(f"Could not write {self._notes_file}: {e}")
+        return bool(records or left_to_do)
 
     def set_aside(self) -> str:
         """Move an inventory that cannot be read out of the way and start a
@@ -662,13 +721,15 @@ class InventoryManager:
             data: Dict[str, Any] = {k: item.to_dict() for k, item in self.items.items()}
             if self.excluded:
                 data[EXCLUDED_KEY] = sorted(self.excluded)
-            if self.to_delete:
-                data[TO_DELETE_KEY] = [[name, d.size, d.mtime_ns, d.new]
-                                       for name, d in self.to_delete.items()]
-            if self.moved:
-                data[MOVED_KEY] = [[old, new] for old, new in self.moved.items()]
-            if self.made_room:
-                data[MADE_ROOM_KEY] = [[name, *edition] for name, edition in self.made_room.items()]
+            left_to_do = {key: entries for key, entries in (
+                (TO_DELETE_KEY, [[name, d.size, d.mtime_ns, d.new]
+                                 for name, d in self.to_delete.items()]),
+                (MOVED_KEY, [[old, new] for old, new in self.moved.items()]),
+                (MADE_ROOM_KEY, [[name, *edition] for name, edition in self.made_room.items()]),
+            ) if entries}
+            data.update(left_to_do)
+            if self._write_notes(left_to_do):
+                data[NOTED_KEY] = True
             ours = definitions.get().version
             if definitions.VERSION_PATTERN.fullmatch(ours) and not self.behind:
                 data[DEFINITIONS_KEY] = ours
@@ -927,11 +988,18 @@ class InventoryManager:
         problems = []
         old_file, new_file = self._at(old), self._at(new)
         for suffix in suffixes:
-            if os.path.isfile(old_file + suffix) and not os.path.lexists(new_file + suffix):
+            beside = old_file + suffix
+            if suffix == VCFG and not os.path.isfile(beside):
+                # With its image deleted to make room, VEIM up to 1.3 takes it
+                # for something that does not belong in Managed_ISOs.
+                stray = os.path.join(self.ventoy_root, os.path.basename(old_file))
+                if not os.path.lexists(stray):
+                    beside = stray + suffix
+            if os.path.isfile(beside) and not os.path.lexists(new_file + suffix):
                 try:
-                    os.rename(old_file + suffix, new_file + suffix)
+                    os.rename(beside, new_file + suffix)
                 except OSError as e:
-                    log.error(f"Could not move {old_file + suffix} along with its image: {e}")
+                    log.error(f"Could not move {beside} along with its image: {e}")
                     problems.append(f"Could not move {os.path.basename(old_file)}{suffix} along "
                                     f"with its image: {reason_of(e)}.")
         # An entry can name the .vcfg too. Only once it is at the new place.
