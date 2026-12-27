@@ -15,7 +15,7 @@ from src.core.inventory import InventoryManager
 from src.core.recipe_base import DownloadInfo
 from src.ui import questions, transfers
 from tests.open_drive import (  # noqa: F401 - fixtures
-    ARCH, asked, installed, open_workspace, told)
+    ARCH, asked, open_workspace, told)
 from tests.test_round_of_downloads import WORKER
 from tests.test_update_all import NEW, OLD
 

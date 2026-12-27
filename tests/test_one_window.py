@@ -7,7 +7,6 @@ pytest.importorskip("PySide6")
 
 from PySide6.QtWidgets import QFileDialog
 
-from src.core.definitions import registry
 from src.ui import transfers
 from src.ui.adopt_dialog import AdoptDialog
 from src.ui.list_dialog import ListDialog
