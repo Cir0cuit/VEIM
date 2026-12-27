@@ -405,10 +405,10 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
     def _adopt(self, image: UnmanagedImage) -> str:
         """Adopt one image. "" or why it was left as it is."""
         found, name = image.identity, self._display_name(image)
-        if (found.key, found.flavor_id) in self._busy_editions():
+        if (found.key, found.flavor_id) in self._unfinished_editions():
             # The download would take it for the release it replaces.
-            return (f"{name} is being downloaded. Adopt {image.filename} when that has "
-                    "finished.")
+            return (f"A download of {name} is not finished. Adopt {image.filename} when it is, "
+                    "or cancel the download first.")
         error = self.inventory_mgr.adopt(image, name)
         if not error:
             self.listing.forget(image)
@@ -893,12 +893,12 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
         self._tidying = True
         try:
             # What a download is writing, or has written and not yet recorded,
-            # and the editions being downloaded: an image of one adopted now
-            # would be taken for the release the download replaces, and deleted.
+            # and the editions being downloaded or paused: an image of one
+            # adopted now would be taken for the release the download replaces.
             busy = {os.path.basename(t.dest_path) for t in self._threads}
             manager = self.inventory_mgr
             before = set(manager.items), manager.unreadable
-            done = manager.tidy_managed(self._adoption_name, busy, self._busy_editions())
+            done = manager.tidy_managed(self._adoption_name, busy, self._unfinished_editions())
             self._note_problem()
             changed = bool(done) or (set(manager.items), manager.unreadable) != before
             if changed:

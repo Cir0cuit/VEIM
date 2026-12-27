@@ -394,7 +394,12 @@ class InventoryManager:
             n += 1
         return ck
 
-    def _key_for_file(self, filename: str) -> str:
+    def spare_key(self, key: str, flavor_id: str) -> str:
+        """A key for a download that joins the ISOs of its edition and takes
+        the place of none. Its record is given a better one."""
+        return self._free_key(key, flavor_id, "")
+
+    def key_for_file(self, filename: str) -> str:
         """The key of the record of a file, or "". A record is known by its
         filename, ignoring case as the drive does: its key is made up on
         reading and can change with what else is on the drive."""
@@ -491,7 +496,7 @@ class InventoryManager:
         # running for them go by it.
         kept: Dict[str, str] = {}
         for item in records:
-            ck = self._key_for_file(item.filename)
+            ck = self.key_for_file(item.filename)
             plain = self._composite_key(item.key, item.flavor_id)
             if ck == plain or ck.startswith(plain + "::"):
                 kept[item.filename.lower()] = ck
@@ -1023,7 +1028,7 @@ class InventoryManager:
         filename = self.items[ck].filename if ck in self.items else ""
         if self._begin():
             return ""
-        ck = self._key_for_file(filename)
+        ck = self.key_for_file(filename)
         if not ck:
             return ""
         item = self.items.pop(ck)
@@ -1270,7 +1275,7 @@ class InventoryManager:
         does not delete one that is mounted or open in a virtual machine."""
         deletion = self.to_delete[name]
         path = os.path.join(self.managed_dir, name)
-        delete = (not self._key_for_file(name) and self._key_for_file(deletion.new) != ""
+        delete = (not self.key_for_file(name) and self.key_for_file(deletion.new) != ""
                   and name.lower() not in {n.lower() for n in self.excluded})
         try:
             os.stat(os.path.join(self.managed_dir, deletion.new))
@@ -1352,7 +1357,7 @@ class InventoryManager:
         ck = ck or self._composite_key(key, flavor_id)
         if replaces is None:
             replaces = self.items[ck].filename if ck in self.items else ""
-        old_item = self.items.get(self._key_for_file(replaces))
+        old_item = self.items.get(self.key_for_file(replaces))
         refilled = filename in self.made_room       # not after reading: the file is back
         if self._begin():
             return self.last_error
@@ -1363,7 +1368,7 @@ class InventoryManager:
         if replaces and not os.path.exists(new_path) and os.path.exists(old_path):
             return self._note(f"The new {filename} is not on the drive, so {replaces} was kept.")
 
-        old_ck = self._key_for_file(replaces)
+        old_ck = self.key_for_file(replaces)
         old_item = self.items.get(old_ck, old_item)
         item = InventoryItem(
             key=key,
@@ -1380,7 +1385,7 @@ class InventoryManager:
         same = bool(replaces) and (replaces == filename or (
             replaces.lower() == filename.lower() and _same_file(old_path, new_path)))
         # The record of the file this download was written over, if it was one.
-        before = self.items.get(self._key_for_file(filename)) or (old_item if same else None)
+        before = self.items.get(self.key_for_file(filename)) or (old_item if same else None)
         for old in (old_item, before):
             if old is not None and old.version == version:
                 # The same release again. What was said about it still stands.
@@ -1433,7 +1438,7 @@ class InventoryManager:
         """Put an arrived download into the records, in the place of what it
         replaces, and note what is left to do. Touches no file."""
         filename, replaces = landing.item.filename, landing.replaces
-        old_ck = self._key_for_file(replaces)
+        old_ck = self.key_for_file(replaces)
         if landing.ck in self.items and self.items[landing.ck].filename.lower() not in (
                 replaces.lower(), filename.lower()):
             landing.ck = self._free_key(landing.item.key, landing.item.flavor_id, filename)
@@ -1471,7 +1476,7 @@ class InventoryManager:
         error = self._begin()
         if error:
             return error
-        if not self._key_for_file(filename):
+        if not self.key_for_file(filename):
             return self._note(f"{filename or 'That ISO'} is not managed by VEIM any more.")
         try:
             os.remove(os.path.join(self.managed_dir, filename))
@@ -1482,7 +1487,7 @@ class InventoryManager:
             return self._note(f"Could not delete {filename}: {reason_of(e)}.")
         log.info(f"Deleted {filename} to make room for its update")
         self.awaiting.add(filename)
-        item = self.items[self._key_for_file(filename)]
+        item = self.items[self.key_for_file(filename)]
         self.made_room[filename] = (item.key, item.flavor_id)
         # Remembered for the next start too: a download that is interrupted
         # is resumed then, and nothing else says what it was to replace.
@@ -1501,7 +1506,7 @@ class InventoryManager:
         error = self._begin()
         if error:
             return error
-        ck = self._key_for_file(filename)
+        ck = self.key_for_file(filename)
         if not ck:
             return self._note(f"{filename or 'That ISO'} is not managed by VEIM any more.")
         before = self.items[ck]
@@ -1519,7 +1524,7 @@ class InventoryManager:
         if error:
             return error
         for filename, name in by_file.items():
-            ck = self._key_for_file(filename)
+            ck = self.key_for_file(filename)
             if ck:
                 self.items[ck].display_name = name
         return self._save()
@@ -1589,7 +1594,7 @@ class InventoryManager:
         if error:
             return error
         path = os.path.join(self.managed_dir, filename)
-        ck = self._key_for_file(filename)
+        ck = self.key_for_file(filename)
         if not ck and (not filename or os.path.exists(path)):
             return self._note(f"{filename or 'That ISO'} is not managed by VEIM any more.")
         if ck and delete_file:

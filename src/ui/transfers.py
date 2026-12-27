@@ -12,7 +12,8 @@ from typing import Callable, List, Optional, Set, Tuple, Union
 from PySide6.QtWidgets import QMessageBox
 
 from src.core.downloader import (
-    DownloadTask, describe_failure, free_for_download, probe_size, reserve, too_large_for)
+    REPLACES, DownloadTask, describe_failure, free_for_download, probe_size, reserve,
+    too_large_for)
 from src.core.definitions import registry
 from src.core.inventory import MANAGED_DIRNAME
 from src.core.logger import log
@@ -204,12 +205,20 @@ class Transfers:
         # A failed or paused attempt stays on screen. Asking again goes on with
         # it, and used to be swallowed because that row still held the key.
         self._next_action()
+        before = self._was_to_replace(ck)
         place = self._remove_download_card(ck)
         self._paused.pop(ck, None)
         self._failures.pop(ck, None)
-        self._stop_verifying(ck)
 
         item, row = self.inventory_mgr.items.get(ck), self.cards.get(ck)
+        if (place >= 0 and item is not None and before is not None
+                and item.filename.lower() != before.lower()):
+            # It had a row of its own, and since then another ISO has come by
+            # this key: adopted, say. That one is not this download's to replace.
+            ck, item, row = self.inventory_mgr.spare_key(recipe.key, flavor_id), None, None
+            if ck in self.active_tasks:
+                return
+        self._stop_verifying(ck)
         self._replaces[ck] = item.filename if item else ""
         if row is not None and row.wants_replacement:
             self._again.add(ck)
@@ -230,6 +239,13 @@ class Transfers:
 
         self.queue.add(ck, lambda: self._begin(recipe, flavor_id, ck, token),
                        expected=item.size_bytes if item else 0, unattended=unattended)
+
+    def _was_to_replace(self, ck: str) -> Optional[str]:
+        """The file that the last attempt under this key set out to replace,
+        "" for none; None when there was no attempt."""
+        if ck in self._paused:
+            return self._paused[ck].about.get(REPLACES)
+        return self._failures[ck].replaces if ck in self._failures else None
 
     def _begin(self, recipe: DistroRecipe, flavor_id: str, ck: str, token: object):
         """Its turn has come: find out what the release is, and fetch it. Also
@@ -288,6 +304,11 @@ class Transfers:
         """
         item = self.inventory_mgr.items.get(ck)
         if item is None:
+            # It replaces none, but one of its kind can have turned up since.
+            there = {(i.key, i.flavor_id, str(i.version).strip())
+                     for i in self.inventory_mgr.get_all_items()}
+            if (*self.download_targets.get(ck, ()), str(version).strip()) in there:
+                return f"{version} is on the drive already."
             return ""
         if is_older(version, item.version):
             return (f"The mirror offers {version} now, which is older than the "
@@ -459,7 +480,7 @@ class Transfers:
             # Before the thread does it: the next plan is made on this one.
             reserve(task, needed)
 
-        self._threads[task] = self._replaces.get(ck, "")
+        self._threads[task] = task.about[REPLACES] = self._replaces.get(ck, "")
         row = self._row_of(ck)
         if row is not None:
             row.begin_transfer()
@@ -501,7 +522,8 @@ class Transfers:
         if self._closed:
             return
         target, task = self.download_targets.pop(ck, None), self.active_tasks.get(ck)
-        self._failures[ck] = Failure(err_msg, target, task, is_copy=ck in self._incoming)
+        self._failures[ck] = Failure(err_msg, target, task, is_copy=ck in self._incoming,
+                                     replaces=self._replaces.get(ck))
         told = self._failure_text(ck, self._find_leftovers())
         self._let_go_of(ck)
 

@@ -1742,6 +1742,13 @@ def test_unfinished_downloads_are_listed_with_what_they_are(tmp_path):
     assert downloader.find_partials(str(tmp_path / "missing")) == []
 
 
+@pytest.mark.parametrize("replaces", ["old.iso", "", None])
+def test_what_it_replaces_is_kept_with_it(tmp_path, replaces):
+    """"" for nothing, which is not the same as not knowing."""
+    _interrupted(tmp_path, _iso_bytes(), about={**ABOUT, "replaces": replaces})
+    assert downloader.find_partials(str(tmp_path))[0].replaces == replaces
+
+
 @pytest.mark.parametrize("record", ["", "[]", '{"total": "x", "version": null, "written": -1}'])
 def test_a_damaged_record_is_not_trusted(tmp_path, record):
     (tmp_path / "x.iso.part").write_bytes(b"x" * 700)

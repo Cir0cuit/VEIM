@@ -444,3 +444,99 @@ def test_the_release_of_a_damaged_iso_can_be_gone_on_with(installed, tmp_path):
     lib.refresh_installed_list()
     assert {row.leftover.version: row.btn_resume.isHidden()
             for row in shown(installed).values()} == {"2026.08.01": True, "2026.09.01": False}
+
+
+# --------------------------------------------- what it is to take the place of
+
+NEWEST = "archlinux-2026.12.01-x86_64.iso"
+SECOND = f"{ARCH}::archlinux-2026.10.01-x86_64"
+
+
+@pytest.fixture
+def two_archs(installed, tmp_path):
+    """Two releases of one edition, the older of them under the plain key."""
+    (tmp_path / "Managed_ISOs" / NEW_ARCH_ISO).write_bytes(b"x" * 1000)
+    old = time.time() - 3600
+    os.utime(tmp_path / "Managed_ISOs" / NEW_ARCH_ISO, (old, old))
+    installed.library.tidy_managed()
+    assert set(installed.library.cards) == {ARCH, DEBIAN, SECOND}
+    return installed
+
+
+def interrupted(ws, **about):
+    leave_part(ws.library.inventory_mgr.managed_dir, NEWEST, 600, 1000, **about)
+    ws.library.refresh_installed_list()
+    [row] = shown(ws).values()
+    row.btn_resume.click()
+    return ws.library._replaces
+
+
+def test_an_interrupted_update_goes_on_for_the_iso_it_was_for(two_archs):
+    replaces = interrupted(two_archs, key="arch", flavor_id="standard", version="2026.12.01",
+                           replaces=NEW_ARCH_ISO)
+    assert replaces == {SECOND: NEW_ARCH_ISO}
+
+
+@pytest.mark.parametrize("kept, goes", [("", NEW_ARCH_ISO), (SECOND, ARCH_ISO)])
+def test_one_that_does_not_say_replaces_the_newest_that_is_not_kept(two_archs, kept, goes):
+    if kept:
+        two_archs.library.inventory_mgr.set_held(kept, True)
+    replaces = interrupted(two_archs, key="arch", flavor_id="standard", version="2026.12.01")
+    assert list(replaces.values()) == [goes]
+
+
+@pytest.mark.parametrize("replaced", ["", "archlinux-2026.11.01-x86_64.iso"])
+def test_with_nothing_to_replace_it_joins_the_others(two_archs, tmp_path, replaced):
+    """A new download, or one whose ISO is gone. The others are there because
+    somebody wants them."""
+    lib = two_archs.library
+    replaces = interrupted(two_archs, key="arch", flavor_id="standard", version="2026.12.01",
+                           replaces=replaced)
+    [(ck, file)] = replaces.items()
+    assert file == "" and ck not in lib.cards and ck in lib.download_cards
+    task = new_task(two_archs, NEWEST, "2026.12.01")
+    lib._on_ready_slot(ck, lib._download_tokens[ck], task)
+    land(two_archs, ck, task)
+    assert {i.filename for i in lib.inventory_mgr.get_all_items() if i.key == "arch"} == {
+        ARCH_ISO, NEW_ARCH_ISO, NEWEST}
+    assert (tmp_path / "Managed_ISOs" / ARCH_ISO).exists()
+    assert not lib.download_cards
+
+
+def adopted_meanwhile(ws, tmp_path):
+    older = tmp_path / "Managed_ISOs" / "tails-amd64-7.0.iso"
+    older.write_bytes(b"x" * 1000)
+    os.utime(older, (time.time() - 3600,) * 2)
+    ws.library.tidy_managed()
+    return older
+
+
+def test_an_iso_that_turns_up_during_a_pause_is_not_replaced(installed, tmp_path):
+    lib = installed.library
+    start_tails(installed)
+    lib.download_cards[TAILS].btn_pause.click()
+    adopted_meanwhile(installed, tmp_path)
+    assert TAILS not in lib.cards, "the download would take it for the one it replaces"
+    lib.download_cards[TAILS].btn_start.click()
+    assert lib._replaces == {TAILS: ""}
+
+
+def test_nor_is_one_that_turns_up_after_a_failure(installed, tmp_path):
+    lib = installed.library
+    start_tails(installed)
+    lib._on_complete_slot(TAILS, False, "The mirror stopped responding.")
+    older = adopted_meanwhile(installed, tmp_path)
+    assert lib.cards[TAILS].item.filename == older.name
+    lib.download_cards[TAILS].btn_start.click()
+    [(ck, file)] = lib._replaces.items()
+    assert file == "" and list(lib.download_cards) == [ck] and not lib.cards[TAILS].is_downloading
+    assert "is on the drive already" in lib._not_newer(ck, "7.0")
+    task = new_task(installed, TAILS_ISO, "7.1", "tails", "standard", "Tails")
+    lib._on_ready_slot(ck, lib._download_tokens[ck], task)
+    land(installed, ck, task)
+    assert older.exists() and lib.cards[TAILS].item.filename == older.name
+
+
+def test_a_download_writes_down_what_it_replaces(installed):
+    _, task = run_update(installed)
+    assert task.about["replaces"] == ARCH_ISO

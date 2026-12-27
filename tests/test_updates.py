@@ -229,7 +229,7 @@ def test_only_the_file_there_at_the_start_is_replaced(open_workspace, told, tmp_
     lib.refresh_installed_list()
     lib.unmanaged_rows[f"/Managed_ISOs/{ARCH_ISO}"].btn_adopt.click()
     [(title, text)] = told
-    assert title == "Could not adopt" and "Arch Linux is being downloaded" in text
+    assert title == "Could not adopt" and "download of Arch Linux is not finished" in text
     assert lib.cards == {}
 
     # However it got into the list all the same.
@@ -384,7 +384,7 @@ def test_the_partial_file_can_be_named(work, installed, tmp_path):
     work(_Recipe())
     task = installed.library.active_tasks[ARCH]
     assert task.about == {"key": "arch", "flavor_id": "standard", "display_name": "Arch Linux",
-                          "version": "2026.10.01"}
+                          "version": "2026.10.01", "replaces": ARCH_ISO}
 
 
 def test_nothing_is_created_on_the_drive_before_the_transfer(work, installed, monkeypatch,

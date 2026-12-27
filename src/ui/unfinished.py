@@ -113,6 +113,7 @@ class Failure:
     also: str = ""              # said last
     part: str = ""              # the partial file it left
     kept: bool = False          # and whether that is still there
+    replaces: Optional[str] = None      # the ISO it was to replace, "" for none
 
 
 class LeftoverRow(Row):
@@ -266,10 +267,26 @@ class Unfinished:
         recipe = offered(leftover.key, leftover.flavor_id)
         if recipe is None:
             return
-        # An update goes on on the row of the ISO it replaces.
-        ck = next((ck for ck, item in self.inventory_mgr.items.items()
-                   if (item.key, item.flavor_id) == leftover.edition), "")
-        self._on_catalog_install_request(recipe, leftover.flavor_id, ck=ck)
+        self._on_catalog_install_request(recipe, leftover.flavor_id,
+                                         ck=self._key_to_go_on_with(leftover))
+
+    def _key_to_go_on_with(self, leftover: Leftover) -> str:
+        """An update goes on on the row of the ISO it set out to replace. With
+        none to replace, or with that one gone, it replaces nothing: another
+        of the same edition may be there because somebody wants it there."""
+        manager, named = self.inventory_mgr, leftover.partial.replaces
+        if named is not None:
+            return manager.key_for_file(named) or manager.spare_key(*leftover.edition)
+        # Not written down by older versions. Then as Update All chooses.
+        best = ""
+        for ck, item in manager.items.items():
+            if (item.key, item.flavor_id) != leftover.edition:
+                continue
+            other = manager.items.get(best)
+            if other is None or other.held and not item.held or (
+                    other.held == item.held and is_older(other.version, item.version)):
+                best = ck
+        return best
 
     def _discard_leftover(self, leftover: Leftover):
         if not self._drive_is_there():

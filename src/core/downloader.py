@@ -592,6 +592,9 @@ class RateMeter:
 
 # The fields of DownloadTask.about that the sidecar records.
 ABOUT_FIELDS = ("key", "flavor_id", "display_name", "version")
+# One more: the filename of the ISO the download is to take the place of, ""
+# for none. Whoever goes on with it later must not take another one for that.
+REPLACES = "replaces"
 
 
 def read_meta(path: str) -> Optional[dict]:
@@ -610,7 +613,10 @@ def read_meta(path: str) -> Optional[dict]:
         return value if type(value) is int and value >= 0 else default
 
     fields = ("url", "final_url", "sha256", "etag", "last_modified") + ABOUT_FIELDS
+    replaces = data.get(REPLACES)
     return {**{name: str(data.get(name) or "") for name in fields},
+            # None when it does not say.
+            REPLACES: replaces if isinstance(replaces, str) else None,
             "total": number("total", 0),
             # Everything, when it does not say.
             "written": number("written", sys.maxsize)}
@@ -673,7 +679,7 @@ class DownloadTask:
         self.archive = (archive or "").strip().lower()
         self.session = session or requests.Session()
         # Which release this is, so that a partial file can be named later:
-        # key, flavor_id, display_name, version.
+        # key, flavor_id, display_name, version, and what it replaces.
         self.about = dict(about or {})
 
         self.is_cancelled = False
@@ -1357,6 +1363,8 @@ class DownloadTask:
                 "total": total,
                 **{k: str(self.about.get(k) or "") for k in ABOUT_FIELDS},
             }
+        # What this attempt is for, whoever began the file.
+        self._meta[REPLACES] = self.about.get(REPLACES)
         self._store(self._body(resp), offset)
 
         # The file, not the counter: they part ways when the drive drops out.
@@ -1570,6 +1578,7 @@ class Partial:
     display_name: str = ""
     version: str = ""
     url: str = ""
+    replaces: Optional[str] = None      # see REPLACES; None when it is not known
 
     @property
     def is_copy(self) -> bool:
@@ -1602,6 +1611,7 @@ def find_partials(folder: str) -> List[Partial]:
         found.append(Partial(
             path=os.path.join(folder, name), filename=image, size_bytes=size,
             total_bytes=meta.get("total", 0), url=meta.get("url", ""),
+            replaces=meta.get(REPLACES),
             **{field: meta.get(field, "") for field in ABOUT_FIELDS}))
     return found
 
