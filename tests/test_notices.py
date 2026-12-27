@@ -178,7 +178,7 @@ def test_a_new_list_is_started_only_when_told_what_is_lost(damaged, asked, tmp_p
     lib = damaged.library
     start = lib.notices.notice("inventory").btn_action
     start.click()
-    assert "leave alone is forgotten" in asked[0]
+    assert "which to keep at their version" in asked[0]
     assert (tmp_path / "Managed_ISOs" / "veim_inventory.json").read_text() == "{not json"
 
     asked.answer = True

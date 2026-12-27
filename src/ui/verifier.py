@@ -38,7 +38,6 @@ class Verdict(NamedTuple):
     intact: Optional[bool] = None   # None when there was nothing to compare with
     digest: str = ""                # what the file has
     published: str = ""             # the project's checksum, when it was looked up
-    none_published: bool = False    # looked up, and there is none
     unchanged: bool = False         # intact only by VEIM's own first reading
     size_bytes: int = 0             # of what was read
     problem: str = ""               # why the file could not be read at all
@@ -52,7 +51,7 @@ def checksum(text: str) -> str:
 
 def look_up(job: Job) -> Verdict:
     """What the project publishes for exactly this file, as far as the catalog
-    can tell. Only `published` and `none_published` are set."""
+    can tell. Only `published` is set."""
     if job.recipe is None:
         return Verdict()
     try:
@@ -63,8 +62,7 @@ def look_up(job: Job) -> Verdict:
     if (info.version, info.filename) != (job.version, job.filename):
         return Verdict()
     # That of an archive says nothing about the image that was in it.
-    published = "" if info.archive else checksum(info.sha256)
-    return Verdict(published=published, none_published=not info.sha256)
+    return Verdict(published="" if info.archive else checksum(info.sha256))
 
 
 class Verifier(QObject):

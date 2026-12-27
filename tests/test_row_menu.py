@@ -182,8 +182,10 @@ def test_a_row_kept_at_its_version_says_so_and_waits_for_nothing(installed):
     assert "update" not in lib.subtitle.text()
     assert on_drive(installed).held
     assert "Skip 2026.10.01" not in entries(card_menu(installed))
+    [keep] = [a for a in card_menu(installed).actions() if a.isCheckable()]
+    assert keep.isChecked()
 
-    choose(card_menu(installed), "Update Again")
+    choose(card_menu(installed), "Keep This Version")
     assert card.btn_update.text() == "Update to 2026.10.01" and card.btn_update.isVisible()
     assert not on_drive(installed).held
 
@@ -245,6 +247,18 @@ def test_an_image_in_the_root_when_ventoy_does_not_look_in_managed_isos(installe
     # For these the page says it once, and being in that list would not help.
     assert "boot menu" not in lib.cards[ARCH].meta.text()
     assert "Add to Boot Menu" not in entries(card_menu(installed))
+
+
+def test_a_damaged_iso_that_left_the_catalog_is_not_to_be_downloaded(installed, monkeypatch):
+    from src.ui import dashboard
+    monkeypatch.setattr(dashboard, "offered", lambda key, flavor: None)
+    lib, card = installed.library, installed.library.cards[ARCH]
+    lib._refresh_rows()
+    assert "cannot look for updates" in card.meta.hint
+    lib.inventory_mgr.set_damaged(ARCH)
+    lib._refresh_rows()
+    assert "cannot download it again" in card.meta.hint
+    assert "Download it again" not in card.meta.hint and "boots" not in card.meta.hint
 
 
 def test_the_menu_explains_what_verify_does(installed):

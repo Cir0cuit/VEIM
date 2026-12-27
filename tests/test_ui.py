@@ -184,7 +184,7 @@ def test_installed_row_never_offers_a_downgrade(themed):
 
     assert card.btn_update.isHidden(), "a downgrade was offered as an update"
     assert not card.update_available
-    assert card.status.text() == "Newer than 15.0"
+    assert card.status.text() == "Newer than the catalog's 15.0"
 
     # And the real thing is still an update.
     card.set_status_result("17.1", "https://example.invalid/CorePure64-17.1.iso")
@@ -1179,7 +1179,7 @@ def test_check_all_leaves_out_what_the_catalog_no_longer_has(held_checks, instal
     ws.library._on_check_slot("arch::standard", "2026.09.01", "")
     ws.library._on_check_slot("debian::netinst", "13.1.0", "")
     assert ws.library.btn_check_all.text() == "Check All Updates"
-    assert ws.library.subtitle.text() == "3 distributions  ·  all up to date"
+    assert ws.library.subtitle.text() == "3 ISOs  ·  all up to date"
 
 
 # ------------------------------------------------------------- dropdowns
@@ -1560,7 +1560,7 @@ def test_rows_show_the_retry_countdown_instead_of_a_dead_speed(themed):
     card = DownloadingCard("ubuntu", "Ubuntu", "Desktop")
     card.update_progress(task)
     assert card.meta.text().startswith("Connection lost, retrying in 5 s (2 of 4)")
-    assert "1056 / 4800 MB" in card.meta.text()
+    assert "1.0 of 4.7 GB" in card.meta.text()
 
     task.note = ""
     row.update_progress(task)
@@ -1868,11 +1868,11 @@ def test_the_catalog_says_downloading_once_bytes_arrive(themed, qapp):
     assert row.note.text() == "Starting…"
 
     row.set_downloading(flavor, _task(50, 0, speed=4.0))
-    assert row.note.text() == "Downloading  ·  N/A%  ·  4.0 MB/s  ·  50 MB"
+    assert row.note.text() == "Downloading  ·  50 MB  ·  4.0 MB/s  ·  size unknown"
     assert row.progress.maximum() == 0, "no size: an indeterminate bar"
 
     row.set_downloading(flavor, _task(1056, 4800, speed=4.0, eta=200))
-    assert row.note.text().startswith("Downloading  ·  22%  ·  4.0 MB/s  ·  1056 / 4800 MB")
+    assert row.note.text().startswith("Downloading  ·  22%  ·  4 min left  ·  1.0 of 4.7 GB")
     assert row.progress.value() == 22
 
 

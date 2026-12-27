@@ -14,7 +14,7 @@ from src.core.definitions import identify
 from src.core.downloader import (
     PART_SUFFIX, CopyTask, DownloadTask, looks_like_iso, too_large_for)
 from src.core.inventory import UNREADABLE
-from src.core.recipe_base import DistroRecipe, IsoIdentity
+from src.core.recipe_base import IsoIdentity
 from src.core.ventoy_config import BOOTABLE_EXTS, is_bootable
 from src.ui import questions
 from src.ui.downloading_card import DownloadingCard

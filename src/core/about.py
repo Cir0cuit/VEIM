@@ -32,7 +32,7 @@ def versions() -> List[Tuple[str, str]]:
     kind = KINDS.get(app_update.install_kind(), "")
     return [
         ("VEIM", f"{__version__} ({kind})" if kind else __version__),
-        ("Definitions", _definitions()),
+        ("Catalog", _definitions()),
         ("Qt", qVersion()),
         ("Python", platform.python_version()),
         ("System", f"{QSysInfo.prettyProductName()}, "

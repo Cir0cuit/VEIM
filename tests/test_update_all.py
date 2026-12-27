@@ -218,7 +218,7 @@ def test_what_fits_nowhere_fails_without_a_question(drive, asked):
     for ck in order:
         ready(drive, ck, size=9000)
     assert asked == [] and drive.library.active_tasks == {}
-    assert all("Not enough space on drive" in c.meta.text()
+    assert all("Not enough space on the drive" in c.meta.text()
                for c in drive.library.cards.values())
 
 
@@ -340,7 +340,7 @@ def test_the_plan_is_made_anew_for_each(tight, asked, monkeypatch):
     finish(tight, first, task)
     ready(tight, second)
     assert is_there(tight, second), "deleted although the update does not fit even so"
-    assert "Not enough space on drive" in tight.library.cards[second].meta.text()
+    assert "Not enough space on the drive" in tight.library.cards[second].meta.text()
     assert not isinstance(tight.library._plan_now(second, 1000), SpacePlan)
 
 

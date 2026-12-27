@@ -241,6 +241,11 @@ _CERTIFICATE_TEXT = re.compile(r"CERTIFICATE_VERIFY_FAILED|certificate verify fa
                                r"SSLCertVerificationError")
 _STATUS_TEXT = re.compile(r"\b(\d{3}) (?:Client|Server) Error|too many (\d{3}) error responses")
 
+# The advice for whatever a missing connection may explain.
+CHECK_CONNECTION = "Check your connection."
+# Read while it is away, and on the row that is there when it is back.
+DISCONNECTED = "The drive was disconnected. Try again once it is back."
+
 # Windows' ways to say that a drive is no longer there, and POSIX's.
 _GONE_WINERRORS = {21, 433, 1006, 1167}
 _GONE_ERRNOS = {errno.ENODEV, errno.ENXIO}
@@ -321,7 +326,7 @@ def _describe_scrape_error(exc: ScrapeError) -> str:
         start = reason[:raw.start()].rstrip(" (:-,'\"")
         reason = f"{start} ({_in_brief(Exception(reason[raw.start():]))})".strip()
     if is_offline_error(exc):
-        return f"{reason[:1].upper()}{reason[1:]}. Check your connection."
+        return f"{reason[:1].upper()}{reason[1:]}. {CHECK_CONNECTION}"
     return f"Couldn't find a current release - {reason}"
 
 
@@ -384,10 +389,10 @@ def describe_failure(exc: Exception, url: str = "") -> str:
     if is_offline_error(exc):
         if _is_timeout(exc):
             return f"The mirror{where} stopped responding."
-        return f"Could not reach the mirror{where}. Check your connection."
+        return f"Could not reach the mirror{where}. {CHECK_CONNECTION}"
     if isinstance(exc, OSError) and not isinstance(exc, requests.exceptions.RequestException):
         if _is_gone(exc):
-            return "The drive was disconnected. Plug it back in and try again."
+            return DISCONNECTED
         reason = getattr(exc, "strerror", None) or str(exc)
         return f"Could not write to the drive: {reason}"
 
@@ -680,9 +685,7 @@ class DownloadTask:
     # Whether an unfinished .part is worth keeping.
     _resumes = True
     _infix = ""
-    # What to do about a drive that was pulled out.
-    _reconnect = ("Plug it back in and start the download again: it continues from "
-                  "where it stopped.")
+    _disconnected = f"{DISCONNECTED} The download goes on from where it stopped."
     _verifying = "Verifying the download"
 
     def __init__(self, url: str, dest_path: str,
@@ -971,7 +974,7 @@ class DownloadTask:
     def _drive_error(self, exc: OSError, doing: str = "write to") -> DownloadError:
         log.warning(f"Could not {doing} the drive for {self.dest_path}: {exc!r}")
         if _is_gone(exc, self._landmark):
-            return DriveError(f"The drive was disconnected. {self._reconnect}")
+            return DriveError(self._disconnected)
         if exc.errno in (errno.ENOSPC, errno.EFBIG, errno.EINVAL):
             # Some systems call a file that got too large for FAT32 a full drive.
             limit = max_file_size(self._folder)
@@ -1037,10 +1040,10 @@ class DownloadTask:
         remaining = size - offset if size > 0 else 1024 ** 3
         others = reserved_bytes(except_task=self)
         if free - others < remaining:
-            detail = (f"{_gb(free)}, of which {_gb(others)} is spoken for by "
-                      f"downloads already running" if others else _gb(free))
-            raise InsufficientSpaceError(
-                f"Not enough space on drive! Required: {_gb(remaining)}, Available: {detail}")
+            spoken_for = (f", of which {_gb(others)} is spoken for by downloads already running"
+                          if others else "")
+            raise InsufficientSpaceError(f"Not enough space on the drive: {_gb(remaining)} "
+                                         f"needed, {_gb(free)} free{spoken_for}.")
         reserve(self, remaining)
 
     def _discard(self) -> None:
@@ -1491,9 +1494,9 @@ class DownloadTask:
 
     def _mismatch(self, expected: str, actual: str) -> str:
         # A corrupt ISO can still reach the expected byte count.
-        return ("Downloaded file failed its SHA-256 check "
-                f"(expected {expected[:16]}..., got {actual[:16]}...). "
-                "The file was discarded.")
+        log.warning(f"SHA-256 of {self.part_path} is {actual}, and should be {expected}")
+        return ("The download does not match the project's checksum, so it was discarded. "
+                "Try again.")
 
     def _verify(self) -> None:
         name = os.path.basename(self.dest_path)
@@ -1661,7 +1664,7 @@ class CopyTask(DownloadTask):
     """
     _resumes = False
     _infix = COPY_INFIX
-    _reconnect = "Plug it back in and try again."
+    _disconnected = DISCONNECTED
     _verifying = "Verifying the copy"
 
     def __init__(self, source_path: str, dest_path: str, about: Optional[dict] = None):

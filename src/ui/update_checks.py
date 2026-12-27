@@ -10,7 +10,7 @@ from typing import Deque, NamedTuple, Optional
 from PySide6.QtCore import QObject, Signal
 
 from src.core import connection
-from src.core.downloader import is_offline_error
+from src.core.downloader import CHECK_CONNECTION, is_offline_error
 from src.core.logger import log
 from src.core.recipe_base import DistroRecipe, ScrapeError
 from src.ui import workers
@@ -115,7 +115,8 @@ class UpdateChecks(QObject):
             if job.run.is_offline():
                 return Answer(FAILED, NO_CONNECTION, True)
             refused = isinstance(e, ScrapeError) and not is_offline_error(e)
-            reason = explain_lookup(e)
+            # There is a connection, as has just been found out.
+            reason = explain_lookup(e).replace(CHECK_CONNECTION, "It may be down: try again later.")
             if refused and reason.startswith(NO_RELEASE):
                 reason = reason[len(NO_RELEASE):]       # the row says that itself
                 reason = reason[:1].upper() + reason[1:]

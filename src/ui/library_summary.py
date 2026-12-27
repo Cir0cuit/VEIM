@@ -66,7 +66,7 @@ def summary(cards: Iterable[DistroCard], count: int, updates: int, asked: int = 
         return ", ".join(
             t for t in (f"Checked {asked - pending} of {asked}", _updates_text(updates)) if t)
     # How much they take is on the drive map.
-    bits = [OFFLINE if offline else "", _n(count, "distribution"),
+    bits = [OFFLINE if offline else "", _n(count, "ISO"),
             checks_found(cards, updates, offline)]
     # The oldest of them: the others are at least as good.
     times = [c.checked_at for c in _idle(cards) if c.checked_at]

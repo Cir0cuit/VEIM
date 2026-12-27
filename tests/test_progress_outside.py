@@ -77,12 +77,21 @@ def test_a_silent_mirror_is_said(installed, monkeypatch):
     assert "10.0 MB/s" in card.meta.text()
     silence = 6
     lib.queue._tick.timeout.emit()
-    assert card.meta.text() == "Waiting for the mirror…  ·  40 / 100 MB"
+    assert card.meta.text() == "Waiting for the mirror…  ·  40 of 100 MB"
     assert installed.catalog.rows["arch"]._downloading["standard"] is task
     assert lib.queue._estimate() is None, "estimated from a speed that is no more"
     silence = 0
     lib._on_progress_slot(ARCH, task)
     assert "10.0 MB/s" in card.meta.text()
+
+
+def test_a_small_window_cuts_the_speed_off_and_not_the_time(installed):
+    card, task = run_update(installed)
+    moved_on(task, 40, 100)
+    task.eta_seconds = 200
+    installed.library._on_progress_slot(ARCH, task)
+    text = card.meta.text()
+    assert text.index("min left") < text.index("of 100 MB") < text.index("MB/s")
 
 
 def test_a_paused_download_lets_the_computer_sleep(installed, awake):

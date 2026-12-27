@@ -1,4 +1,4 @@
-"""Keeping the computer awake while downloads run.
+"""Keeping the computer awake while downloads run or ISOs are read back.
 
 Only the system's own idle sleep is held back: the display still turns off, and
 closing the lid or choosing Sleep is left to the user, except on some Linux
@@ -16,7 +16,7 @@ from typing import Callable, Dict, List, Optional
 from src.core.browser import system_environment
 from src.core.logger import log
 
-REASON = "Downloading to the USB drive"
+REASON = "Working on the USB drive"
 
 # Runs under the Linux inhibitors, which hold for as long as their command
 # does. It ends within seconds of VEIM, however VEIM ended.

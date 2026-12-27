@@ -305,7 +305,8 @@ class VentoyConfig:
         listed = self._lists(lists[-1], image_path)
         if lists[-1].startswith("image_blacklist"):
             return "The image_blacklist in ventoy.json hides it from Ventoy." if listed else ""
-        return "" if listed else "It is not in the image_list that ventoy.json gives Ventoy."
+        return "" if listed else ("Ventoy shows only the images in the image_list of ventoy.json, "
+                                  "and this one is not in it.")
 
     def _lists(self, key: str, image_path: str) -> bool:
         return any(isinstance(entry, str) and path_matches(entry, image_path)

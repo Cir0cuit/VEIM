@@ -55,7 +55,7 @@ def test_verifying_that_ends_during_a_check_does_not_hide_it(installed, qapp, ga
     assert lib.subtitle.text() == "Checked 0 of 2"
     lib._on_check_slot(ARCH, "2026.10.01")
     lib._on_check_slot(DEBIAN, "13.1.0")
-    assert lib.subtitle.text().startswith("2 ISOs verified")
+    assert lib.subtitle.text().startswith("2 ISOs read back")
     assert lib.subtitle.text().endswith("  ·  1 update available")
 
 
@@ -75,7 +75,7 @@ def test_a_saved_list_is_confirmed_whatever_runs(installed, here, monkeypatch, t
     monkeypatch.setattr(type(lib), "_ask_save_path", lambda self: path)
     lib.add_files([here(WINDOWS_ISO)])
     lib._save_list()
-    assert lib.subtitle.text() == f"List of 2 distributions saved as {path}"
+    assert lib.subtitle.text() == f"List of 2 ISOs saved as {path}"
     _, task = run_update(installed)
     assert "saved" not in lib.subtitle.text()
 

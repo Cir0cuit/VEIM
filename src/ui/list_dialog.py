@@ -195,7 +195,7 @@ class ListDialog(QDialog):
             bits.append(f"{human_size(free)} free")
         tight = free is not None and size > free
         if not self._open_rows():
-            bits = ["All of these are on the drive already"]
+            bits = ["All of these are on the drive or on their way already"]
         elif tight:
             bits.append("probably not enough for all of them")
         self.lbl_total.setText("  ·  ".join(bits))

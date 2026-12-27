@@ -121,6 +121,7 @@ def test_a_refusal_is_told_from_a_mirror_that_is_down(ask, probes):
                    "wrapped": Recipe(ScrapeError("x", "could not reach x (Read timed out.)"))})
     assert answers["refused"] == Answer("Unavailable", "The page lists no image")
     assert answers["down"].version == "Failed" and "Could not reach" in answers["down"].reason
+    assert not any("your connection" in a.reason for a in answers.values()), "it is known to work"
     assert answers["wrapped"].version == "Failed"
     assert answers["tripped"] == Answer("Failed", "Could not read the project's download page.")
     assert not any(a.offline for a in answers.values()) and probes.count == 1
@@ -173,7 +174,15 @@ def test_the_subtitle_counts_while_all_are_checked(installed):
     lib._on_answer(ARCH, Answer("2026.10.01"))
     assert lib.subtitle.text() == "Checked 1 of 2, 1 update available"
     lib._on_answer(DEBIAN, Answer("13.1.0"))
-    assert lib.subtitle.text() == "2 distributions  ·  1 update available"
+    assert lib.subtitle.text() == "2 ISOs  ·  1 update available"
+
+
+def test_that_there_is_no_connection_takes_no_room_on_the_rows(installed):
+    lib = installed.library
+    lib._on_answer(ARCH, Answer("Failed", NO_CONNECTION, True))
+    card = lib.cards[ARCH]
+    assert card.meta.text() == "Version 2026.09.01  ·  0 MB"
+    assert card.status.text() == "Check failed" and card.status.toolTip() == NO_CONNECTION
 
 
 def test_the_reason_is_on_the_row_and_its_pill(installed):
@@ -212,7 +221,7 @@ def test_no_connection_is_said_once(installed):
     for ck in (ARCH, DEBIAN):
         lib._on_answer(ck, Answer("Failed", NO_CONNECTION, True))
         assert lib.cards[ck].status.text() == "Check failed"
-    assert lib.subtitle.text() == "No internet connection  ·  2 distributions"
+    assert lib.subtitle.text() == "No internet connection  ·  2 ISOs"
     lib.cards[ARCH].btn_check.click()
     assert "internet" not in lib.subtitle.text(), "not known until that has its answer"
 
@@ -252,7 +261,7 @@ def test_answers_are_there_again_when_a_drive_is_opened(installed, open_workspac
     again = open_workspace().library
     assert again.cards[ARCH].btn_update.text() == "Update to 2026.10.01"
     assert again.subtitle.text() == \
-        "2 distributions  ·  1 update available  ·  checked 2 hours ago"
+        "2 ISOs  ·  1 update available  ·  checked 2 hours ago"
     assert again.btn_update_all.isVisible()
     again._on_answer(ARCH, Answer("2026.10.01"))
     assert "ago" not in again.subtitle.text()

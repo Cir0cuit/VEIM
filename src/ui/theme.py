@@ -913,7 +913,7 @@ class ThemeManager:
 
         Read from Qt, which asks the platform itself. This used darkdetect,
         which was never among the dependencies: every build fell back to
-        "Dark", and System Match never matched anything.
+        "Dark", and Match System never matched anything.
         """
         from PySide6.QtCore import Qt
         from PySide6.QtGui import QGuiApplication
@@ -923,7 +923,7 @@ class ThemeManager:
         return "Dark"
 
     def follow_system(self):
-        """Resolve System Match now that Qt can say how the desktop is set -
+        """Resolve Match System now that Qt can say how the desktop is set -
         this manager is built at import, before there is an application to
         ask - and follow the desktop when it changes while VEIM is open."""
         from PySide6.QtGui import QGuiApplication
@@ -983,7 +983,7 @@ class ThemeManager:
 theme_manager = ThemeManager()
 
 class ThemeButton(QPushButton):
-    """Menu button listing every theme in THEMES, plus System Match."""
+    """Menu button listing every theme in THEMES, plus Match System."""
     def __init__(self, parent=None):
         super().__init__("Theme", parent)
         self.setObjectName("themeBtn")
@@ -1001,7 +1001,7 @@ class ThemeButton(QPushButton):
         for key in [*THEMES, "System"]:
             if key == "System":
                 menu.addSeparator()
-            act = menu.addAction("System Match" if key == "System" else key)
+            act = menu.addAction("Match System" if key == "System" else key)
             act.setCheckable(True)
             act.setChecked(key == theme_manager.selected_theme)
             act.triggered.connect(lambda _=False, k=key: theme_manager.set_theme(k))

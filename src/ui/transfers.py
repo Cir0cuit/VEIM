@@ -12,8 +12,8 @@ from typing import Callable, List, Optional, Set, Tuple, Union
 from PySide6.QtWidgets import QMessageBox
 
 from src.core.downloader import (
-    REPLACES, DownloadTask, describe_failure, free_for_download, probe_size, reserve,
-    too_large_for)
+    DISCONNECTED, REPLACES, DownloadTask, describe_failure, free_for_download, probe_size,
+    reserve, too_large_for)
 from src.core.definitions import registry
 from src.core.inventory import MANAGED_DIRNAME
 from src.core.logger import log
@@ -29,7 +29,6 @@ from src.ui.library_summary import landed
 from src.ui.unfinished import Failure
 
 ASIDE_TEXT = "Waiting for the others, needs the space of the old ISO"
-DISCONNECTED = "The drive was disconnected. Plug it back in and try again."
 
 
 @dataclass(frozen=True)
@@ -312,8 +311,8 @@ class Transfers:
         old_size = os.path.getsize(old_path) if old_path and os.path.exists(old_path) else 0
         if old_size and needed <= free + old_size:
             return SpacePlan(needed=needed, free=free, old_path=old_path, old_size=old_size)
-        problem = (f"Not enough space on drive! Required: {_gb(needed)}, "
-                   f"Available: {_gb(max(free, 0))}")
+        problem = (f"Not enough space on the drive: {_gb(needed)} needed, "
+                   f"{_gb(max(free, 0))} free.")
         return NoRoom(problem) if old_size else problem
 
     def _not_newer(self, ck: str, version: str) -> str:

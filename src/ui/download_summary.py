@@ -4,11 +4,13 @@ from typing import List
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QLabel, QProgressBar, QPushButton, QSizePolicy, QVBoxLayout
 
-from src.ui.download_queue import DownloadQueue, time_left
+from src.ui.components import time_left
+from src.ui.download_queue import DownloadQueue
 
 
 def summary_bits(queue: DownloadQueue) -> List[str]:
-    """"2 of 5 done" and "12 min left". One alone is not worth counting."""
+    """"2 of 5 done" and, last, "12 min left" or "". One alone is not worth
+    counting."""
     bits = []
     if queue.total > 1:
         bits.append(f"{queue.done} of {queue.total} done")
@@ -17,9 +19,8 @@ def summary_bits(queue: DownloadQueue) -> List[str]:
     elif queue.fraction is not None:
         bits.append(f"{int(queue.fraction * 100)}% done")
     else:
-        bits.append("Downloading")
-    bits.append(time_left(queue.seconds_left))
-    return [b for b in bits if b]
+        bits.append("Copying" if queue.only_copies else "Downloading")
+    return [*bits, time_left(queue.seconds_left)]
 
 
 class DownloadSummary(QPushButton):
@@ -54,10 +55,10 @@ class DownloadSummary(QPushButton):
         self.setVisible(bool(queue.running))
         if not queue.running:
             return
-        bits = summary_bits(queue)
-        # Where there is no room for all of it, a line ends between two of them.
-        self.label.setText("  ·  ".join(b.replace(" ", "\u00a0") for b in bits))
-        self.setAccessibleName("  ·  ".join(bits))
+        *bits, left = summary_bits(queue)
+        # The time has a line to itself: there is not always room beside it.
+        self.label.setText("\n".join(filter(None, ("  ·  ".join(bits), left))))
+        self.setAccessibleName("  ·  ".join(filter(None, (*bits, left))))
         if queue.fraction is None:
             self.bar.setRange(0, 0)
         else:

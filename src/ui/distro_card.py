@@ -66,6 +66,7 @@ class DistroCard(Row):
         self.checked_at = 0.0       # and when that was
         self._failure = ""          # what the last check had instead of one
         self._reason = ""           # and why
+        self._offline = False       # which the page says once for all of them
         self._checking = False
         self._downloading = False
         self._waiting = False       # its turn has not come
@@ -250,10 +251,11 @@ class DistroCard(Row):
 
     # -- state ------------------------------------------------------------
 
-    def set_status_result(self, latest_ver: str, reason: str = ""):
+    def set_status_result(self, latest_ver: str, reason: str = "", offline: bool = False):
         """What a check came back with: a version, or one of CHECK_FAILURES and
         the reason. A failure takes nothing away from an earlier answer."""
         self._checking = False
+        self._offline = offline
         if latest_ver in self.CHECK_FAILURES:
             self._failure, self._reason = latest_ver, reason
         else:
@@ -442,6 +444,8 @@ class DistroCard(Row):
         # room its buttons need in a small window.
         self.status.setVisible(tone == "warn" and not self._error)
         self.status.setToolTip(reason)
+        if self._offline and reason == self._reason:
+            reason = ""
         restyle(self.meta, "errorText" if self._error else "rowMeta")
         self.meta.setWordWrap(bool(self._error))
         self.meta.hint = self._hint()
@@ -471,9 +475,9 @@ class DistroCard(Row):
 
     def _hint(self) -> str:
         """What the line has no room for."""
+        damaged = f"{DAMAGED_HINT} {NOT_AGAIN if self._retired else DOWNLOAD_AGAIN}"
         return "\n".join(line for line in (
-            DAMAGED_HINT if self.damaged else "",
-            "It still boots. There is nothing to look for updates in." if self._retired else "",
+            damaged if self.damaged else RETIRED_HINT if self._retired else "",
             self._menu_problem,
             how_verified(self.item)) if line)
 
@@ -510,5 +514,5 @@ class DistroCard(Row):
         if self.update_available:
             return f"Update to {self._latest_ver}", "accent", ""
         if self.is_ahead:
-            return f"Newer than {self._latest_ver}", "neutral", ""
+            return f"Newer than the catalog's {self._latest_ver}", "neutral", ""
         return "Up to date", "ok", ""

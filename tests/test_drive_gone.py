@@ -53,6 +53,16 @@ def test_a_drive_that_is_gone_is_not_shown_as_empty(installed, plug):
     assert ws._poll.interval() == wsmod.POLL_IDLE_MS
 
 
+@pytest.mark.parametrize("downloading", [True, False])
+def test_what_has_to_be_started_again_is_said(installed, plug, downloading):
+    if downloading:
+        run_update(installed)
+    plug.out()
+    installed._poll.timeout.emit()
+    assert ("Try Again" in installed.gone_panel.body.text()) is downloading
+    plug.back()
+
+
 def test_coming_back_to_the_window_notices_it_both_ways(installed, plug):
     from PySide6.QtCore import Qt
     lib = installed.library

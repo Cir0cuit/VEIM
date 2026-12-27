@@ -104,7 +104,7 @@ def ask_removal(parent: QWidget, name: str, filename: str) -> str:
         f"{filename}\n\n"
         "Delete it from the drive, or keep the file and only stop managing it. "
         "A kept file moves to the drive root and still boots; VEIM will not "
-        "check, update or offer it again.")
+        "check it, update it or ask about it again.")
     delete = box.addButton("Delete File", QMessageBox.ButtonRole.DestructiveRole)
     release = box.addButton("Keep File, Stop Managing", QMessageBox.ButtonRole.AcceptRole)
     box.addButton(QMessageBox.StandardButton.Cancel)

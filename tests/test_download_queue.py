@@ -9,8 +9,8 @@ pytest.importorskip("PySide6")
 
 from src.core import settings
 from src.core.definitions import registry
-from src.ui import download_queue
-from src.ui.download_queue import DONE, FAILED, GONE, DownloadQueue
+from src.ui.components import time_left
+from src.ui.download_queue import DONE, FAILED, GONE, DownloadQueue, waiting_text
 from tests.open_drive import (  # noqa: F401 - fixtures
     ARCH, ARCH_ISO, DEBIAN, asked, installed, land, new_task, open_workspace, press_update, told)
 
@@ -151,14 +151,14 @@ def test_the_time_left_counts_those_that_wait(queue):
     (None, ""), (5, "less than a minute left"), (60, "1 min left"), (700, "12 min left"),
     (3600, "1 h left"), (3601, "1 h 1 min left"), (3599, "1 h left")])
 def test_the_time_left_in_words(seconds, says):
-    assert download_queue.time_left(seconds) == says
+    assert time_left(seconds) == says
 
 
 @pytest.mark.parametrize("position, says", [
     (1, "Waiting, next in line"), (2, "Waiting, 2nd in line"), (3, "Waiting, 3rd in line"),
     (4, "Waiting, 4th in line"), (11, "Waiting, 11th in line"), (22, "Waiting, 22nd in line")])
 def test_the_place_in_line_in_words(position, says):
-    assert download_queue.waiting_text(position) == says
+    assert waiting_text(position) == says
 
 
 # --------------------------------------------------------- in the library

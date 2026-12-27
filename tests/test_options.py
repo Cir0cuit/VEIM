@@ -30,9 +30,9 @@ def choose(menu, text):
 
 
 def test_checking_when_a_drive_opens_can_be_switched_on(options):
-    assert choose(options.menu(), "Check When a Drive Opens").isChecked()
+    assert choose(options.menu(), "Check for Updates When a Drive Opens").isChecked()
     assert settings.get("check_on_open") is True
-    choose(options.menu(), "Check When a Drive Opens")
+    choose(options.menu(), "Check for Updates When a Drive Opens")
     assert settings.get("check_on_open") is False
 
 
@@ -82,7 +82,7 @@ def test_about_copies_what_it_shows(qapp):
     dialog.btn_copy.click()
     text = QGuiApplication.clipboard().text()
     assert [line.split(":")[0] for line in text.splitlines()] == [
-        "VEIM", "Definitions", "Qt", "Python", "System"]
+        "VEIM", "Catalog", "Qt", "Python", "System"]
     assert dialog.btn_copy.text() == "Copied" and dialog.btn_close.isDefault()
     dialog.deleteLater()
 
@@ -91,4 +91,4 @@ def test_without_definitions_the_versions_can_still_be_told(monkeypatch):
     def none():
         raise RuntimeError("could not be loaded")
     monkeypatch.setattr(about.definitions, "get", none)
-    assert dict(about.versions())["Definitions"] == "none"
+    assert dict(about.versions())["Catalog"] == "none"

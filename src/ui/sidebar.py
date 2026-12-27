@@ -187,9 +187,10 @@ class Sidebar(QWidget):
             self.capacity.set_used_fraction(used / total_gb, reserved / total_gb)
             left = free_gb - reserved
             self.lbl_space.setText(f"{left:.1f} GB free of {total_gb:.0f} GB")
+            worth_saying = reserved >= 0.05         # of less it would say 0.0 GB
             self.lbl_reserved.setText(
-                f"{reserved:.1f} GB reserved for downloads" if reserved > 0 else "")
-            self.lbl_reserved.setVisible(reserved > 0)
+                f"{reserved:.1f} GB reserved for downloads" if worth_saying else "")
+            self.lbl_reserved.setVisible(worth_saying)
             self.capacity.show()
         else:
             self.capacity.hide()

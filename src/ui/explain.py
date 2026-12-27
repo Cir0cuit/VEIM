@@ -1,7 +1,7 @@
 """Why a release could not be looked up, for the user."""
 import requests
 
-from src.core.downloader import DownloadError, describe_failure
+from src.core.downloader import CHECK_CONNECTION, DownloadError, describe_failure
 from src.core.recipe_base import ScrapeError
 
 
@@ -16,5 +16,5 @@ def explain_lookup(e: Exception) -> str:
         return describe_failure(e)
     if (isinstance(e, errors.ChunkedEncodingError)
             or isinstance(e, OSError) and not isinstance(e, errors.RequestException)):
-        return "Could not reach the mirror. Check your connection."
+        return f"Could not reach the mirror. {CHECK_CONNECTION}"
     return "Could not read the project's download page."

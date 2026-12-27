@@ -2,6 +2,7 @@
 
 What is downloaded onto it is in transfers.py.
 """
+import contextlib
 import os
 import threading
 import time
@@ -103,6 +104,7 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
         # The drive is not there, or being ejected: nothing on it is read or
         # written, and what is on screen stays as it is.
         self.away = not self.inventory_mgr.present()
+        self.interrupted = False    # it went away while something was downloading
         self._closed = False        # this view is being left; see shutdown()
         self.cards: Dict[str, DistroCard] = {}
         self.download_cards: Dict[str, DownloadingCard] = {}
@@ -252,7 +254,7 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
 
         self.btn_check_all = make_button(CHECK_ALL_TEXT, "ghost", self._handle_check_all)
         self.btn_check_all.setToolTip(
-            with_key("Look for newer releases of all ISOs on this drive", "Ctrl+R"))
+            with_key("Look for newer releases of the ISOs VEIM manages here", "Ctrl+R"))
         header.addWidget(self.btn_check_all)
 
         self.btn_add = make_button("Add Distribution", "primary", self.browse_catalog.emit)
@@ -483,8 +485,15 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
         return reserved_bytes() / (1024 ** 3)
 
     def written_gb(self) -> float:
-        """What the transfers in flight have written so far, in GB."""
-        return sum(t.downloaded_bytes for t in self.active_tasks.values() if t) / (1024 ** 3)
+        """What downloads have written that is no ISO yet, in GB: the running
+        ones, and those that wait to be gone on with."""
+        sizes = {row.leftover.partial.path: row.leftover.partial.size_bytes
+                 for row in self.leftovers.rows.values()}
+        for path in self._spoken_for():
+            with contextlib.suppress(OSError):
+                sizes[path] = os.path.getsize(path)
+        sizes.update((t.part_path, t.downloaded_bytes) for t in self.active_tasks.values() if t)
+        return sum(sizes.values()) / (1024 ** 3)
 
     # ------------------------------------------- the drive coming and going
 
@@ -492,6 +501,7 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
         """The drive is gone, or back again."""
         if away:
             self.away = True
+            self.interrupted = len(self.running_downloads()) > len(self.running_copies())
             self.listing.close()
             self._tidy_later.stop()
             self._stop_all_verifying()
@@ -736,7 +746,9 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
         of Managed_ISOs, the page says it once instead."""
         if path.startswith(f"/{MANAGED_DIRNAME}/") and self._folder_problem():
             return ""
-        return self.inventory_mgr.menu_problem(path)
+        problem = self.inventory_mgr.menu_problem(path)
+        return f"{problem} Add to Boot Menu adds it." if problem and self._can_be_listed(path) \
+            else problem
 
     def _follow_catalog_names(self):
         """Give each row the name the catalog has for its edition now.
@@ -789,8 +801,10 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
             return
         count = len(self.inventory_mgr.items)
         if not count:
-            self.subtitle.setText("The list of this drive could not be read"
-                                  if self.inventory_mgr.unreadable else "Nothing installed yet")
+            self.subtitle.setText(
+                "The list of this drive could not be read" if self.inventory_mgr.unreadable
+                # The page itself says so, when there is nothing else on it.
+                else "" if self.scroll.isHidden() else "Nothing installed yet")
             return
 
         self.subtitle.setText(summary(
@@ -824,15 +838,17 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
         say("menu", f"{problem} What VEIM downloads will not be in the boot menu."
             if problem else "")
         version = definitions.needs_app()
-        say("app", f"Newer download recipes need VEIM {version}. Until it is installed, "
-                   "fixes to them do not arrive here." if version else "",
+        say("app", f"The newest catalog needs VEIM {version}. Until you update VEIM, new "
+                   "distributions and download fixes do not arrive here." if version else "",
             f"Get VEIM {version}", lambda: open_link(app_update.RELEASES_PAGE, self))
 
     def _ask_new_list(self) -> bool:
         return questions.ask(
             self, "Start a new list", "Start a new list of the ISOs on this drive?",
-            "The ISOs stay on the drive. Which of them you chose to leave alone is "
-            "forgotten.\n\nOf those in Managed_ISOs, VEIM adopts the ones it recognises "
+            "The ISOs stay on the drive. What you set for them is forgotten: which to leave "
+            "alone, which to keep at their version, and which versions to skip. Check these "
+            "before you use Update All.\n\n"
+            "Of those in Managed_ISOs, VEIM adopts the ones it recognises "
             "again and moves the others to the drive root, where they still boot. The "
             "unreadable list is kept there as veim_inventory.damaged.json.",
             "Start a New List")

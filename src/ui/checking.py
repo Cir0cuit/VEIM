@@ -81,7 +81,7 @@ class Checking:
         self._offline = offline
         card = self.cards.get(ck)
         if card:
-            card.set_status_result(version, reason)
+            card.set_status_result(version, reason, offline)
             if not card.check_failed:
                 self._remember(card.item.key, card.item.flavor_id, version)
         if ck in self._pending_checks:

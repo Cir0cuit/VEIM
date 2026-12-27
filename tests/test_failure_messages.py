@@ -87,7 +87,7 @@ def test_disk_error_names_the_drive_not_the_network():
 
 def test_the_app_s_own_errors_pass_through_unchanged():
     """These already read well and say something describe_failure cannot."""
-    for exc in (InsufficientSpaceError("Not enough space on drive! Required: 4.2 GB"),
+    for exc in (InsufficientSpaceError("Not enough space on the drive! Required: 4.2 GB"),
                 ChecksumError("checksum mismatch, the file was deleted"),
                 ArchiveError("expected exactly one .iso inside the archive")):
         assert describe_failure(exc, URL) == str(exc)

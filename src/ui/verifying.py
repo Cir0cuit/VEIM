@@ -122,7 +122,6 @@ class Verifying:
         else:
             how, note = (("unchanged", verdicts.UNCHANGED) if verdict.unchanged
                          else ("intact", verdicts.INTACT) if verdict.intact
-                         else ("unknown", verdicts.NONE_PUBLISHED) if verdict.none_published
                          else ("unknown", verdicts.NONE_KNOWN))
             self._verdicts[how] += 1
             manager.set_verified(job.ck, verdict.digest, verdict.published, verdict.size_bytes)

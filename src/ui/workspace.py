@@ -174,14 +174,14 @@ class Workspace(QWidget):
         # as a second selection.
         self._focus_page()
 
-    def _focus_page(self):
-        page = self.stack.currentWidget()
     def focusNextPrevChild(self, forward: bool) -> bool:
         # Every Tab pressed in here comes by.
         if self.stack.currentWidget() is self.library:
             self.library.chain_tabs()
         return super().focusNextPrevChild(forward)
 
+    def _focus_page(self):
+        page = self.stack.currentWidget()
         if page is self.catalog:
             # Arriving to look for something: typing searches.
             self.catalog.search.setFocus()
@@ -268,12 +268,15 @@ class Workspace(QWidget):
 
     def _explain_gone(self):
         path = self.drive_path
-        text = f"Plug {path} back in and VEIM goes on by itself, or choose another drive."
+        text = f"Plug {path} back in and this page goes away by itself, or choose another drive."
         # A mount point left behind as an empty folder is no drive. On Windows
         # a letter counts as mounted whether or not there is anything behind it.
         if os.path.isdir(path) and os.path.ismount(path):
             text = (f"Another drive is at {path} now. Plug the one that was open back in and "
-                    "VEIM goes on by itself, or choose another.")
+                    "this page goes away by itself, or choose another.")
+        if self.library.interrupted:
+            text += (" Downloads that were running are kept. Once it is back, start them again "
+                     "with Try Again.")
         self.gone_panel.set_content("Drive not connected", text, "Change Drive",
                                     self._change_drive)
 
@@ -316,7 +319,7 @@ class Workspace(QWidget):
         quiet = self.library.let_go()
         self.gone_panel.set_content(
             f"Ejecting {self.library.drive_name()}…",
-            "What is still in memory is being written to it, which can take a few minutes. "
+            "Unsaved data is being written to the drive, which can take a few minutes. "
             "Leave it plugged in until VEIM says so.")
         self._show_page()
         self.sidebar.set_ejecting(True)

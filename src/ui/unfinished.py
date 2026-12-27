@@ -15,18 +15,9 @@ from src.core.downloader import DownloadTask, Partial, discard_partial, find_par
 from src.core.inventory import SETTLE_SECONDS
 from src.core.logger import log
 from src.core.recipe_base import is_older
-from src.ui.components import Row, make_button, take_away
+from src.ui.components import Row, amount, make_button, take_away
 from src.ui.download_queue import GONE
 from src.ui.editions import catalog_name, offered
-
-
-def amount(done: int, total: int = 0) -> str:
-    """"3.1 of 4.9 GB", or what has arrived alone when the size is unknown."""
-    gb = 1024 ** 3
-    unit, name, digits = (gb, "GB", 1) if max(done, total) >= gb else (1024 ** 2, "MB", 0)
-    if total <= 0:
-        return f"{done / unit:.{digits}f} {name}"
-    return f"{done / unit:.{digits}f} of {total / unit:.{digits}f} {name}"
 
 
 def percent(done: int, total: int) -> int:

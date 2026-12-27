@@ -43,8 +43,8 @@ class DropPage(QWidget):
         what = "it" if count == 1 else f"{count} files"
         self.panel.set_content(
             f"Drop to copy {what} to {drive}",
-            "An official ISO from the catalog is kept up to date from then on. Anything else "
-            "Ventoy can boot goes on the drive as it is.")
+            "VEIM looks for updates of an official ISO from the catalog. Anything else Ventoy "
+            "can boot goes on the drive as it is.")
         self.setGeometry(self.parentWidget().rect())
         self.raise_()
         self.show()

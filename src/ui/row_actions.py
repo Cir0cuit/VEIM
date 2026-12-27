@@ -47,10 +47,10 @@ class RowActions:
                     menu.addAction(f"Offer {latest} Again", lambda: self._skip(ck, ""))
                 else:
                     menu.addAction(f"Skip {latest}", lambda: self._skip(ck, latest))
-            if item.held:
-                menu.addAction("Update Again", lambda: self._hold(ck, False))
-            else:
-                menu.addAction("Keep This Version", lambda: self._hold(ck, True))
+            keep = menu.addAction("Keep This Version")
+            keep.setCheckable(True)
+            keep.setChecked(item.held)
+            keep.triggered.connect(lambda on: self._hold(ck, on))
 
         menu.addSeparator()
         path = f"/{MANAGED_DIRNAME}/{item.filename}"

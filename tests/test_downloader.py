@@ -124,7 +124,7 @@ def test_bad_checksum_discards_file(served, tmp_path):
     result = _download(url, dest, sha256="0" * 64)
 
     assert result["ok"] is False
-    assert "SHA-256" in result["msg"]
+    assert "does not match the project's checksum" in result["msg"]
     assert not os.path.exists(dest), "corrupt download was left on disk"
     assert not os.path.exists(dest + ".part"), "partial file was not cleaned up"
 
@@ -738,7 +738,7 @@ def test_a_resumed_file_that_fails_its_checksum_starts_over_once(tmp_path):
     part.write_bytes(b"z" * 10_000)
     mirror = Mirror(payload)
     ok, msg, _ = _run(_task(mirror, dest, sha256="0" * 64))
-    assert not ok and "SHA-256" in msg
+    assert not ok and "does not match the project's checksum" in msg
     assert len(mirror.asked) == 2, "once, not for ever"
     assert _left(tmp_path) == ["x.iso"]
 
@@ -1646,7 +1646,7 @@ def test_a_drive_that_is_gone_before_the_start_ends_the_transfer(tmp_path):
     """The thread used to die there, and the row stayed on "Starting…"."""
     dest = tmp_path / "unplugged" / "Managed_ISOs" / "x.iso"
     ok, msg, _ = _run(_task(Mirror(_iso_bytes()), dest))
-    assert not ok and msg.startswith("The drive was disconnected. Plug it back in")
+    assert not ok and msg.startswith("The drive was disconnected. Try again once it is back")
     assert _left(tmp_path) == [], "the folder must not be made on another disk"
     assert _run(_task(Mirror(_iso_bytes()), tmp_path / "Managed_ISOs" / "x.iso"))[0]
 

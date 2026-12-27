@@ -94,7 +94,7 @@ def test_save_list(installed, tmp_path_factory, monkeypatch, told):
     monkeypatch.setattr(type(lib), "_ask_save_path", lambda self: path)
     _menu, action = menu_action(lib, "Save List…")
     action.trigger()
-    assert lib.subtitle.text() == f"List of 2 distributions saved as {path}"
+    assert lib.subtitle.text() == f"List of 2 ISOs saved as {path}"
     assert len(iso_list.read(path)) == 2 and told == []
 
 

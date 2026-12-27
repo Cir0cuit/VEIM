@@ -25,24 +25,27 @@ from src.core.downloader import CopyTask, DownloadTask
 from src.ui.theme import theme_manager
 
 
-def fmt_eta(seconds: int) -> str:
-    """Format a remaining time at a precision the estimate actually supports.
-
-    A multi-gigabyte download is not knowable to the second, so past ten
-    minutes the seconds are dropped rather than churning on every refresh.
-    """
-    if seconds <= 0:
-        return "--"
+def time_left(seconds: Optional[float]) -> str:
+    """"12 min left", "" when it cannot be told. In minutes: a download of
+    gigabytes is not known to the second, and seconds only churn."""
+    if seconds is None:
+        return ""
     if seconds < 60:
-        # Round to 5s so the last minute counts down steadily.
-        return f"{max(5, round(seconds / 5) * 5)}s"
-    mins, secs = divmod(seconds, 60)
-    if mins < 10:
-        return f"{mins}m {secs:02d}s"
-    if mins < 60:
-        return f"{mins}m"
-    hours, mins = divmod(mins, 60)
-    return f"{hours}h {mins:02d}m"
+        return "less than a minute left"
+    minutes = math.ceil(seconds / 60)
+    if minutes < 60:
+        return f"{minutes} min left"
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours} h {minutes} min left" if minutes else f"{hours} h left"
+
+
+def amount(done: int, total: int = 0) -> str:
+    """"3.1 of 4.9 GB", or what has arrived alone when the size is unknown."""
+    gb = 1024 ** 3
+    unit, name, digits = (gb, "GB", 1) if max(done, total) >= gb else (1024 ** 2, "MB", 0)
+    if total <= 0:
+        return f"{done / unit:.{digits}f} {name}"
+    return f"{done / unit:.{digits}f} of {total / unit:.{digits}f} {name}"
 
 
 # What a row says during a phase that names itself only by its code.
@@ -69,8 +72,9 @@ def show_progress(bar: QProgressBar, meta: QLabel, task: DownloadTask,
     A transfer reports progress only while bytes arrive, or with a note when
     it is between attempts - so this always says what is happening, and
     "Starting…" is left to the row before the first report. What cannot be
-    known is said to be unknown: "N/A%" when the server sent no size, rather
-    than no percentage at all, which read as if nothing were downloading.
+    known is said to be unknown: that the server sent no size, rather than no
+    percentage at all, which read as if nothing were downloading. A small
+    window cuts the end off, so what matters least stands there.
 
     Once every byte is here the file is still checked, unpacked or written
     out, which takes minutes on a slow stick. The bar then follows that phase:
@@ -93,22 +97,19 @@ def show_progress(bar: QProgressBar, meta: QLabel, task: DownloadTask,
         meta.setText(text)
         return
 
-    done = task.downloaded_bytes / (1024 ** 2)
+    size = amount(task.downloaded_bytes, task.total_bytes)
     speed = f"{task.speed_mbps:.1f} MB/s" if task.speed_mbps > 0 else ""
     if task.total_bytes > 0:
         pct = int(task.downloaded_bytes / task.total_bytes * 100)
         bar.setRange(0, 100)
         bar.setValue(pct)
-        size = f"{done:.0f} / {task.total_bytes / (1024 ** 2):.0f} MB"
         # The percentage is its own bit: glued to a lead that ends in a version
         # ("Updating to 2026.10.06 45%") it reads as part of the version.
-        bits = [lead, f"{pct}%", speed, size,
-                f"{fmt_eta(task.eta_seconds)} left" if task.eta_seconds > 0 else ""]
+        bits = [lead, f"{pct}%", time_left(task.eta_seconds or None), size, speed]
     else:
         # Unknown total: an indeterminate bar rather than a fake 0%.
         bar.setRange(0, 0)
-        size = f"{done:.0f} MB"
-        bits = [lead, "N/A%", speed, size]
+        bits = [lead, size, speed, "size unknown"]
     note = task.note or ("Waiting for the mirror…" if is_stalled(task) else "")
     if note:
         # Between attempts: what is being waited for, not a speed of 0.
@@ -1060,7 +1061,6 @@ def show_file(path: str, parent=None) -> bool:
     return False
 
 
-def restyle(widget: QWidget, name: str):
 # What a row is at when its Cancel button is pressed: (its label, its look,
 # what it does). Red is what deletes something.
 WAITING = ("Cancel", "quiet", "Take it out of the line")
@@ -1079,6 +1079,7 @@ def call_off(button: QPushButton, at: tuple):
     set_button_kind(button, kind)
 
 
+def restyle(widget: QWidget, name: str):
     """Give a widget that already exists a new objectName, and its styling.
 
     Re-polishing is the part that matters: a widget the stylesheet has already
@@ -1205,6 +1206,11 @@ class Row(QFrame):
         opens one of its own for a moment, which takes the keyboard away."""
         self.actions.addWidget(widget, 0, Qt.AlignmentFlag.AlignVCenter)
 
+    def buttons(self) -> List[QWidget]:
+        """What there is to press, in the order it stands in."""
+        widgets = [self.actions.itemAt(i).widget() for i in range(self.actions.count())]
+        return [w for w in widgets if w.focusPolicy() != Qt.FocusPolicy.NoFocus]
+
     # -- accessible names -------------------------------------------------
 
     def subject(self) -> str:
@@ -1224,8 +1230,3 @@ class Row(QFrame):
         super().showEvent(event)
         # Controls added after the title was set.
         self.name_controls()
-    def buttons(self) -> List[QWidget]:
-        """What there is to press, in the order it stands in."""
-        widgets = [self.actions.itemAt(i).widget() for i in range(self.actions.count())]
-        return [w for w in widgets if w.focusPolicy() != Qt.FocusPolicy.NoFocus]
-

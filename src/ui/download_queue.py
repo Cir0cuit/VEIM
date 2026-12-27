@@ -5,14 +5,13 @@ progress outside the rows - the sidebar, the window's title, the taskbar -
 only listens. Nothing in here touches the drive or the network.
 """
 import contextlib
-import math
 from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
 from src.core import settings
-from src.core.downloader import DownloadTask
+from src.core.downloader import CopyTask, DownloadTask
 from src.ui.components import is_stalled
 
 # How many run at once. More share the same link and the same stick, and hours
@@ -45,20 +44,6 @@ def ordinal(n: int) -> str:
 def waiting_text(position: int) -> str:
     """What the row of the `position`th in line says."""
     return "Waiting, next in line" if position == 1 else f"Waiting, {ordinal(position)} in line"
-
-
-def time_left(seconds: Optional[float]) -> str:
-    """"12 min left", "" when it cannot be told. In minutes: how large the ones
-    still waiting are is an estimate."""
-    if seconds is None:
-        return ""
-    if seconds < 60:
-        return "less than a minute left"
-    minutes = math.ceil(seconds / 60)
-    if minutes < 60:
-        return f"{minutes} min left"
-    hours, minutes = divmod(minutes, 60)
-    return f"{hours} h {minutes} min left" if minutes else f"{hours} h left"
 
 
 @dataclass
@@ -209,6 +194,12 @@ class DownloadQueue(QObject):
 
     def is_unattended(self, ck: str) -> bool:
         return ck in self._entries and self._entries[ck].unattended
+
+    @property
+    def only_copies(self) -> bool:
+        """Whether all that runs is brought in from this computer."""
+        tasks = [e.task for e in self._in(RUNNING)]
+        return bool(tasks) and all(isinstance(task, CopyTask) for task in tasks)
 
     @property
     def total(self) -> int:

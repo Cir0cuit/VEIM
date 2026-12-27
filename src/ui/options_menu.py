@@ -25,7 +25,7 @@ class OptionsButton(QPushButton):
 
     def _build_menu(self):
         menu = QMenu(self)
-        self.act_check = menu.addAction("Check When a Drive Opens")
+        self.act_check = menu.addAction("Check for Updates When a Drive Opens")
         self.act_check.setCheckable(True)
         self.act_check.triggered.connect(lambda on: settings.set("check_on_open", bool(on)))
 

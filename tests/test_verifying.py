@@ -110,9 +110,9 @@ def test_the_checksum_of_an_archive_is_not_the_images(installed, qapp):
 
 def test_the_first_reading_is_what_the_next_is_compared_with(installed, qapp, tmp_path,
                                                              monkeypatch):
-    monkeypatch.setattr(verifier, "look_up", lambda job: Verdict(none_published=True))
+    monkeypatch.setattr(verifier, "look_up", lambda job: Verdict())
     card = verify(installed, qapp, ARCH)
-    assert "No checksum published; recorded for next time" in card.meta.text()
+    assert "No checksum to compare it with; recorded for next time" in card.meta.text()
 
     card = verify(installed, qapp, ARCH)
     assert "Unchanged since it was first read" in card.meta.text()
@@ -190,7 +190,7 @@ def test_the_catalog_is_believed_only_about_this_very_file():
     assert look_up(_job(info, version="43")) == Verdict()
     assert look_up(_job(info, filename="y.iso")) == Verdict()
     assert look_up(_job(ScrapeError("x", "no page"))) == Verdict()
-    assert look_up(_job(DownloadInfo("44", "u", "", "x.iso"))) == Verdict(none_published=True)
+    assert look_up(_job(DownloadInfo("44", "u", "", "x.iso"))) == Verdict()
     zipped = DownloadInfo("44", "u", DIGEST, "x.iso", archive="zip")
     assert look_up(_job(zipped)) == Verdict(), "there is one, only not of the image"
 
@@ -327,9 +327,9 @@ def test_cancel_works_on_a_row_the_reading_has_lost(installed):
 def test_the_end_of_many_says_what_is_wrong():
     assert verdicts.of_many({"intact": 1}) == "1 ISO verified, all intact"
     assert verdicts.of_many({"intact": 1, "unchanged": 1}) == (
-        "2 ISOs verified  ·  1 intact  ·  1 unchanged")
+        "2 ISOs read back  ·  1 intact  ·  1 unchanged")
     assert verdicts.of_many({"intact": 9, "damaged": 2, "unknown": 1}) == (
-        "12 ISOs verified  ·  2 damaged  ·  9 intact  ·  1 without a checksum to compare with")
+        "12 ISOs read back  ·  2 damaged  ·  9 intact  ·  1 without a checksum to compare with")
 
 
 def test_all_of_it_can_be_stopped(installed, qapp, gate):
@@ -545,9 +545,9 @@ def test_a_newer_release_is_offered_as_the_update_it_is(installed):
 
 @pytest.mark.parametrize("values, says", [
     (dict(sha256=DIGEST), "Verified with the project's checksum when it was downloaded."),
-    (dict(sha256=""), "The project published no checksum"),
+    (dict(sha256=""), "VEIM had no checksum for it"),
     (dict(sha256=DIGEST, verified_at="2026-12-05 10:00:00"), "on 5 December 2026: intact."),
-    (dict(digest=DIGEST, verified_at="2026-12-05 10:00:00"), "No published checksum is known"),
+    (dict(digest=DIGEST, verified_at="2026-12-05 10:00:00"), "VEIM has no published checksum for it"),
     (dict(url="", sha256=""), ""), (dict(verified_at="nonsense"), ""),
     (dict(damaged=True), "Download it again")])
 def test_the_tooltip_says_how_sure_that_is(installed, values, says):

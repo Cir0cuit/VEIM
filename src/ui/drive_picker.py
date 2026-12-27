@@ -27,6 +27,7 @@ from src.ui import workers
 from src.ui.components import (
     CapacityBar, ElidingLabel, EmptyState, Pill, make_button, open_link, restyle
 )
+from src.ui.options_menu import OptionsButton
 from src.ui.theme import ThemeButton
 from src.ui.update_button import UpdateCheckButton
 
@@ -347,6 +348,8 @@ class DrivePickerView(QWidget):
         self.btn_update = UpdateCheckButton()
         topbar.addWidget(self.btn_update)
         topbar.addWidget(ThemeButton())
+        # The log and the way to report a problem, when no drive opens at all.
+        topbar.addWidget(OptionsButton())
         root.addLayout(topbar)
 
         # One width, so cards neither stretch across a wide window nor change
