@@ -148,15 +148,15 @@ computer VEIM itself runs on.
 
 | Category | Distributions |
 |---|---|
-| **Beginner Friendly** | elementary OS, FydeOS, Linux Lite, Linux Mint, Pop!_OS, TUXEDO OS, Ubuntu, Zorin OS |
-| **General Purpose** | Debian, Fedora, Fedora Atomic Desktops, Fedora Labs, Fedora Spins, KDE Neon, Mageia, MX Linux, openSUSE |
-| **Rolling Release** | Arch Linux, Artix Linux, EndeavourOS, Manjaro, Omarchy |
+| **Beginner Friendly** | elementary OS, FydeOS, Linux Lite, Linux Mint, Pop!_OS, TUXEDO OS, Ubuntu, Ubuntu LTS, Zorin OS |
+| **General Purpose** | Debian, Fedora, Fedora Atomic Desktops, Fedora Labs, Fedora Spins, KDE Neon, Mageia, MX Linux, openSUSE Leap, openSUSE Tumbleweed |
+| **Rolling Release** | Arch Linux, Artix Linux, Artix Linux (dinit, runit, s6), EndeavourOS, Manjaro, Omarchy |
 | **Enthusiast** | Devuan, Gentoo, NixOS, Slackware, Void Linux |
 | **Gaming & Performance** | Bazzite, CachyOS, Garuda Linux, Nobara Project, PikaOS |
 | **Security & Privacy** | CAINE, HackerOS, Kali Linux, Parrot OS, Qubes OS, Tails |
 | **Server & Enterprise** | AlmaLinux OS, CentOS Stream, FreeBSD, IPFire, openEuler, Oracle Linux, Proxmox, Rocky Linux, Talos Linux, XCP-ng |
 | **Rescue & Diagnostics** | Clonezilla, GParted Live, Grml, hrmpf, Memtest86+, netboot.xyz, Rescuezilla, ShredOS, Super GRUB2 Disk, SystemRescue |
-| **Lightweight** | Alpine Linux, antiX, Puppy Linux, Q4OS, SparkyLinux, Tiny Core Linux |
+| **Lightweight** | Alpine Linux, antiX, Puppy Linux, Q4OS, SparkyLinux, SparkyLinux Rolling, Tiny Core Linux |
 
 <details>
 <summary>Every edition, by entry</summary>
@@ -164,37 +164,40 @@ computer VEIM itself runs on.
 **Beginner Friendly**
 
 - **elementary OS** — Standard 64-bit Edition
-- **FydeOS** — Intel Modern (6th - 14th Gen), AMD Graphics & APUs, Intel Slim (Celeron & Pentium)
+- **FydeOS** — Intel Modern (6th - 14th Gen), AMD Graphics & APUs, Intel Slim (Celeron & Pentium), Surface Go, Surface Go 2, Surface Go 3, Surface Go 4, Surface Pro 4, Surface Pro 5, Surface Pro 6, Surface Pro 7, Surface Pro 7+, Surface Pro 8
 - **Linux Lite** — 64-bit (Xfce)
-- **Linux Mint** — Cinnamon, MATE, Xfce
+- **Linux Mint** — Cinnamon, MATE, Xfce, LMDE (Debian Edition)
 - **Pop!_OS** — Standard (Intel / AMD), NVIDIA Edition
 - **TUXEDO OS** — Standard Edition (KDE Plasma)
-- **Ubuntu** — Ubuntu Desktop, Ubuntu Server, Kubuntu, Xubuntu, Lubuntu, Ubuntu MATE, Ubuntu Budgie, Ubuntu Cinnamon, Ubuntu Unity, Ubuntu Studio, Edubuntu, Ubuntu Kylin
-- **Zorin OS** — Core Edition, Education Edition
+- **Ubuntu** — Ubuntu Desktop, Ubuntu Server, Kubuntu, Xubuntu, Lubuntu, Ubuntu MATE, Ubuntu Budgie, Ubuntu Cinnamon, Ubuntu Unity, Ubuntu Studio, Edubuntu, Ubuntu Kylin, Xubuntu Minimal
+- **Ubuntu LTS** — Ubuntu Desktop LTS, Ubuntu Server LTS, Kubuntu LTS, Xubuntu LTS, Xubuntu Minimal LTS, Lubuntu LTS, Ubuntu Budgie LTS, Ubuntu Cinnamon LTS, Ubuntu Unity LTS, Ubuntu Studio LTS, Edubuntu LTS, Ubuntu Kylin LTS
+- **Zorin OS** — Core Edition, Education Edition, Lite
 
 **General Purpose**
 
-- **Debian** — Net Install, Live GNOME, Live KDE Plasma, Live Xfce, Live Cinnamon, Live MATE, Live LXQt, Live LXDE, Live Standard (Console)
-- **Fedora** — Workstation (GNOME), KDE Plasma Desktop, Server (DVD), Server (Net Install), IoT, Everything (Net Install)
+- **Debian** — Net Install, Live GNOME, Live KDE Plasma, Live Xfce, Live Cinnamon, Live MATE, Live LXQt, Live LXDE, Live Standard (Console), DVD-1 (offline installer), Debian Edu netinst, Live Debian Junior
+- **Fedora** — Workstation (GNOME), KDE Plasma Desktop, Server (DVD), Server (Net Install), IoT, Everything (Net Install), IoT Simplified Provisioner
 - **Fedora Atomic Desktops** — Silverblue (GNOME), Kinoite (KDE Plasma), Sway Atomic, Budgie Atomic, COSMIC Atomic
 - **Fedora Labs** — Astronomy, Design Suite, Games, Jam, Python Classroom, Robotics Suite, Scientific, Security Lab
 - **Fedora Spins** — Xfce, Cinnamon, Budgie, COSMIC, MATE-Compiz, LXQt, LXDE, i3, Sway, Miracle, KDE Plasma Mobile, Sugar on a Stick
-- **KDE Neon** — User Edition
-- **Mageia** — Classic Installer (DVD), Live Edition (KDE Plasma), Live Edition (GNOME), Live Edition (Xfce)
+- **KDE Neon** — User Edition, Mobile Edition
+- **Mageia** — Classic Installer (DVD), Live Edition (KDE Plasma), Live Edition (GNOME), Live Edition (Xfce), Network installer
 - **MX Linux** — Xfce, Xfce AHS, KDE Plasma, Fluxbox
-- **openSUSE** — Tumbleweed (DVD), Tumbleweed Live (KDE Plasma), Tumbleweed Live (GNOME), Tumbleweed (Net Install), Leap (DVD), Leap (Net Install)
+- **openSUSE Leap** — Leap (DVD), Leap (Net Install), Leap OEM self-install (KDE), Leap OEM self-install (GNOME), Leap Immutable (self-install)
+- **openSUSE Tumbleweed** — Tumbleweed (DVD), Tumbleweed Live (KDE Plasma), Tumbleweed Live (GNOME), Tumbleweed (Net Install), Tumbleweed Live (Xfce), Tumbleweed Rescue CD, MicroOS, Tumbleweed OEM self-install (KDE), Tumbleweed OEM self-install (GNOME)
 
 **Rolling Release**
 
-- **Arch Linux** — Standard ISO
-- **Artix Linux** — KDE Plasma (OpenRC), Xfce Edition (OpenRC), Base Edition (OpenRC), Base Edition (Runit), Cinnamon Edition (OpenRC), MATE Edition (OpenRC)
+- **Arch Linux** — Standard ISO, iPXE netboot (UEFI)
+- **Artix Linux** — KDE Plasma (OpenRC), Xfce Edition (OpenRC), Base Edition (OpenRC), Cinnamon Edition (OpenRC), MATE Edition (OpenRC), LXQt Edition (OpenRC), LXDE Edition (OpenRC), Community GTK (OpenRC), Community Qt (OpenRC)
+- **Artix Linux (dinit, runit, s6)** — Base Edition (runit), Base Edition (dinit), KDE Plasma (dinit), Xfce Edition (dinit), Cinnamon Edition (dinit), MATE Edition (dinit), LXQt Edition (dinit), LXDE Edition (dinit), Base Edition (s6)
 - **EndeavourOS** — Standard
-- **Manjaro** — KDE Plasma, GNOME, Xfce
+- **Manjaro** — KDE Plasma, GNOME, Xfce, KDE Plasma Minimal, GNOME Minimal, Xfce Minimal
 - **Omarchy** — Standard
 
 **Enthusiast**
 
-- **Devuan** — Desktop Live, Net Install, Server
+- **Devuan** — Desktop Live, Net Install, Server, Minimal Live, Desktop (offline installer)
 - **Gentoo** — Minimal Install CD, LiveGUI
 - **NixOS** — Graphical Live Installer (GNOME), Minimal Console Edition
 - **Slackware** — Install DVD (64-bit)
@@ -204,29 +207,29 @@ computer VEIM itself runs on.
 
 - **Bazzite** — Desktop Edition (KDE Plasma), Desktop Edition (GNOME), Handheld Edition (Steam Deck / Ally), Handheld Edition (GNOME), NVIDIA Desktop (KDE Plasma), NVIDIA Open Desktop (KDE Plasma), NVIDIA Desktop (GNOME), NVIDIA Open Desktop (GNOME)
 - **CachyOS** — Desktop Edition, Handheld Edition
-- **Garuda Linux** — Dr460nized (KDE), Dr460nized Gaming Edition, GNOME Edition, KDE Lite, Xfce Edition, Cinnamon Edition, Mokka (KDE), Hyprland Edition, Sway Edition, i3 Edition
-- **Nobara Project** — Official (GNOME), KDE Plasma, GNOME, Steam HTPC, Steam Handheld
-- **PikaOS** — KDE Plasma, GNOME, Hyprland, COSMIC, Niri, KDE Plasma (NVIDIA), GNOME (NVIDIA)
+- **Garuda Linux** — Dr460nized (KDE), Dr460nized Gaming Edition, GNOME Edition, KDE Lite, Xfce Edition, Cinnamon Edition, Mokka (KDE), Hyprland Edition, Sway Edition, i3 Edition, COSMIC
+- **Nobara Project** — Desktop (KDE Plasma, Tessel or GNOME), Steam HTPC, Steam Handheld
+- **PikaOS** — KDE Plasma, GNOME, Hyprland, COSMIC, Niri, KDE Plasma (NVIDIA), GNOME (NVIDIA), NVIDIA COSMIC, NVIDIA Hyprland, NVIDIA Niri
 
 **Security & Privacy**
 
 - **CAINE** — Live 64-bit
-- **HackerOS** — LTS Edition, Official Edition, Cybersecurity Edition, Gaming Edition
+- **HackerOS** — LTS Edition, Official Edition, Cybersecurity Edition, Gaming Edition, Official: GNOME, Official: Xfce, NVIDIA
 - **Kali Linux** — Installer, Net Install, Kali Purple
-- **Parrot OS** — Security Edition, Home Edition
+- **Parrot OS** — Security Edition, Home Edition, Hack The Box Edition, Hyprland, LXQt, MATE
 - **Qubes OS** — Installer
 - **Tails** — Standard ISO
 
 **Server & Enterprise**
 
-- **AlmaLinux OS** — Minimal Install, Full DVD, Boot (Net Install)
-- **CentOS Stream** — DVD, Boot
+- **AlmaLinux OS** — Minimal Install, Full DVD, Boot (Net Install), Live GNOME, Live KDE, DVD (x86_64_v2), Minimal (x86_64_v2), Boot (x86_64_v2)
+- **CentOS Stream** — DVD, Boot, GNOME Live, KDE Live, MAX Live, MIN Live
 - **FreeBSD** — Installer (disc1), Installer with packages (dvd1), Net Install (bootonly)
 - **IPFire** — Installer x86_64
-- **openEuler** — LTS (DVD), LTS (Net Install), Innovation (DVD), Innovation (Net Install)
+- **openEuler** — LTS (DVD), LTS (Net Install), Innovation (DVD), Innovation (Net Install), DevStation, Edge (LTS), Embedded (UEFI)
 - **Oracle Linux** — Full DVD, Boot
 - **Proxmox** — Virtual Environment, Backup Server, Mail Gateway, Datacenter Manager
-- **Rocky Linux** — DVD, Minimal, Boot
+- **Rocky Linux** — DVD, Minimal, Boot, Live Workstation, Live Workstation Lite, Live KDE
 - **Talos Linux** — Bare metal (amd64)
 - **XCP-ng** — Installer, Net Install
 
@@ -237,19 +240,20 @@ computer VEIM itself runs on.
 - **Grml** — Full, Small
 - **hrmpf** — x86_64
 - **Memtest86+** — 64-bit, 64-bit (GRUB)
-- **netboot.xyz** — Standard ISO, Secure Boot ISO, UEFI (.efi), UEFI SNP (.efi), ARM64 UEFI (.efi)
+- **netboot.xyz** — Standard ISO, Secure Boot ISO, UEFI (.efi), UEFI SNP (.efi), ARM64 UEFI (.efi), Secure Boot ARM64 ISO, Legacy ISO (no USB NIC drivers)
 - **Rescuezilla** — Standard 64-bit
-- **ShredOS** — Standard x86-64
-- **Super GRUB2 Disk** — Hybrid (BIOS and UEFI), 64-bit UEFI, Legacy BIOS, 32-bit UEFI
+- **ShredOS** — Standard x86-64, Lite x86-64
+- **Super GRUB2 Disk** — Hybrid (BIOS and UEFI), 64-bit UEFI, Legacy BIOS, 32-bit UEFI, Multiarch USB image (Secure Boot)
 - **SystemRescue** — Live AMD64
 
 **Lightweight**
 
 - **Alpine Linux** — Standard x86_64, Extended x86_64, Virtual x86_64, Xen x86_64
 - **antiX** — Full, Core
-- **Puppy Linux** — BookwormPup64, FossaPup64, TrixiePup64
+- **Puppy Linux** — BookwormPup64, FossaPup64, TrixiePup64, ResolutePup64 (Ubuntu 26.04), S15Pup64 (Slackware 15), VoidPup64, TrixiePup64 Retro (X11)
 - **Q4OS** — KDE Plasma Live, Trinity Live, Install CD
-- **SparkyLinux** — Xfce Edition, KDE Plasma Edition, LXQt Edition, MATE Edition, MinimalGUI (Openbox), MinimalCLI, Rolling: Xfce, Rolling: KDE Plasma, Rolling: LXQt, Rolling: MATE, Rolling: MinimalGUI, Rolling: MinimalCLI, Rolling: GameOver, Rolling: Multimedia, Rolling: Rescue
+- **SparkyLinux** — Xfce Edition, KDE Plasma Edition, LXQt Edition, MATE Edition, MinimalGUI (Openbox), MinimalCLI
+- **SparkyLinux Rolling** — Xfce, KDE Plasma, LXQt, MATE, MinimalGUI (Openbox), MinimalCLI, GameOver, Multimedia, Rescue, MinimalGUI (Labwc)
 - **Tiny Core Linux** — CorePlus (x86), TinyCore (x86), CorePure64 (x86_64), TinyCorePure64 (x86_64), Core (x86)
 
 </details>

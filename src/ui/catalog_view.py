@@ -53,7 +53,7 @@ class ReleaseLookup(QObject):
     """Finds out what an edition's current release is, one at a time.
 
     Only when asked: each answer costs requests to the project's servers, and
-    asking for all 64 rows to fill in a line nobody reads would be rude.
+    asking for every row to fill in a line nobody reads would be rude.
     """
 
     KEEP_SECONDS = 600
@@ -167,7 +167,7 @@ class CatalogRow(Row):
             self.combo.activated.connect(self._on_picked)
             self.add_action(self.combo)
 
-        # What you already have should stand out in a list of 64.
+        # What you already have should stand out in a long list.
         self.badge = QLabel("Installed")
         self.badge.setObjectName("installedBadge")
         self.badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
