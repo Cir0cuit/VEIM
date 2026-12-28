@@ -20,6 +20,7 @@ import os
 import sys
 import tempfile
 import shutil
+import subprocess
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if BASE_DIR not in sys.path:
@@ -37,6 +38,7 @@ from src.core.branding import load_fonts
 from src.core.downloader import DownloadTask
 from src.core.drive import DriveDetector, DriveInfo
 from src.core.inventory import InventoryManager
+from src.ui import questions  # noqa: E402
 from src.ui.adopt_dialog import AdoptDialog
 from src.ui.app import VEIMMainWindow
 from src.ui.dashboard import DashboardView
@@ -91,6 +93,17 @@ def make_task(total_mb: int, fraction: float, speed: float, eta: int) -> Downloa
     return task
 
 
+def make_hollow(path: str, size: int):
+    """A file of that size with nothing in it: Python's truncate() writes every
+    byte of it on Windows, gigabytes for each picture."""
+    open(path, "wb").close()
+    if sys.platform == "win32":
+        subprocess.run(["fsutil", "sparse", "setflag", path], check=True, capture_output=True)
+    with open(path, "r+b") as handle:
+        handle.seek(size - 1)
+        handle.write(b"\0")
+
+
 def build(app, theme: str, page: str):
     theme_manager.set_theme(theme)
 
@@ -105,8 +118,7 @@ def build(app, theme: str, page: str):
     for filename, size in LOOSE:
         path = os.path.join(workdir, *filename.split("/"))
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "wb") as handle:
-            handle.truncate(size)
+        make_hollow(path, size)
 
     # Downloads must never actually start while capturing, and the report of
     # sorting out Managed_ISOs is a modal box that would stop the script.
@@ -215,6 +227,9 @@ def main() -> int:
     app = QApplication.instance() or QApplication(sys.argv)
     app.setStyle("Fusion")
     load_fonts()
+
+    # Closing a window with a download on it asks first, and nobody is there.
+    questions.ask = lambda *args, **kwargs: True
 
     # The library in every theme, named after it: theme-dark-modern.png.
     shots = [
