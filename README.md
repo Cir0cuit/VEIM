@@ -15,7 +15,7 @@ USB drive, and keep every one of them up to date — all from one window.
 [![Latest release](https://img.shields.io/github/v/release/Cir0cuit/VEIM)](https://github.com/Cir0cuit/VEIM/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/Cir0cuit/VEIM/total)](https://github.com/Cir0cuit/VEIM/releases)
 
-[**Download**](https://github.com/Cir0cuit/VEIM/releases/latest) · 68 distributions and tools · 315 editions
+[**Download**](https://github.com/Cir0cuit/VEIM/releases/latest) · 68 distributions and tools · 402 editions
 
 Project page: https://cir0cuit.dev/veim
 
@@ -27,8 +27,8 @@ Project page: https://cir0cuit.dev/veim
 
 ## What VEIM does
 
-**Builds your drive.** Browse a catalog of 68 distributions and tools — 315
-editions between them — and download any of them straight onto the drive. No
+**Builds your drive.** Browse a catalog of 68 distributions and tools — 402
+editions between them, 89 for ARM64 — and download any of them straight onto the drive. No
 download pages, no mirror lists, no copying files around afterwards.
 
 **Keeps it current.** One click checks every ISO VEIM manages against the
@@ -122,20 +122,23 @@ That's the whole workflow. The rest of this page is detail.
 
 </div>
 
-68 distributions and tools, 315 editions, in nine categories: Beginner
+68 distributions and tools, 402 editions, in nine categories: Beginner
 Friendly, General Purpose, Rolling Release, Enthusiast, Gaming & Performance,
 Security & Privacy, Server & Enterprise, Rescue & Diagnostics, and Lightweight.
-Unless an edition says otherwise, the images are for x86-64 PCs, whatever
-computer VEIM itself runs on.
 
+- **x86-64 or ARM64.** The selector beside the search field chooses the
+  processor of the computer the ISO is for, and the catalog lists what there is
+  for it. It starts with the one VEIM runs on (x86-64 on a Mac) and remembers
+  your choice. An ARM64 image is marked **(ARM64)** in the library and in the
+  boot menu; it needs an ARM64 computer with UEFI firmware, which most
+  single-board computers and Macs do not have.
 - **Search** matches names, descriptions and edition names, in any order:
   `fedora kde`, `mint xfce`, `net install`. A row found by an edition's name has
-  that edition selected.
+  that edition selected. When only the other processor has a match, it says so.
 - **One row per project.** The editions are in a selector on the row —
-  Ubuntu's twelve flavors, Debian's nine images, Proxmox's four products —
-  instead of cluttering the list. Fedora has thirty-one images, so it gets four
-  entries, split the way fedoraproject.org splits them: Editions, Atomic
-  Desktops, Spins and Labs.
+  Ubuntu's flavors, Debian's live images, Proxmox's products — instead of
+  cluttering the list. Fedora has so many that it gets four entries, split the
+  way fedoraproject.org splits them: Editions, Atomic Desktops, Spins and Labs.
 - **Click a row** to look up the selected edition's current version and size,
   and whether it fits on the drive.
 - **Download** starts right there and shows progress on the row, so you can
@@ -163,28 +166,28 @@ computer VEIM itself runs on.
 
 **Beginner Friendly**
 
-- **elementary OS** — Standard 64-bit Edition
+- **elementary OS** — Standard 64-bit Edition · ARM64: Standard Edition
 - **FydeOS** — Intel Modern (6th - 14th Gen), AMD Graphics & APUs, Intel Slim (Celeron & Pentium), Surface Go, Surface Go 2, Surface Go 3, Surface Go 4, Surface Pro 4, Surface Pro 5, Surface Pro 6, Surface Pro 7, Surface Pro 7+, Surface Pro 8
 - **Linux Lite** — 64-bit (Xfce)
 - **Linux Mint** — Cinnamon, MATE, Xfce, LMDE (Debian Edition)
-- **Pop!_OS** — Standard (Intel / AMD), NVIDIA Edition
+- **Pop!_OS** — Standard (Intel / AMD), NVIDIA Edition · ARM64: Standard, NVIDIA Edition
 - **TUXEDO OS** — Standard Edition (KDE Plasma)
-- **Ubuntu** — Ubuntu Desktop, Ubuntu Server, Kubuntu, Xubuntu, Lubuntu, Ubuntu MATE, Ubuntu Budgie, Ubuntu Cinnamon, Ubuntu Unity, Ubuntu Studio, Edubuntu, Ubuntu Kylin, Xubuntu Minimal
-- **Ubuntu LTS** — Ubuntu Desktop LTS, Ubuntu Server LTS, Kubuntu LTS, Xubuntu LTS, Xubuntu Minimal LTS, Lubuntu LTS, Ubuntu Budgie LTS, Ubuntu Cinnamon LTS, Ubuntu Unity LTS, Ubuntu Studio LTS, Edubuntu LTS, Ubuntu Kylin LTS
+- **Ubuntu** — Ubuntu Desktop, Ubuntu Server, Kubuntu, Xubuntu, Lubuntu, Ubuntu MATE, Ubuntu Budgie, Ubuntu Cinnamon, Ubuntu Unity, Ubuntu Studio, Edubuntu, Ubuntu Kylin, Xubuntu Minimal · ARM64: Ubuntu Desktop, Ubuntu Server
+- **Ubuntu LTS** — Ubuntu Desktop LTS, Ubuntu Server LTS, Kubuntu LTS, Xubuntu LTS, Xubuntu Minimal LTS, Lubuntu LTS, Ubuntu Budgie LTS, Ubuntu Cinnamon LTS, Ubuntu Unity LTS, Ubuntu Studio LTS, Edubuntu LTS, Ubuntu Kylin LTS · ARM64: Ubuntu Desktop LTS, Ubuntu Server LTS
 - **Zorin OS** — Core Edition, Education Edition, Lite
 
 **General Purpose**
 
-- **Debian** — Net Install, Live GNOME, Live KDE Plasma, Live Xfce, Live Cinnamon, Live MATE, Live LXQt, Live LXDE, Live Standard (Console), DVD-1 (offline installer), Debian Edu netinst, Live Debian Junior
-- **Fedora** — Workstation (GNOME), KDE Plasma Desktop, Server (DVD), Server (Net Install), IoT, Everything (Net Install), IoT Simplified Provisioner
-- **Fedora Atomic Desktops** — Silverblue (GNOME), Kinoite (KDE Plasma), Sway Atomic, Budgie Atomic, COSMIC Atomic
-- **Fedora Labs** — Astronomy, Design Suite, Games, Jam, Python Classroom, Robotics Suite, Scientific, Security Lab
-- **Fedora Spins** — Xfce, Cinnamon, Budgie, COSMIC, MATE-Compiz, LXQt, LXDE, i3, Sway, Miracle, KDE Plasma Mobile, Sugar on a Stick
+- **Debian** — Net Install, Live GNOME, Live KDE Plasma, Live Xfce, Live Cinnamon, Live MATE, Live LXQt, Live LXDE, Live Standard (Console), DVD-1 (offline installer), Debian Edu netinst, Live Debian Junior · ARM64: Net Install, DVD-1 (offline installer)
+- **Fedora** — Workstation (GNOME), KDE Plasma Desktop, Server (DVD), Server (Net Install), IoT, Everything (Net Install), IoT Simplified Provisioner · also for ARM64
+- **Fedora Atomic Desktops** — Silverblue (GNOME), Kinoite (KDE Plasma), Sway Atomic, Budgie Atomic, COSMIC Atomic · ARM64: Silverblue (GNOME), Kinoite (KDE Plasma), COSMIC Atomic
+- **Fedora Labs** — Astronomy, Design Suite, Games, Jam, Python Classroom, Robotics Suite, Scientific, Security Lab · ARM64: Python Classroom, Scientific
+- **Fedora Spins** — Xfce, Cinnamon, Budgie, COSMIC, MATE-Compiz, LXQt, LXDE, i3, Sway, Miracle, KDE Plasma Mobile, Sugar on a Stick · ARM64: Xfce, COSMIC, LXQt, i3, Miracle, KDE Plasma Mobile, Sugar on a Stick
 - **KDE Neon** — User Edition, Mobile Edition
 - **Mageia** — Classic Installer (DVD), Live Edition (KDE Plasma), Live Edition (GNOME), Live Edition (Xfce), Network installer
 - **MX Linux** — Xfce, Xfce AHS, KDE Plasma, Fluxbox
-- **openSUSE Leap** — Leap (DVD), Leap (Net Install), Leap OEM self-install (KDE), Leap OEM self-install (GNOME), Leap Immutable (self-install)
-- **openSUSE Tumbleweed** — Tumbleweed (DVD), Tumbleweed Live (KDE Plasma), Tumbleweed Live (GNOME), Tumbleweed (Net Install), Tumbleweed Live (Xfce), Tumbleweed Rescue CD, MicroOS, Tumbleweed OEM self-install (KDE), Tumbleweed OEM self-install (GNOME)
+- **openSUSE Leap** — Leap (DVD), Leap (Net Install), Leap OEM self-install (KDE), Leap OEM self-install (GNOME), Leap Immutable (self-install) · ARM64: Leap (DVD), Leap (Net Install), Leap Immutable (self-install)
+- **openSUSE Tumbleweed** — Tumbleweed (DVD), Tumbleweed Live (KDE Plasma), Tumbleweed Live (GNOME), Tumbleweed (Net Install), Tumbleweed Live (Xfce), Tumbleweed Rescue CD, MicroOS, Tumbleweed OEM self-install (KDE), Tumbleweed OEM self-install (GNOME) · ARM64: Tumbleweed (DVD), Tumbleweed Live (KDE Plasma), Tumbleweed Live (GNOME), Tumbleweed (Net Install), Tumbleweed Live (Xfce), Tumbleweed Rescue CD, MicroOS
 
 **Rolling Release**
 
@@ -193,15 +196,15 @@ computer VEIM itself runs on.
 - **Artix Linux (dinit, runit, s6)** — Base Edition (runit), Base Edition (dinit), KDE Plasma (dinit), Xfce Edition (dinit), Cinnamon Edition (dinit), MATE Edition (dinit), LXQt Edition (dinit), LXDE Edition (dinit), Base Edition (s6)
 - **EndeavourOS** — Standard
 - **Manjaro** — KDE Plasma, GNOME, Xfce, KDE Plasma Minimal, GNOME Minimal, Xfce Minimal
-- **Omarchy** — Standard
+- **Omarchy** — Standard · also for ARM64
 
 **Enthusiast**
 
-- **Devuan** — Desktop Live, Net Install, Server, Minimal Live, Desktop (offline installer)
-- **Gentoo** — Minimal Install CD, LiveGUI
-- **NixOS** — Graphical Live Installer (GNOME), Minimal Console Edition
+- **Devuan** — Desktop Live, Net Install, Server, Minimal Live, Desktop (offline installer) · ARM64: Netboot Installer
+- **Gentoo** — Minimal Install CD, LiveGUI · ARM64: Minimal Install CD
+- **NixOS** — Graphical Live Installer (GNOME), Minimal Console Edition · also for ARM64
 - **Slackware** — Install DVD (64-bit)
-- **Void Linux** — Base (glibc), Xfce (glibc), Base (musl), Xfce (musl)
+- **Void Linux** — Base (glibc), Xfce (glibc), Base (musl), Xfce (musl) · also for ARM64
 
 **Gaming & Performance**
 
@@ -215,32 +218,32 @@ computer VEIM itself runs on.
 
 - **CAINE** — Live 64-bit
 - **HackerOS** — LTS Edition, Official Edition, Cybersecurity Edition, Gaming Edition, Official: GNOME, Official: Xfce, NVIDIA
-- **Kali Linux** — Installer, Net Install, Kali Purple
-- **Parrot OS** — Security Edition, Home Edition, Hack The Box Edition, Hyprland, LXQt, MATE
+- **Kali Linux** — Installer, Net Install, Kali Purple · ARM64: Installer, Net Install
+- **Parrot OS** — Security Edition, Home Edition, Hack The Box Edition, Hyprland, LXQt, MATE · ARM64: Security Edition, Home Edition
 - **Qubes OS** — Installer
 - **Tails** — Standard ISO
 
 **Server & Enterprise**
 
-- **AlmaLinux OS** — Minimal Install, Full DVD, Boot (Net Install), Live GNOME, Live KDE, DVD (x86_64_v2), Minimal (x86_64_v2), Boot (x86_64_v2)
-- **CentOS Stream** — DVD, Boot, GNOME Live, KDE Live, MAX Live, MIN Live
-- **FreeBSD** — Installer (disc1), Installer with packages (dvd1), Net Install (bootonly)
-- **IPFire** — Installer x86_64
-- **openEuler** — LTS (DVD), LTS (Net Install), Innovation (DVD), Innovation (Net Install), DevStation, Edge (LTS), Embedded (UEFI)
-- **Oracle Linux** — Full DVD, Boot
-- **Proxmox** — Virtual Environment, Backup Server, Mail Gateway, Datacenter Manager
-- **Rocky Linux** — DVD, Minimal, Boot, Live Workstation, Live Workstation Lite, Live KDE
-- **Talos Linux** — Bare metal (amd64)
+- **AlmaLinux OS** — Minimal Install, Full DVD, Boot (Net Install), Live GNOME, Live KDE, DVD (x86_64_v2), Minimal (x86_64_v2), Boot (x86_64_v2) · ARM64: Minimal Install, Full DVD, Boot (Net Install), Live GNOME, Live KDE
+- **CentOS Stream** — DVD, Boot, GNOME Live, KDE Live, MAX Live, MIN Live · also for ARM64
+- **FreeBSD** — Installer (disc1), Installer with packages (dvd1), Net Install (bootonly) · also for ARM64
+- **IPFire** — Installer x86_64 · ARM64: Installer
+- **openEuler** — LTS (DVD), LTS (Net Install), Innovation (DVD), Innovation (Net Install), DevStation, Edge (LTS), Embedded (UEFI) · ARM64: LTS (DVD), LTS (Net Install), Innovation (DVD), Innovation (Net Install), DevStation, Edge (LTS)
+- **Oracle Linux** — Full DVD, Boot · also for ARM64
+- **Proxmox** — Virtual Environment, Backup Server, Mail Gateway, Datacenter Manager · ARM64: Virtual Environment
+- **Rocky Linux** — DVD, Minimal, Boot, Live Workstation, Live Workstation Lite, Live KDE · also for ARM64
+- **Talos Linux** — Bare metal (amd64) · ARM64: Bare metal
 - **XCP-ng** — Installer, Net Install
 
 **Rescue & Diagnostics**
 
 - **Clonezilla** — Alternative Stable (Ubuntu Base), Standard Stable (Debian Base)
 - **GParted Live** — Live AMD64
-- **Grml** — Full, Small
-- **hrmpf** — x86_64
+- **Grml** — Full, Small · also for ARM64
+- **hrmpf** — x86_64 · ARM64: Standard
 - **Memtest86+** — 64-bit, 64-bit (GRUB)
-- **netboot.xyz** — Standard ISO, Secure Boot ISO, UEFI (.efi), UEFI SNP (.efi), ARM64 UEFI (.efi), Secure Boot ARM64 ISO, Legacy ISO (no USB NIC drivers)
+- **netboot.xyz** — Standard ISO, Secure Boot ISO, UEFI (.efi), UEFI SNP (.efi), Legacy ISO (no USB NIC drivers) · ARM64: UEFI (.efi), Secure Boot ISO
 - **Rescuezilla** — Standard 64-bit
 - **ShredOS** — Standard x86-64, Lite x86-64
 - **Super GRUB2 Disk** — Hybrid (BIOS and UEFI), 64-bit UEFI, Legacy BIOS, 32-bit UEFI, Multiarch USB image (Secure Boot)
@@ -248,7 +251,7 @@ computer VEIM itself runs on.
 
 **Lightweight**
 
-- **Alpine Linux** — Standard x86_64, Extended x86_64, Virtual x86_64, Xen x86_64
+- **Alpine Linux** — Standard x86_64, Extended x86_64, Virtual x86_64, Xen x86_64 · ARM64: Standard, Virtual
 - **antiX** — Full, Core
 - **Puppy Linux** — BookwormPup64, FossaPup64, TrixiePup64, ResolutePup64 (Ubuntu 26.04), S15Pup64 (Slackware 15), VoidPup64, TrixiePup64 Retro (X11)
 - **Q4OS** — KDE Plasma Live, Trinity Live, Install CD
