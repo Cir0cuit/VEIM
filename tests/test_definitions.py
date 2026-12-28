@@ -130,7 +130,7 @@ def test_newer_published_definitions_are_downloaded_and_used(env):
 
     assert (loaded.version, loaded.source) == (NEWER, definitions.DOWNLOADED)
     assert loaded.registry.get_recipe("ubuntu") is not None
-    assert loaded.identify("ubuntu-24.04.2-desktop-amd64.iso").key == "ubuntu"
+    assert loaded.identify("ubuntu-26.10-desktop-amd64.iso").key == "ubuntu"
     assert os.path.isfile(os.path.join(definitions.cache_root(), NEWER, "VERSION"))
 
 

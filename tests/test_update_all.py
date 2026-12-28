@@ -9,10 +9,10 @@ from src.core import downloader, settings
 from src.core.inventory import InventoryManager
 from src.ui.transfers import SpacePlan
 from tests.open_drive import (  # noqa: F401 - fixtures
-    ARCH, ARCH_ISO, DEBIAN, asked, land, new_task, open_workspace, told)
+    ARCH, ARCH_ISO, ARCH_NAME, DEBIAN, asked, land, new_task, open_workspace, told)
 
 FEDORA, MINT = "fedora::workstation", "mint::cinnamon"
-OLD = {ARCH: ("Arch Linux", "2026.09.01", ARCH_ISO),
+OLD = {ARCH: (ARCH_NAME, "2026.09.01", ARCH_ISO),
        DEBIAN: ("Debian Net Install", "13.1.0", "debian-13.1.0-amd64-netinst.iso"),
        FEDORA: ("Fedora Workstation", "43", "Fedora-Workstation-Live-43-1.6.x86_64.iso"),
        MINT: ("Linux Mint Cinnamon", "22.1", "linuxmint-22.1-cinnamon-64bit.iso")}
@@ -152,7 +152,7 @@ def test_what_does_not_fit_is_asked_about_once_when_the_rest_is_done(tight, aske
 
     [question] = asked
     assert question.startswith("4 updates fit only once the ISO they replace is deleted.")
-    assert f"Arch Linux: {ARCH_ISO} (0.00 GB)" in question
+    assert f"{ARCH_NAME}: {ARCH_ISO} (0.00 GB)" in question
     assert all(filename in question for _name, _version, filename in OLD.values())
     assert "[Delete Old ISOs and Download] [Cancel]" in question
 
@@ -189,7 +189,7 @@ def test_one_alone_is_asked_about_by_name(drive, asked):
     drive.library.btn_update_all.click()
     ready(drive, ARCH)
     [question] = asked
-    assert "download the new Arch Linux beside the current one" in question
+    assert f"download the new {ARCH_NAME} beside the current one" in question
 
 
 def test_room_made_by_the_others_needs_no_question(drive, asked):

@@ -14,7 +14,7 @@ from src.core.definitions import registry
 from src.core.iso_list import Listed, NotAList
 from src.ui.list_dialog import Choice, ListDialog
 from tests.open_drive import (  # noqa: F401 - fixtures
-    ARCH, DEBIAN, asked, installed, open_workspace, run_update, told)
+    ARCH, ARCH_NAME, DEBIAN, asked, installed, open_workspace, run_update, told)
 
 GB = 1024 ** 3
 
@@ -40,7 +40,7 @@ def test_what_is_saved_can_be_read(installed, tmp_path_factory):
     path = str(tmp_path_factory.mktemp("d") / "l.json")
     assert iso_list.save(path, installed.library.inventory_mgr.get_all_items()) == ""
     assert iso_list.read(path) == [
-        Listed("arch", "standard", "Arch Linux", "2026.09.01", 1000),
+        Listed("arch", "standard", ARCH_NAME, "2026.09.01", 1000),
         Listed("debian", "netinst", "Debian Net Install", "13.1.0", 1000)]
 
 
@@ -49,7 +49,7 @@ def test_an_inventory_does_as_well(installed, tmp_path):
     manager.set_excluded("mine.iso", True)
     listed = iso_list.read(manager.inventory_file)
     assert [(i.key, i.name) for i in listed] == [
-        ("arch", "Arch Linux"), ("debian", "Debian Net Install")]
+        ("arch", ARCH_NAME), ("debian", "Debian Net Install")]
 
 
 @pytest.mark.parametrize("data, said", [

@@ -182,13 +182,13 @@ def test_an_edition_started_from_a_search_stays_on_its_row(make_view, act):
 def test_a_category_that_hides_every_match_says_so(make_view):
     view = make_view()
     view._set_category("Lightweight")
-    view.search.setText("kubuntu")
+    view.search.setText("silverblue")
     assert not _shown(view)
     assert view.empty.title.text() == "No matches in Lightweight"
     assert "1 match" in view.empty.body.text()
 
     view.empty.btn.click()
-    assert _shown(view) == {"ubuntu"}
+    assert _shown(view) == {"fedora_atomic"}
     assert view._chips["All"].isChecked()
 
     view.search.setText("zzzz")

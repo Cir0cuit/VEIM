@@ -707,12 +707,12 @@ def test_keeping_the_file_moves_it_to_the_drive_root(drive_root, managed_dir, ma
 def test_an_image_of_an_edition_being_downloaded_waits(drive_root, managed_dir, make_iso):
     """Adopted now, it would be taken for the release the download replaces -
     and deleted when the download lands."""
-    make_iso("ubuntu-24.04.1-desktop-amd64.iso")
+    make_iso("ubuntu-26.10-desktop-amd64.iso")
     inv = InventoryManager(drive_root)
 
     assert inv.tidy_managed(_names_for_catalog, busy_editions={("ubuntu", "desktop")},
                             now=_LATER) == []
-    assert os.path.exists(os.path.join(managed_dir, "ubuntu-24.04.1-desktop-amd64.iso"))
+    assert os.path.exists(os.path.join(managed_dir, "ubuntu-26.10-desktop-amd64.iso"))
 
 
 def test_an_unreadable_inventory_stops_everything(drive_root, managed_dir, make_iso):

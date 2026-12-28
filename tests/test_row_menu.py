@@ -14,7 +14,8 @@ from src.core import browser
 from src.core.inventory import InventoryManager
 from src.ui import components
 from tests.open_drive import (  # noqa: F401 - fixtures
-    ARCH, ARCH_ISO, DEBIAN, asked, installed, open_workspace, press_update, run_update, told)
+    ARCH, ARCH_ISO, ARCH_NAME, DEBIAN, asked, installed, open_workspace, press_update,
+    run_update, told)
 
 
 def entries(menu):
@@ -55,7 +56,7 @@ def test_the_same_menu_comes_with_the_right_button(installed, monkeypatch):
     opened = []
     monkeypatch.setattr(QMenu, "popup", lambda menu, at: opened.append((entries(menu), at)))
     card = installed.library.cards[ARCH]
-    assert card.btn_more.accessibleName() == "More Arch Linux"
+    assert card.btn_more.accessibleName() == f"More {ARCH_NAME}"
 
     card.btn_more.click()
     event = QContextMenuEvent(QContextMenuEvent.Reason.Mouse, QPoint(5, 5), QPoint(105, 205))

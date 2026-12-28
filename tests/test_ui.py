@@ -16,7 +16,7 @@ from src.core.downloader import DownloadTask
 from src.core.inventory import InventoryItem
 from src.ui.unmanaged_row import UnmanagedRow
 from src.core.definitions import registry
-from tests.open_drive import found_again, let_listing_end
+from tests.open_drive import ARCH_NAME, found_again, let_listing_end
 
 
 @pytest.fixture(autouse=True)
@@ -1680,7 +1680,7 @@ def test_only_an_image_veim_does_not_recognise_can_be_named(installed, qapp, tmp
 
     assert not hasattr(lib.cards["arch::standard"], "btn_rename")
     assert {"image": "/Managed_ISOs/archlinux-2026.09.01-x86_64.iso",
-            "alias": "Arch Linux 2026.09.01"} in _ventoy_aliases(tmp_path)
+            "alias": f"{ARCH_NAME} 2026.09.01"} in _ventoy_aliases(tmp_path)
     assert lib.unmanaged_rows["/Managed_ISOs/debian-13.4.0-amd64-netinst.iso"].btn_rename.isHidden()
     assert not lib.unmanaged_rows["/mine.efi"].btn_rename.isHidden()
 
@@ -1960,17 +1960,17 @@ def test_rows_follow_the_catalogs_name_for_their_edition(workspace, qapp, tmp_pa
     managed = tmp_path / "Managed_ISOs"
     managed.mkdir(exist_ok=True)
     (managed / "debian-13.1.0-amd64-netinst.iso").write_bytes(b"iso")
-    (managed / "archlinux-2026.09.01-x86_64.iso").write_bytes(b"iso")
+    (managed / "gparted-live-1.7.0-1-amd64.iso").write_bytes(b"iso")
     lib = workspace.library
     lib.inventory_mgr.add_or_update("debian", "netinst", "Debian Netinst (Network Installer)",
                                     "13.1.0", "debian-13.1.0-amd64-netinst.iso", url="https://x/d.iso")
-    lib.inventory_mgr.add_or_update("arch", "standard", "Arch Linux Standard ISO", "2026.09.01",
-                                    "archlinux-2026.09.01-x86_64.iso", url="https://x/a.iso")
+    lib.inventory_mgr.add_or_update("gparted", "standard", "GParted Live Standard ISO", "1.7.0-1",
+                                    "gparted-live-1.7.0-1-amd64.iso", url="https://x/g.iso")
 
     lib.refresh_installed_list()
 
     assert lib.cards["debian::netinst"].title.fullText() == "Debian Net Install"
-    assert lib.cards["arch::standard"].title.fullText() == "Arch Linux", "one edition: no label"
+    assert lib.cards["gparted::standard"].title.fullText() == "GParted Live", "one edition: no label"
     assert {"image": "/Managed_ISOs/debian-13.1.0-amd64-netinst.iso",
             "alias": "Debian Net Install 13.1.0"} in _ventoy_aliases(tmp_path)
 
@@ -1982,7 +1982,7 @@ def test_rows_follow_the_catalogs_name_for_their_edition(workspace, qapp, tmp_pa
     ("kali", "purple", "Kali Purple"),
     ("fedora_atomic", "sway-atomic", "Fedora Sway Atomic"),
     ("fedora_spins", "xfce", "Fedora Xfce"),
-    ("arch", "standard", "Arch Linux"),               # one edition: no label
+    ("gparted", "standard", "GParted Live"),          # one edition: no label
     ("hackeros", "lts", "HackerOS LTS Edition"),
 ])
 def test_editions_are_named_without_repeating_themselves(key, flavor, name):

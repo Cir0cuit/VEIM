@@ -13,8 +13,8 @@ from src.core.definitions import registry
 from src.core.inventory import InventoryManager
 from src.ui.notices import NoticeBoard
 from tests.open_drive import (  # noqa: F401 - fixtures
-    ARCH, ARCH_ISO, DEBIAN, asked, installed, land, new_task, open_workspace, run_update,
-    told)
+    ARCH, ARCH_ISO, ARCH_NAME, DEBIAN, asked, installed, land, new_task, open_workspace,
+    run_update, told)
 
 
 def _ventoy_json(tmp_path, **settings):
@@ -113,10 +113,10 @@ def test_a_new_catalog_name_is_written_once(installed, monkeypatch):
     real = InventoryManager.set_display_names
     monkeypatch.setattr(InventoryManager, "set_display_names",
                         lambda self, names: calls.append(names) or real(self, names))
-    lib.inventory_mgr.items[ARCH].display_name = "Arch Linux Standard ISO"
+    lib.inventory_mgr.items[ARCH].display_name = "Arch Linux (Monthly Snapshot)"
     lib._refresh_rows()
     lib._refresh_rows()
-    assert calls == [{ARCH: "Arch Linux"}]
+    assert calls == [{ARCH: ARCH_NAME}]
 
 
 # ------------------------------------------------- a list that is damaged

@@ -13,8 +13,8 @@ pytest.importorskip("PySide6")
 from src.core.downloader import DownloadTask
 from src.core.definitions import registry
 from tests.open_drive import (  # noqa: F401 - fixtures
-    ARCH, ARCH_ISO, NEW_ARCH_ISO, asked, found_again, installed, new_task, open_workspace,
-    press_update, run_update, told)
+    ARCH, ARCH_ISO, ARCH_NAME, NEW_ARCH_ISO, asked, found_again, installed, new_task,
+    open_workspace, press_update, run_update, told)
 
 
 def test_change_drive_asks_first_and_stays(installed, asked):
@@ -61,7 +61,7 @@ def test_the_question_names_an_update_without_its_old_iso(installed, asked):
     assert lib.inventory_mgr.make_room(ARCH) == ""
     lib._reclaimed.add(ARCH)
     installed.sidebar.btn_change.click()
-    assert "The old ISO of Arch Linux was deleted to make room" in asked[0]
+    assert f"The old ISO of {ARCH_NAME} was deleted to make room" in asked[0]
 
 
 @pytest.mark.parametrize("when", ["before", "after"])

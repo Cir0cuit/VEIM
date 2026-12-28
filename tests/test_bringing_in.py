@@ -15,7 +15,7 @@ from src.core.definitions import registry
 from src.core.inventory import InventoryManager
 from src.ui import bringing_in
 from tests.open_drive import (  # noqa: F401 - fixtures
-    ARCH, ARCH_ISO, asked, installed, land, new_task, open_workspace, run_update, told)
+    ARCH, ARCH_ISO, ARCH_NAME, asked, installed, land, new_task, open_workspace, run_update, told)
 
 FEDORA_ISO = "Fedora-Workstation-Live-44-1.7.x86_64.iso"
 FEDORA = "fedora::workstation"
@@ -208,7 +208,7 @@ def test_an_edition_on_its_way_is_not_copied_beside_it(installed, here, told):
     newer = ARCH_ISO.replace("2026.09.01", "2026.12.01")
     run_update(installed)
     lib.add_files([here(newer)])
-    assert "Arch Linux is being downloaded" in told[-1][1] and len(lib.active_tasks) == 1
+    assert f"{ARCH_NAME} is being downloaded" in told[-1][1] and len(lib.active_tasks) == 1
     lib._pause_download(ARCH)
     lib.add_files([here(newer)])
     assert len(told) == 2 and not lib.active_tasks

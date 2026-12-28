@@ -6,7 +6,8 @@ pytest.importorskip("PySide6")
 from src.core.definitions import registry
 from src.core.recipe_base import DownloadInfo
 from tests.open_drive import (  # noqa: F401 - fixtures
-    ARCH, ARCH_ISO, NEW_ARCH_ISO, asked, found_again, installed, new_task, open_workspace, told)
+    ARCH, ARCH_ISO, ARCH_NAME, NEW_ARCH_ISO, asked, found_again, installed, new_task,
+    open_workspace, told)
 from tests.test_round_of_downloads import WORKER, mirror  # noqa: F401 - fixture
 from tests.test_verifying import on_drive, record, until
 
@@ -40,7 +41,7 @@ def test_a_kept_iso_is_not_replaced_without_asking(installed, qapp, monkeypatch,
     until(qapp, lambda: not lib.active_tasks and not lib._threads, 30)
 
     [question] = asked
-    assert "Arch Linux is kept at 2026.09.01. Replace it with 2026.10.01?" in question
+    assert f"{ARCH_NAME} is kept at 2026.09.01. Replace it with 2026.10.01?" in question
     assert ARCH_ISO in question and "[Replace with 2026.10.01] [Cancel]" in question
     assert (folder / ARCH_ISO).exists() is not replace
     assert (folder / NEW_ARCH_ISO).exists() is replace
@@ -52,7 +53,7 @@ def test_a_kept_iso_is_not_replaced_without_asking(installed, qapp, monkeypatch,
 def test_a_skipped_version_is_named_as_that(installed, tmp_path, asked):
     changed(installed, tmp_path, skipped_version="2026.10.01").btn_update.click()
     task = found(installed)
-    assert "You skipped 2026.10.01 of Arch Linux" in asked[0] and not hasattr(task, "callbacks")
+    assert f"You skipped 2026.10.01 of {ARCH_NAME}" in asked[0] and not hasattr(task, "callbacks")
     assert installed.library.active_tasks == {}
 
 

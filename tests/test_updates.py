@@ -11,8 +11,8 @@ from src.core.definitions import registry
 from src.core.recipe_base import DownloadInfo, ScrapeError
 from src.ui.transfers import Transfers
 from tests.open_drive import (  # noqa: F401 - fixtures
-    ARCH, ARCH_ISO, DEBIAN, DEBIAN_ISO, NEW_ARCH_ISO, asked, found_again, installed, land,
-    new_task, open_workspace, press_update, run_update, told)
+    ARCH, ARCH_ISO, ARCH_NAME, DEBIAN, DEBIAN_ISO, NEW_ARCH_ISO, asked, found_again, installed,
+    land, new_task, open_workspace, press_update, run_update, told)
 
 # Before the fixture that keeps it from running.
 WORKER = Transfers._worker_fetch_and_start_download
@@ -171,7 +171,7 @@ def test_one_question_about_space_at_a_time(installed, monkeypatch, space):
         return False
     monkeypatch.setattr(lib, "_ask_reclaim", answer)
     _ask_for_room(installed, ARCH, new_task(installed))
-    assert names == ["Arch Linux", "Debian Net Install"]
+    assert names == [ARCH_NAME, "Debian Net Install"]
     assert most == [1, 1]
 
 
@@ -229,7 +229,7 @@ def test_only_the_file_there_at_the_start_is_replaced(open_workspace, told, tmp_
     lib.refresh_installed_list()
     lib.unmanaged_rows[f"/Managed_ISOs/{ARCH_ISO}"].btn_adopt.click()
     [(title, text)] = told
-    assert title == "Could not adopt" and "download of Arch Linux is not finished" in text
+    assert title == "Could not adopt" and f"download of {ARCH_NAME} is not finished" in text
     assert lib.cards == {}
 
     # However it got into the list all the same.

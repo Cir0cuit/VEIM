@@ -4,12 +4,16 @@ import time
 
 import pytest
 
+from src.core.definitions import registry
 from src.core.downloader import DownloadTask
+from src.ui.editions import catalog_name
 
 ARCH, DEBIAN = "arch::standard", "debian::netinst"
 ARCH_ISO = "archlinux-2026.09.01-x86_64.iso"
 NEW_ARCH_ISO = "archlinux-2026.10.01-x86_64.iso"
 DEBIAN_ISO = "debian-13.1.0-amd64-netinst.iso"
+# What the catalog calls it, which changes with the editions it lists beside it.
+ARCH_NAME = catalog_name(registry().get_recipe("arch"), "standard")
 
 
 def let_listing_end(qapp, library):
@@ -91,7 +95,7 @@ def installed(open_workspace, tmp_path):
     (tmp_path / "Managed_ISOs").mkdir()
     manager = InventoryManager(str(tmp_path))
     for key, flavor, name, version, filename in (
-            ("arch", "standard", "Arch Linux", "2026.09.01", ARCH_ISO),
+            ("arch", "standard", ARCH_NAME, "2026.09.01", ARCH_ISO),
             ("debian", "netinst", "Debian Net Install", "13.1.0", DEBIAN_ISO)):
         (tmp_path / "Managed_ISOs" / filename).write_bytes(b"x" * 1000)
         manager.add_or_update(key, flavor, name, version, filename, 1000,
@@ -100,7 +104,7 @@ def installed(open_workspace, tmp_path):
 
 
 def new_task(ws, filename=NEW_ARCH_ISO, version="2026.10.01", key="arch", flavor="standard",
-             name="Arch Linux"):
+             name=ARCH_NAME):
     """A transfer as the worker hands it over, that does nothing when started."""
     about = dict(key=key, flavor_id=flavor, display_name=name, version=version)
     task = DownloadTask("https://example.invalid/new.iso",
