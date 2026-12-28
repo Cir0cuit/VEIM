@@ -239,6 +239,13 @@ class FlavorCombo(QComboBox):
             self._installed = installed
             self._draw_marks()
 
+    def set_editions(self, flavors):
+        """List these editions in place of the ones before."""
+        self.clear()
+        for f in flavors:
+            self.addItem(f.name, f.id)
+        self._draw_marks()
+
     def _draw_marks(self):
         self._mark_colour = theme_manager.current.success_fg
         mark = _check_icon(self._mark_colour, self.MARK)

@@ -16,14 +16,15 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtCore import QObject, Qt, Signal
 
+from src.core import settings
 from src.core.downloader import DownloadTask, probe_size
 from src.core.logger import log
-from src.core.recipe_base import DistroRecipe, FlavorInfo
+from src.core.recipe_base import X86_64, DistroRecipe, FlavorInfo
 from src.core.definitions import registry
 from src.ui.components import (
     Row, FlowLayout, FlavorCombo, StatusLine, SteadyFocus, make_button, EmptyState, restyle,
     set_button_kind, show_progress, with_key)
-from src.ui.editions import catalog_name
+from src.ui.editions import ARCH_NAMES, ARCH_WORDS, catalog_name, default_arch
 from src.ui.explain import explain_lookup
 from src.ui.search import Query, SearchField, scroll_list
 
@@ -130,7 +131,8 @@ class CatalogRow(Row):
                  parent=None, lookup: Optional[ReleaseLookup] = None,
                  on_adopt: Optional[Callable[[DistroRecipe, str], None]] = None,
                  free_bytes: Optional[Callable[[], int]] = None,
-                 too_large: Callable[[int], bool] = lambda size: False):
+                 too_large: Callable[[int], bool] = lambda size: False,
+                 arch: str = X86_64):
         super().__init__(parent)
         self.recipe = recipe
         self.on_install = on_install
@@ -143,7 +145,11 @@ class CatalogRow(Row):
         self._on_drive: Dict[str, str] = {}
 
         # Before the title: setting it names the controls after subject().
-        self.flavors: List[FlavorInfo] = recipe.get_flavors() or []
+        self._arch = arch
+        # arch -> the edition last shown for it, to come back to
+        self._shown_for: Dict[str, str] = {}
+        # The editions for that processor: none hides the row.
+        self.flavors: List[FlavorInfo] = self.flavors_for(arch)
         self.combo: Optional[FlavorCombo] = None
 
         self.icon.set_distro(recipe.key)
@@ -155,13 +161,12 @@ class CatalogRow(Row):
         self.text_col.addWidget(self.desc)
         self.meta.hide()
 
-        if len(self.flavors) > 1:
+        if any(len(self.flavors_for(a)) > 1 for a in ARCH_NAMES):
             # As wide as its longest edition and no wider: a floor of 210px
             # left a three-letter list padded out to a field.
             self.combo = FlavorCombo()
             self.combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
-            for f in self.flavors:
-                self.combo.addItem(f.name, f.id)
+            self._fill_combo()
             self.combo.currentIndexChanged.connect(self._sync_state)
             # Only a choice made by hand, not one the search makes.
             self.combo.activated.connect(self._on_picked)
@@ -225,8 +230,30 @@ class CatalogRow(Row):
 
     # -- helpers ----------------------------------------------------------
 
-    def current_flavor(self) -> str:
+    def flavors_for(self, arch: str) -> List[FlavorInfo]:
+        return [f for f in self.recipe.get_flavors() or [] if f.arch == arch]
+
+    def _fill_combo(self):
+        self.combo.set_editions(self.flavors)
+        self.combo.setVisible(len(self.flavors) > 1)
+
+    def set_arch(self, arch: str):
+        """Show the editions for `arch`. Each processor keeps its choice."""
+        if arch == self._arch:
+            return
+        self._shown_for[self._arch] = self._before_search or self.current_flavor()
+        self._arch, self.flavors = arch, self.flavors_for(arch)
+        # A search picks among the editions there are now.
+        self._before_search, self._picked = None, False
         if self.combo is not None:
+            blocked = self.combo.blockSignals(True)
+            self._fill_combo()
+            self._select(self._shown_for.get(arch, ""))
+            self.combo.blockSignals(blocked)
+        self._sync_state()
+
+    def current_flavor(self) -> str:
+        if self.combo is not None and self.flavors:
             return self.combo.currentData()
         return self.flavors[0].id if self.flavors else ""
 
@@ -235,7 +262,7 @@ class CatalogRow(Row):
 
     @property
     def is_on_drive(self) -> bool:
-        return bool(self._installed or self._on_drive)
+        return any(f.id in self._installed or f.id in self._on_drive for f in self.flavors)
 
     def _adoptable(self, flavor: str) -> bool:
         return (self.on_adopt is not None and flavor in self._on_drive
@@ -454,9 +481,14 @@ class CatalogRow(Row):
 
     # -- filtering --------------------------------------------------------
 
-    def matches(self, query: Query) -> bool:
-        return query.matches([self.recipe.name, self.recipe.key, self.recipe.category,
-                              self.recipe.description, *(f.name for f in self.flavors)])
+    def matches(self, query: Query, arch: str = "") -> bool:
+        """Whether the search is answered by an edition for `arch`: the one
+        shown, unless another is asked about."""
+        arch = arch or self._arch
+        flavors = self.flavors_for(arch)
+        return bool(flavors) and query.matches(
+            [self.recipe.name, self.recipe.key, self.recipe.category, self.recipe.description,
+             ARCH_WORDS[arch], *(f.name for f in flavors)])
 
     def _on_picked(self, _index: int):
         self._picked = True
@@ -508,6 +540,8 @@ class CatalogView(QWidget):
         self.lookup.changed.connect(self._on_release)
         self.rows: Dict[str, CatalogRow] = {}
         self._category = ALL
+        arch = settings.get("catalog_arch", "")
+        self._arch = arch if arch in ARCH_NAMES else default_arch()
         self._build_ui()
         self._populate()
 
@@ -533,12 +567,27 @@ class CatalogView(QWidget):
         header.addLayout(titles)
         header.addStretch()
 
+        self.arch_combo = FlavorCombo()
+        for arch, name in ARCH_NAMES.items():
+            self.arch_combo.addItem(name, arch)
+        self.arch_combo.setCurrentIndex(self.arch_combo.findData(self._arch))
+        self.arch_combo.setAccessibleName("Processor")
+        self.arch_combo.setToolTip("The processor of the computer the ISO is for.\n"
+                                   "x86-64: PCs with Intel or AMD. ARM64: computers with ARM and UEFI.")
+        self.arch_combo.currentIndexChanged.connect(
+            lambda _: self.set_arch(self.arch_combo.currentData()))
+        # Definitions without a single ARM64 image have nothing to choose.
+        self.arch_combo.setVisible(any(
+            f.arch != X86_64 for r in registry().get_all_recipes() for f in r.get_flavors()))
+        header.addWidget(self.arch_combo, 0, Qt.AlignmentFlag.AlignVCenter)
+
         self.search = SearchField()
         self.search.setAccessibleName("Search the catalog")
         self.search.setPlaceholderText("Search distributions…")
         self.search.setToolTip(with_key("Search the catalog", "Ctrl+F"))
         self.search.setFixedWidth(280)
-        self.search.setMinimumHeight(36)
+        # As high as the selector beside it.
+        self.search.setMinimumHeight(40)
         self.search.textChanged.connect(self._on_query)
         self.search.scroll_by.connect(self._scroll_by)
         self.search.setClearButtonEnabled(True)
@@ -604,12 +653,24 @@ class CatalogView(QWidget):
         for recipe in recipes:
             row = CatalogRow(recipe, self.on_install, on_cancel=self.on_cancel,
                              lookup=self.lookup, on_adopt=self.on_adopt,
-                             free_bytes=self.free_bytes, too_large=self.too_large)
+                             free_bytes=self.free_bytes, too_large=self.too_large,
+                             arch=self._arch)
             self.rows[recipe.key] = row
             self.list_layout.insertWidget(self.list_layout.count() - 1, row)
         self.refresh_installed()
 
     # -- filtering --------------------------------------------------------
+
+    def set_arch(self, arch: str):
+        """Show the editions for computers with this processor."""
+        if arch == self._arch:
+            return
+        self._arch = arch
+        settings.set("catalog_arch", arch)
+        self.arch_combo.setCurrentIndex(self.arch_combo.findData(arch))
+        for row in self.rows.values():
+            row.set_arch(arch)
+        self._on_query()
 
     def _set_category(self, category: str):
         self._category = category
@@ -640,6 +701,7 @@ class CatalogView(QWidget):
         if not found:
             query = Query(text, loose=True)
             found = [row for row in self.rows.values() if row.matches(query)]
+        listed = [row for row in self.rows.values() if row.flavors]
         shown = {row.recipe.key for row in found if self._in_category(row)}
         for key, row in self.rows.items():
             row.setVisible(key in shown)
@@ -648,7 +710,7 @@ class CatalogView(QWidget):
             self._explain_nothing(bool(text), len(found))
         self.empty.setVisible(not shown)
         self.scroll.setVisible(bool(shown))
-        total = len(self.rows)
+        total = len(listed)
         self.subtitle.setText(
             f"{total} distributions and rescue tools"
             if len(shown) == total else f"Showing {len(shown)} of {total}"
@@ -669,8 +731,32 @@ class CatalogView(QWidget):
                 f"No matches {where}", f"There {'is' if elsewhere == 1 else 'are'} "
                 f"{matches} in all categories.",
                 "Search All Categories", self._search_everywhere)
+        elif other := self._other_arch():
+            arch, matches = other
+            self.empty.set_content(
+                f"No matches for {ARCH_NAMES[self._arch]}",
+                f"There {'is' if matches == 1 else 'are'} "
+                f"{'1 match' if matches == 1 else f'{matches} matches'} for {ARCH_NAMES[arch]}.",
+                f"Show {ARCH_NAMES[arch]}", lambda: self._search_arch(arch))
         else:
             self.empty.set_content("No matches", "Try a different search term.")
+
+    def _other_arch(self) -> Optional[tuple]:
+        """(processor, how many rows) that answer the search where the one
+        shown does not, or None."""
+        text = self.search.text().strip()
+        for arch in ARCH_NAMES:
+            for query in (Query(text), Query(text, loose=True)):
+                matches = sum(row.matches(query, arch) for row in self.rows.values())
+                if matches and arch != self._arch:
+                    return arch, matches
+        return None
+
+    def _search_arch(self, arch: str):
+        self._category = ALL
+        self._chips[ALL].setChecked(True)
+        self.set_arch(arch)
+        self.search.setFocus()
 
     def _search_everywhere(self):
         self._set_category(ALL)

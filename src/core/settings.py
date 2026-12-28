@@ -7,6 +7,7 @@
     parallel_downloads  1 to 4
     check_on_open       look for updates as soon as a drive is opened
     sort                how the installed list is sorted
+    catalog_arch        the processor the catalog shows editions for: x86_64 or arm64
 
 Every access goes to the file. They are few, and two running VEIMs then see
 each other's choices instead of undoing them.
