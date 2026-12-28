@@ -166,11 +166,12 @@ class CatalogRow(Row):
             # left a three-letter list padded out to a field.
             self.combo = FlavorCombo()
             self.combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
-            self._fill_combo()
+            self.combo.set_editions(self.flavors)
             self.combo.currentIndexChanged.connect(self._sync_state)
             # Only a choice made by hand, not one the search makes.
             self.combo.activated.connect(self._on_picked)
             self.add_action(self.combo)
+            self.combo.setHidden(len(self.flavors) < 2)
 
         # What you already have should stand out in a long list.
         self.badge = QLabel("Installed")
@@ -235,7 +236,7 @@ class CatalogRow(Row):
 
     def _fill_combo(self):
         self.combo.set_editions(self.flavors)
-        self.combo.setVisible(len(self.flavors) > 1)
+        self.combo.setHidden(len(self.flavors) < 2)
 
     def set_arch(self, arch: str):
         """Show the editions for `arch`. Each processor keeps its choice."""
@@ -576,10 +577,10 @@ class CatalogView(QWidget):
                                    "x86-64: PCs with Intel or AMD. ARM64: computers with ARM and UEFI.")
         self.arch_combo.currentIndexChanged.connect(
             lambda _: self.set_arch(self.arch_combo.currentData()))
-        # Definitions without a single ARM64 image have nothing to choose.
-        self.arch_combo.setVisible(any(
-            f.arch != X86_64 for r in registry().get_all_recipes() for f in r.get_flavors()))
         header.addWidget(self.arch_combo, 0, Qt.AlignmentFlag.AlignVCenter)
+        # Definitions without a single ARM64 image have nothing to choose.
+        if all(f.arch == X86_64 for r in registry().get_all_recipes() for f in r.get_flavors()):
+            self.arch_combo.hide()
 
         self.search = SearchField()
         self.search.setAccessibleName("Search the catalog")
