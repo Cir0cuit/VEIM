@@ -15,7 +15,7 @@ USB drive, and keep every one of them up to date — all from one window.
 [![Latest release](https://img.shields.io/github/v/release/Cir0cuit/VEIM)](https://github.com/Cir0cuit/VEIM/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/Cir0cuit/VEIM/total)](https://github.com/Cir0cuit/VEIM/releases)
 
-[**Download**](https://github.com/Cir0cuit/VEIM/releases/latest) · 68 distributions and tools · 402 editions
+[**Download**](https://github.com/Cir0cuit/VEIM/releases/latest) · 68 distributions and tools · 406 editions
 
 Project page: https://cir0cuit.dev/veim
 
@@ -27,8 +27,8 @@ Project page: https://cir0cuit.dev/veim
 
 ## What VEIM does
 
-**Builds your drive.** Browse a catalog of 68 distributions and tools — 402
-editions between them, 89 for ARM64 — and download any of them straight onto the drive. No
+**Builds your drive.** Browse a catalog of 68 distributions and tools — 406
+editions between them, 93 for ARM64 — and download any of them straight onto the drive. No
 download pages, no mirror lists, no copying files around afterwards.
 
 **Keeps it current.** One click checks every ISO VEIM manages against the
@@ -122,7 +122,7 @@ That's the whole workflow. The rest of this page is detail.
 
 </div>
 
-68 distributions and tools, 402 editions, in nine categories: Beginner
+68 distributions and tools, 406 editions, in nine categories: Beginner
 Friendly, General Purpose, Rolling Release, Enthusiast, Gaming & Performance,
 Security & Privacy, Server & Enterprise, Rescue & Diagnostics, and Lightweight.
 
@@ -242,8 +242,8 @@ Security & Privacy, Server & Enterprise, Rescue & Diagnostics, and Lightweight.
 - **GParted Live** — Live AMD64
 - **Grml** — Full, Small · also for ARM64
 - **hrmpf** — x86_64 · ARM64: Standard
-- **Memtest86+** — 64-bit, 64-bit (GRUB)
-- **netboot.xyz** — Standard ISO, Secure Boot ISO, UEFI (.efi), UEFI SNP (.efi), Legacy ISO (no USB NIC drivers) · ARM64: UEFI (.efi), Secure Boot ISO
+- **Memtest86+** — 64-bit, 64-bit (GRUB) · ARM64: Standard, GRUB
+- **netboot.xyz** — Standard ISO, Secure Boot ISO, UEFI (.efi), UEFI SNP (.efi), Legacy ISO (no USB NIC drivers) · ARM64: Standard ISO, Secure Boot ISO, UEFI (.efi), UEFI SNP (.efi)
 - **Rescuezilla** — Standard 64-bit
 - **ShredOS** — Standard x86-64, Lite x86-64
 - **Super GRUB2 Disk** — Hybrid (BIOS and UEFI), 64-bit UEFI, Legacy BIOS, 32-bit UEFI, Multiarch USB image (Secure Boot)
