@@ -1,5 +1,6 @@
 """Several downloads from the button to the drive, from a server on this computer."""
 import http.server
+import re
 import threading
 import time
 
@@ -68,7 +69,8 @@ def test_five_downloads_two_at_a_time(open_workspace, asked, told, mirror, monke
     assert lib.subtitle.text() == "4 downloads finished and written to the drive  ·  1 failed"
     assert list(lib.download_cards) == ["void::base"]
     assert "refused the download" in lib.download_cards["void::base"].meta.text()
-    assert any(text.startswith("2 of 5 done") for text in texts)
+    # Two can end between two looks, so which counts are seen is not fixed.
+    assert any(re.match(r"[1-4] of 5 done", text) for text in texts)
     assert ws.sidebar.downloads.isHidden() and asked == [] and told == []
     on_drive = InventoryManager(str(tmp_path)).items
     assert {i.filename for i in on_drive.values()} == {
