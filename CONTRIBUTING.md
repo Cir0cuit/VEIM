@@ -169,11 +169,21 @@ anything — the in-app update check compares the running version against the
 release tag, so a mismatch would either hide a release or advertise one forever.
 Both are X.Y.Z, which the workflow also enforces.
 
-A pre-release is X.Y.Z-alpha.N, -beta.N or -rc.N, tagged from any branch. The
-workflow publishes it as a pre-release, which GitHub never calls the latest
-release, so VEIM offers it only to those who run a pre-release already. They are
-offered the final release when it is out. The commit of the `definitions`
+A build for testing is a pre-release, named for the branch it comes from:
+
+| Branch | Version |
+|---|---|
+| any but `dev` and `main` | `X.Y.Z-alpha.N` |
+| `dev` | `X.Y.Z-rc.N`, a release candidate |
+| `main` | `X.Y.Z` |
+
+The workflow publishes alpha and rc as pre-releases on GitHub, and only there:
+GitHub never calls one the latest release, so VEIM offers it to nobody. Who runs
+one is offered the final release when it is out. The commit of the `definitions`
 submodule it is built with has to be on GitHub, on any branch there.
+
+A branch goes into `dev` as one squashed commit, with the changelog of the
+branch as its message.
 
 Publishing the release from the GitHub UI works too: that creates the tag, which
 starts the same workflow, and the installers are uploaded to the release you
