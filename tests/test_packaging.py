@@ -183,7 +183,19 @@ def test_a_bundle_carries_the_version(bundle_info):
 
     spec = read(PACKAGING, "veim.spec")
     assert "version=bundle_info.windows_version_info(VERSION)" in spec
-    assert "version=VERSION," in spec and '"CFBundleVersion": VERSION' in spec
+    assert spec.count("bundle_info.numbers_of(VERSION)") == 2, "the two fields of macOS"
+
+
+@pytest.mark.parametrize("version, numbers", [("1.4.0", "1.4.0"), ("1.4.0-alpha.1", "1.4.0")])
+def test_the_systems_are_given_numbers_only(bundle_info, version, numbers):
+    assert bundle_info.numbers_of(version) == numbers
+
+
+def test_a_prerelease_is_published_as_one():
+    """As the latest release it would be offered to everybody."""
+    workflow = read(WORKFLOW)
+    assert "*-*) kind=(--prerelease --latest=false)" in workflow
+    assert 'gh release create "$GITHUB_REF_NAME" artifacts/* "${kind[@]}"' in workflow
 
 
 def test_the_oldest_macos_is_the_one_qts_wheel_names(bundle_info):
@@ -273,11 +285,10 @@ def test_publishing_survives_a_release_that_already_exists():
 
 
 def test_the_declared_version_is_a_release_number():
-    """Plain X.Y.Z: the update check compares the numbers alone, so a 1.0.8rc1
-    would never be offered 1.0.8."""
+    """What release.yml takes, and app_update.py can rank."""
     from src import __version__
 
-    assert re.fullmatch(r"\d+\.\d+\.\d+", __version__), __version__
+    assert re.fullmatch(r"\d+\.\d+\.\d+(-(alpha|beta|rc)\.\d+)?", __version__), __version__
     assert f'version = "{__version__}"' in read(ROOT, "pyproject.toml")
 
 

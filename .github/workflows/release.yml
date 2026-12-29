@@ -6,8 +6,9 @@ name: Release
 #
 # The tag must match __version__ in src/__init__.py; the build fails if it does
 # not, because the in-app update check compares against the release tag. Both
-# are a plain X.Y.Z: the check compares the numbers alone, so a 1.0.8rc1 would
-# never be offered 1.0.8.
+# are X.Y.Z, or X.Y.Z-alpha.N, -beta.N or -rc.N for a pre-release: that is
+# published as one, which GitHub never calls the latest release, so only those
+# who run a pre-release are offered it.
 
 on:
   push:
@@ -28,8 +29,8 @@ jobs:
         shell: bash
         run: |
           declared=$(python -c "import re,io;print(re.search(r'__version__ = \"([^\"]+)\"', io.open('src/__init__.py').read()).group(1))")
-          if ! [[ "$declared" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::__version__ $declared is not a plain X.Y.Z release number"
+          if ! [[ "$declared" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ ]]; then
+            echo "::error::__version__ $declared is neither X.Y.Z nor X.Y.Z-alpha.N, -beta.N or -rc.N"
             exit 1
           fi
           if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
@@ -190,11 +191,13 @@ jobs:
           # `gh release create` has nothing to create and fails with every
           # installer already built. Attach them to what is there instead, and
           # leave the notes as whoever wrote them wrote them.
+          kind=()
+          case "$GITHUB_REF_NAME" in *-*) kind=(--prerelease --latest=false) ;; esac
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             echo "Release $GITHUB_REF_NAME exists; uploading the installers to it."
             gh release upload "$GITHUB_REF_NAME" artifacts/* --clobber
           else
-            gh release create "$GITHUB_REF_NAME" artifacts/* \
+            gh release create "$GITHUB_REF_NAME" artifacts/* "${kind[@]}" \
               --title "VEIM ${{ needs.version.outputs.version }}" \
               --generate-notes
           fi

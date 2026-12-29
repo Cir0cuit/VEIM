@@ -137,11 +137,11 @@ if sys.platform == "darwin":
         name="VEIM.app",
         icon=os.path.join(BRANDING, "veim.icns"),
         bundle_identifier="com.github.cir0cuit.veim",
-        version=VERSION,
+        version=bundle_info.numbers_of(VERSION),
         info_plist={
             "CFBundleName": "VEIM",
             "CFBundleDisplayName": "VEIM",
-            "CFBundleVersion": VERSION,
+            "CFBundleVersion": bundle_info.numbers_of(VERSION),
             "NSHighResolutionCapable": True,
             # Below it macOS says so itself, instead of Qt failing to load.
             "LSMinimumSystemVersion": bundle_info.macos_minimum(),

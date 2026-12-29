@@ -12,6 +12,12 @@ def app_version() -> str:
         return re.search(r'__version__ = "([^"]+)"', handle.read()).group(1)
 
 
+def numbers_of(version: str) -> str:
+    """"1.4.0" of "1.4.0-alpha.1": the fields the systems compare hold numbers
+    only."""
+    return version.partition("-")[0]
+
+
 def macos_minimum(wheel: str = "") -> str:
     """The macOS version the installed Qt asks for, from its wheel's tag:
     "cp310-abi3-macosx_14_0_universal2" is 14.0.
@@ -33,7 +39,7 @@ def windows_version_info(version: str):
     """What Explorer's Details tab and the task manager show for VEIM.exe."""
     from PyInstaller.utils.win32 import versioninfo as vi
 
-    numbers = tuple(int(n) for n in version.split(".")) + (0,)
+    numbers = tuple(int(n) for n in numbers_of(version).split(".")) + (0,)
     strings = {
         "CompanyName": "Cir0cuit",
         "FileDescription": "VEIM - Ventoy Easy ISO Manager",

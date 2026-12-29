@@ -21,12 +21,18 @@ good and snooze() stops the asking for a week. Both are read by is_muted(),
 which only the automatic check consults - somebody who presses the button is
 asking, and gets an answer whatever they refused before.
 
+A pre-release ("1.4.0-alpha.1") is offered only to those who run one already:
+GitHub leaves it out of what it calls the latest release, which is all any other
+VEIM asks for. A copy that is a pre-release itself asks for the whole list, and
+is offered the next pre-release as well as the release it leads to.
+
 A release comes with one file per system and kind of install, and the one for
 this copy of VEIM is offered with it (Release.download_url). A copy that has
 none - run from source, installed by pip - gets the release page.
 """
 import os
 import platform
+import re
 import sys
 import time
 from dataclasses import dataclass
@@ -38,10 +44,11 @@ import requests
 from src import __version__
 from src.core import paths, statefile
 from src.core.logger import log
-from src.core.recipe_base import is_older
+from src.core.recipe_base import version_key
 
 REPO = "Cir0cuit/VEIM"
 LATEST_API = f"https://api.github.com/repos/{REPO}/releases/latest"
+ALL_API = f"https://api.github.com/repos/{REPO}/releases?per_page=30"
 RELEASES_PAGE = f"https://github.com/{REPO}/releases/latest"
 DOWNLOADS = f"https://github.com/{REPO}/releases/download/"
 
@@ -197,9 +204,34 @@ def _still_building(payload: dict, assets: Optional[Dict[str, str]], version: st
 # --- the check ---------------------------------------------------------------
 
 def _newer(candidate: str, installed: str) -> bool:
-    # Releases are plain X.Y.Z (release.yml refuses anything else), so the
-    # numbers are the whole comparison. A tag with none ("nightly") is never newer.
-    return is_older(installed, candidate)
+    # A tag that is no version ("nightly") is never newer.
+    ours, theirs = _rank(installed), _rank(candidate)
+    return bool(ours) and bool(theirs) and theirs > ours
+
+
+def _rank(version: str) -> tuple:
+    """1.3.0 < 1.4.0-alpha.1 < 1.4.0-alpha.2 < 1.4.0-rc.1 < 1.4.0. By numbers
+    alone 1.4.0-alpha.1 would be above the 1.4.0 it leads to."""
+    numbers, _, stage = str(version).partition("-")
+    if not version_key(numbers):
+        return ()
+    return (version_key(numbers), not stage, re.sub(r"[^a-z]", "", stage.lower()), version_key(stage))
+
+
+def is_prerelease(version: str) -> bool:
+    return "-" in version
+
+
+def _newest(releases: object) -> dict:
+    """Of all releases, the one highest by version: a fix for an older line can
+    have been published after it."""
+    if not isinstance(releases, list):
+        raise ValueError("the answer did not come from GitHub")
+    listed = [r for r in releases if isinstance(r, dict) and not r.get("draft")
+              and _rank(str(r.get("tag_name", "")).lstrip("vV"))]
+    if not listed:
+        raise ValueError("GitHub listed no release")
+    return max(listed, key=lambda r: _rank(str(r["tag_name"]).lstrip("vV")))
 
 
 def check_now(installed: str = __version__) -> CheckResult:
@@ -211,13 +243,15 @@ def check_now(installed: str = __version__) -> CheckResult:
     """
     try:
         response = requests.get(
-            LATEST_API,
+            ALL_API if is_prerelease(installed) else LATEST_API,
             headers={"Accept": "application/vnd.github+json",
                      "User-Agent": f"veim/{installed}"},
             timeout=10,
         )
         response.raise_for_status()
         payload = response.json()
+        if is_prerelease(installed):
+            payload = _newest(payload)
         if not isinstance(payload, dict):
             raise ValueError("the answer did not come from GitHub")
     except Exception as e:

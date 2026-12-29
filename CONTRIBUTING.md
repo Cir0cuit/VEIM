@@ -167,8 +167,13 @@ Releases only when all of that passed:
 The tag has to match `__version__` or the workflow stops before building
 anything — the in-app update check compares the running version against the
 release tag, so a mismatch would either hide a release or advertise one forever.
-Both are a plain X.Y.Z, which the workflow also enforces: the check compares
-the numbers alone, so a `1.0.8rc1` would never be offered `1.0.8`.
+Both are X.Y.Z, which the workflow also enforces.
+
+A pre-release is X.Y.Z-alpha.N, -beta.N or -rc.N, tagged from any branch. The
+workflow publishes it as a pre-release, which GitHub never calls the latest
+release, so VEIM offers it only to those who run a pre-release already. They are
+offered the final release when it is out. The commit of the `definitions`
+submodule it is built with has to be on GitHub, on any branch there.
 
 Publishing the release from the GitHub UI works too: that creates the tag, which
 starts the same workflow, and the installers are uploaded to the release you
