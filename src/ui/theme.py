@@ -5,6 +5,9 @@ from PySide6.QtWidgets import QPushButton, QMenu
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QCursor, QActionGroup
 
+from src.core import settings
+from src.core.logger import log
+
 CHEVRON_DOWN_PATH = os.path.abspath(
     os.path.join(os.path.dirname(__file__), "..", "assets", "icons", "chevron_down.png")
 ).replace("\\", "/")
@@ -79,6 +82,17 @@ class ThemeColors:
     # stands in for, in the success colour instead of the accent.
     success_soft: str = ""
     success_fg: str = ""
+    # The two catalogs: an ISO for the wrong processor does not start, so each
+    # has a colour of its own, blue and orange in every theme. On the buttons
+    # that lead there, over the page, and on its Download buttons.
+    arch_x86: str = "#2f81f7"
+    arch_arm: str = "#e8772e"
+    arch_x86_soft: str = ""
+    arch_arm_soft: str = ""
+    arch_x86_fg: str = ""
+    arch_arm_fg: str = ""
+    arch_x86_text: str = ""
+    arch_arm_text: str = ""
 
     def __post_init__(self):
         self.bg_sidebar = self.bg_sidebar or self.bg_card
@@ -98,6 +112,14 @@ class ThemeColors:
         self.success_soft = self.success_soft or _mix(self.bg_main, self.success, 0.16)
         self.success_fg = self.success_fg or _readable(
             self.success, self.success_soft, self.text_primary)
+        for arch in ("arch_x86", "arch_arm"):
+            colour = getattr(self, arch)
+            soft = getattr(self, f"{arch}_soft") or _mix(self.bg_main, colour, 0.16)
+            fg = getattr(self, f"{arch}_fg") or _readable(colour, soft, self.text_primary)
+            text = getattr(self, f"{arch}_text") or max(
+                ("#ffffff", "#0b0f15"), key=lambda ink: _contrast(ink, colour))
+            for name, value in (("soft", soft), ("fg", fg), ("text", text)):
+                setattr(self, f"{arch}_{name}", value)
 
 THEMES: Dict[str, ThemeColors] = {
     "Dark Modern": ThemeColors(
@@ -121,6 +143,8 @@ THEMES: Dict[str, ThemeColors] = {
         info="#58a6ff",
         bg_sidebar="#0f141b",
         accent_fg="#58a6ff",
+        arch_x86="#58a6ff",
+        arch_arm="#ff9d42",
     ),
     "Amoled Black": ThemeColors(
         name="Amoled Black",
@@ -145,6 +169,8 @@ THEMES: Dict[str, ThemeColors] = {
         bg_sidebar="#000000",
         accent_soft="#1a1a1e",
         icon_chip="#141416",
+        arch_x86="#4a9fd4",
+        arch_arm="#e08a3c",
     ),
     "Gruvbox Dark": ThemeColors(
         name="Gruvbox Dark",
@@ -166,6 +192,8 @@ THEMES: Dict[str, ThemeColors] = {
         danger="#fb4934",
         info="#83a598",
         bg_sidebar="#1d2021",
+        arch_x86="#62b2cc",
+        arch_arm="#fe8019",
     ),
     "Solarized Light": ThemeColors(
         name="Solarized Light",
@@ -193,6 +221,8 @@ THEMES: Dict[str, ThemeColors] = {
         icon_chip="#f0e9d4",
         accent_soft="#dfe8f0",
         accent_fg="#176089",
+        arch_x86="#1b6fa8",
+        arch_arm="#b8430f",
     ),
     "Cyberpunk": ThemeColors(
         name="Cyberpunk",
@@ -214,6 +244,8 @@ THEMES: Dict[str, ThemeColors] = {
         danger="#ff2e63",
         info="#00e5ff",
         accent_soft="#1d2b3d",
+        arch_x86="#00e5ff",
+        arch_arm="#ff9f1c",
     ),
     "Nord": ThemeColors(
         name="Nord",
@@ -235,6 +267,8 @@ THEMES: Dict[str, ThemeColors] = {
         danger="#bf616a",
         info="#5e81ac",
         bg_sidebar="#2b303b",
+        arch_x86="#88c0d0",
+        arch_arm="#e09a6f",
     ),
     "Dracula": ThemeColors(
         name="Dracula",
@@ -256,6 +290,8 @@ THEMES: Dict[str, ThemeColors] = {
         danger="#ff5555",
         info="#8be9fd",
         bg_sidebar="#242530",
+        arch_x86="#8be9fd",
+        arch_arm="#ffb86c",
     ),
     "Clean Light": ThemeColors(
         name="Clean Light",
@@ -280,6 +316,8 @@ THEMES: Dict[str, ThemeColors] = {
         icon_chip="#f2f6fa",
         accent_soft="#e8eefb",
         accent_fg="#1d4ed8",
+        arch_x86="#2563eb",
+        arch_arm="#c2410c",
     ),
 }
 
@@ -405,6 +443,9 @@ def generate_stylesheet(c: ThemeColors) -> str:
     QMenu::item:selected {{
         background-color: {c.bg_card_hover};
         color: {c.accent};
+    }}
+    QMenu::item:disabled {{
+        color: {c.text_muted};
     }}
     QMenu::separator {{
         height: 1px;
@@ -543,7 +584,137 @@ def _component_stylesheet(c: ThemeColors) -> str:
         color: {c.text_primary};
         font-weight: 700;
     }}
+    QPushButton#navItem:disabled {{
+        background-color: transparent;
+        color: {c.text_muted};
+    }}
     QPushButton#navItem:focus {{
+        border-color: {c.border_focus};
+    }}
+
+    /* ---------- The two catalogs ---------- */
+    QLabel#navHeading {{
+        color: {c.text_muted};
+        font-size: 12px;
+        font-weight: 600;
+        padding-left: 2px;
+    }}
+    QPushButton#navX86 {{
+        background-color: transparent;
+        color: {c.arch_x86_fg};
+        border: 2px solid {c.arch_x86};
+        border-radius: 8px;
+        padding: 8px 12px;
+        font-size: 14px;
+        font-weight: 700;
+        text-align: left;
+    }}
+    QPushButton#navX86:hover {{
+        background-color: {c.arch_x86_soft};
+    }}
+    QPushButton#navX86:checked {{
+        background-color: {c.arch_x86};
+        border-color: {c.arch_x86};
+        color: {c.arch_x86_text};
+    }}
+    QPushButton#navX86:disabled {{
+        background-color: transparent;
+        border-color: {c.border};
+        color: {c.text_muted};
+    }}
+    QPushButton#navX86:focus {{
+        border-color: {c.border_focus};
+    }}
+    QFrame#bandX86 {{
+        background-color: {c.arch_x86};
+        border: none;
+    }}
+    QLabel#titleX86 {{
+        color: {c.arch_x86_fg};
+        font-size: 24px;
+        font-weight: 700;
+    }}
+    QPushButton#downloadX86 {{
+        background-color: {c.arch_x86_soft};
+        color: {c.arch_x86_fg};
+        border: 1px solid transparent;
+        border-radius: 8px;
+        padding: 7px 14px;
+        font-size: 12px;
+        font-weight: 700;
+    }}
+    QPushButton#downloadX86:hover {{
+        background-color: {c.arch_x86};
+        color: {c.arch_x86_text};
+        border-color: {c.arch_x86};
+    }}
+    QPushButton#downloadX86:focus {{
+        border-color: {c.border_focus};
+    }}
+    QPushButton#navArm {{
+        background-color: transparent;
+        color: {c.arch_arm_fg};
+        border: 2px solid {c.arch_arm};
+        border-radius: 8px;
+        padding: 8px 12px;
+        font-size: 14px;
+        font-weight: 700;
+        text-align: left;
+    }}
+    QPushButton#navArm:hover {{
+        background-color: {c.arch_arm_soft};
+    }}
+    QPushButton#navArm:checked {{
+        background-color: {c.arch_arm};
+        border-color: {c.arch_arm};
+        color: {c.arch_arm_text};
+    }}
+    QPushButton#navArm:disabled {{
+        background-color: transparent;
+        border-color: {c.border};
+        color: {c.text_muted};
+    }}
+    QPushButton#navArm:focus {{
+        border-color: {c.border_focus};
+    }}
+    QFrame#bandArm {{
+        background-color: {c.arch_arm};
+        border: none;
+    }}
+    QLabel#titleArm {{
+        color: {c.arch_arm_fg};
+        font-size: 24px;
+        font-weight: 700;
+    }}
+    QPushButton#downloadArm {{
+        background-color: {c.arch_arm_soft};
+        color: {c.arch_arm_fg};
+        border: 1px solid transparent;
+        border-radius: 8px;
+        padding: 7px 14px;
+        font-size: 12px;
+        font-weight: 700;
+    }}
+    QPushButton#downloadArm:hover {{
+        background-color: {c.arch_arm};
+        color: {c.arch_arm_text};
+        border-color: {c.arch_arm};
+    }}
+    QPushButton#downloadArm:focus {{
+        border-color: {c.border_focus};
+    }}
+
+    /* ---------- Sidebar downloads ---------- */
+    QPushButton#downloadSummary {{
+        background-color: {c.bg_card};
+        border: 1px solid {c.border};
+        border-radius: 10px;
+        padding: 0;
+    }}
+    QPushButton#downloadSummary:hover {{
+        background-color: {c.row_hover};
+    }}
+    QPushButton#downloadSummary:focus {{
         border-color: {c.border_focus};
     }}
 
@@ -582,6 +753,12 @@ def _component_stylesheet(c: ThemeColors) -> str:
         border: 1px solid {c.accent};
         border-radius: 10px;
     }}
+    /* Pointed out for a moment, to whoever pressed its block on the map. */
+    QFrame#rowFound {{
+        background-color: {c.row_hover};
+        border: 1px solid {c.border_focus};
+        border-radius: 10px;
+    }}
     QFrame#driveCard, QFrame#notice {{
         background-color: {c.bg_card};
         border: 1px solid {c.border};
@@ -599,6 +776,12 @@ def _component_stylesheet(c: ThemeColors) -> str:
     QLabel#rowMeta {{
         color: {c.text_muted};
         font-size: 12px;
+    }}
+    /* A release that will not fit on the drive: worth noticing, not a fault. */
+    QLabel#rowWarn {{
+        color: {_readable(c.warning, c.row_hover, c.text_primary)};
+        font-size: 12px;
+        font-weight: 600;
     }}
     QLabel#rowDesc {{
         color: {c.text_secondary};
@@ -662,6 +845,45 @@ def _component_stylesheet(c: ThemeColors) -> str:
     QPushButton#quietBtn, QPushButton#subtleDanger {{
         color: {c.text_secondary};
         padding: 7px 10px;
+    }}
+    /* Room for three dots, which is all it shows. */
+    QPushButton#moreBtn, QPushButton#moreGhostBtn {{
+        background-color: transparent;
+        border: 1px solid transparent;
+        border-radius: 8px;
+        padding: 0;
+    }}
+    QPushButton#moreGhostBtn {{
+        border-color: {c.border};
+    }}
+    QPushButton#moreBtn:hover, QPushButton#moreGhostBtn:hover {{
+        background-color: {c.bg_card_hover};
+    }}
+    QPushButton#moreGhostBtn:hover, QPushButton#moreBtn:focus, QPushButton#moreGhostBtn:focus {{
+        border-color: {c.border_focus};
+    }}
+    /* As #themeBtn, among the quiet ones. */
+    QPushButton#sortBtn {{
+        background-color: transparent;
+        color: {c.text_secondary};
+        border: 1px solid transparent;
+        border-radius: 8px;
+        padding: 7px 10px;
+        font-size: 12px;
+        font-weight: 600;
+        text-align: left;
+    }}
+    QPushButton#sortBtn:hover {{
+        background-color: {c.bg_card_hover};
+        color: {c.text_primary};
+    }}
+    QPushButton#sortBtn:focus {{
+        border-color: {c.border_focus};
+    }}
+    QPushButton#sortBtn::menu-indicator {{
+        subcontrol-origin: padding;
+        subcontrol-position: center right;
+        right: 8px;
     }}
     QPushButton#quietBtn:hover {{
         background-color: {c.bg_card_hover};
@@ -734,6 +956,13 @@ def _component_stylesheet(c: ThemeColors) -> str:
     QPushButton#filterChip:focus {{
         border-color: {c.border_focus};
     }}
+    /* The accent already edges a checked chip, and in half the themes the
+       focus colour is the accent. Twice as thick, too: Amoled Black's
+       accent is nearly its text colour. */
+    QPushButton#filterChip:checked:focus {{
+        border: 2px solid {c.text_primary};
+        padding: 4px 13px;
+    }}
     /* Colour is kept for what wants attention. A current release reads as
        plain text; a failure is filled; an update carries the accent. */
     QLabel#statusPill, QLabel#okPill, QLabel#warnPill, QLabel#accentPill {{
@@ -794,6 +1023,16 @@ def _component_stylesheet(c: ThemeColors) -> str:
     }}
 
     /* ---------- Empty state ---------- */
+    QWidget#dropPage {{
+        background-color: {c.bg_main};
+    }}
+    QWidget#dropPage QFrame#emptyState {{
+        background-color: {c.accent_soft};
+        border-color: {c.accent_fg};
+    }}
+    QWidget#dropPage QLabel#emptyBody {{
+        color: {c.text_secondary};
+    }}
     QFrame#emptyState {{
         background-color: transparent;
         border: 1.5px dashed {c.border};
@@ -812,9 +1051,7 @@ def _component_stylesheet(c: ThemeColors) -> str:
 
 class ThemeManager:
     def __init__(self):
-        self.pref_file = os.path.join(os.path.expanduser("~"), ".veim_theme")
-        self.selected_theme = "Dark Modern"
-        self._load_pref()
+        self.selected_theme = self._load_pref()
         self.current: ThemeColors = self._resolve_theme(self.selected_theme)
         self.listeners: List[Callable[[ThemeColors], None]] = []
 
@@ -823,7 +1060,7 @@ class ThemeManager:
 
         Read from Qt, which asks the platform itself. This used darkdetect,
         which was never among the dependencies: every build fell back to
-        "Dark", and System Match never matched anything.
+        "Dark", and Match System never matched anything.
         """
         from PySide6.QtCore import Qt
         from PySide6.QtGui import QGuiApplication
@@ -833,7 +1070,7 @@ class ThemeManager:
         return "Dark"
 
     def follow_system(self):
-        """Resolve System Match now that Qt can say how the desktop is set -
+        """Resolve Match System now that Qt can say how the desktop is set -
         this manager is built at import, before there is an application to
         ask - and follow the desktop when it changes while VEIM is open."""
         from PySide6.QtGui import QGuiApplication
@@ -855,28 +1092,27 @@ class ThemeManager:
             return THEMES["Clean Light"] if sys_mode == "Light" else THEMES["Dark Modern"]
         return THEMES.get(theme_name, THEMES["Dark Modern"])
 
-    def _load_pref(self):
-        if os.path.exists(self.pref_file):
+    @staticmethod
+    def _load_pref() -> str:
+        chosen = settings.get("theme", "")
+        if not chosen:
+            # Where VEIM up to 1.3.0 kept it. Taken over once, and left there:
+            # an older VEIM on the same machine still goes by it.
             try:
-                with open(self.pref_file, "r", encoding="utf-8") as f:
-                    val = f.read().strip()
-                    if val in THEMES or val == "System":
-                        self.selected_theme = val
-            except Exception:
+                with open(os.path.join(os.path.expanduser("~"), ".veim_theme"),
+                          encoding="utf-8") as f:
+                    chosen = f.read().strip()
+            except (OSError, ValueError):
                 pass
-
-    def _save_pref(self):
-        try:
-            with open(self.pref_file, "w", encoding="utf-8") as f:
-                f.write(self.selected_theme)
-        except Exception:
-            pass
+            if chosen in THEMES or chosen == "System":
+                settings.set("theme", chosen)
+        return chosen if chosen in THEMES or chosen == "System" else "Dark Modern"
 
     def set_theme(self, theme_name: str):
         if theme_name in THEMES or theme_name == "System":
             self.selected_theme = theme_name
             self.current = self._resolve_theme(theme_name)
-            self._save_pref()
+            settings.set("theme", theme_name)
             self._notify()
 
     def add_listener(self, cb: Callable[[ThemeColors], None]):
@@ -886,13 +1122,15 @@ class ThemeManager:
         for cb in self.listeners:
             try:
                 cb(self.current)
-            except Exception:
-                pass
+            except RuntimeError:
+                pass    # a view that has been closed since it asked to be told
+            except Exception as e:
+                log.exception(f"A view could not take the theme: {e}")
 
 theme_manager = ThemeManager()
 
 class ThemeButton(QPushButton):
-    """Menu button listing every theme in THEMES, plus System Match."""
+    """Menu button listing every theme in THEMES, plus Match System."""
     def __init__(self, parent=None):
         super().__init__("Theme", parent)
         self.setObjectName("themeBtn")
@@ -910,7 +1148,7 @@ class ThemeButton(QPushButton):
         for key in [*THEMES, "System"]:
             if key == "System":
                 menu.addSeparator()
-            act = menu.addAction("System Match" if key == "System" else key)
+            act = menu.addAction("Match System" if key == "System" else key)
             act.setCheckable(True)
             act.setChecked(key == theme_manager.selected_theme)
             act.triggered.connect(lambda _=False, k=key: theme_manager.set_theme(k))

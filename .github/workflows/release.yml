@@ -6,8 +6,9 @@ name: Release
 #
 # The tag must match __version__ in src/__init__.py; the build fails if it does
 # not, because the in-app update check compares against the release tag. Both
-# are a plain X.Y.Z: the check compares the numbers alone, so a 1.0.8rc1 would
-# never be offered 1.0.8.
+# are X.Y.Z, or a pre-release: X.Y.Z-alpha.N from a branch of its own, X.Y.Z-rc.N
+# from dev. That is published as one, which GitHub never calls the latest
+# release, so no VEIM offers it as an update.
 
 on:
   push:
@@ -28,8 +29,8 @@ jobs:
         shell: bash
         run: |
           declared=$(python -c "import re,io;print(re.search(r'__version__ = \"([^\"]+)\"', io.open('src/__init__.py').read()).group(1))")
-          if ! [[ "$declared" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::__version__ $declared is not a plain X.Y.Z release number"
+          if ! [[ "$declared" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-(alpha|rc)\.[0-9]+)?$ ]]; then
+            echo "::error::__version__ $declared is neither X.Y.Z nor X.Y.Z-alpha.N or X.Y.Z-rc.N"
             exit 1
           fi
           if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
@@ -40,6 +41,12 @@ jobs:
             fi
           fi
           echo "version=$declared" >>"$GITHUB_OUTPUT"
+
+  # The whole suite, on every system, for exactly what is tagged.
+  tests:
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
 
   build:
     needs: version
@@ -52,7 +59,10 @@ jobs:
           # Oldest supported image, so the AppImage links against the oldest
           # glibc and still runs on newer distributions.
           - os: ubuntu-22.04
-            target: linux
+            target: linux-x86_64
+          # The same for ARM64, where Qt's wheels need glibc 2.39.
+          - os: ubuntu-24.04-arm
+            target: linux-arm64
           - os: macos-15
             target: macos-arm64
           - os: macos-15-intel
@@ -69,22 +79,46 @@ jobs:
           python-version: "3.12"
 
       - name: Install dependencies
-        run: pip install -r requirements.txt pyinstaller==6.22.3
+        run: pip install -r requirements.txt pyinstaller -c packaging/constraints.txt
 
       # PyInstaller bundles the libraries Qt's xcb plugin links against only
       # when it finds them on the build host; a missing one is skipped with a
       # warning and the AppImage then aborts on desktops that lack it too.
       - name: Install the xcb libraries the AppImage bundles
-        if: matrix.target == 'linux'
+        if: startsWith(matrix.target, 'linux')
         run: |
           sudo apt-get update
           sudo apt-get install -y \
             libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
             libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 \
-            libxcb-xkb1 libxkbcommon-x11-0
+            libxcb-xkb1 libxkbcommon-x11-0 libsm6 libice6
+          # Not bundled: every desktop has its own. The self-test needs them.
+          sudo apt-get install -y libegl1 libgl1
 
       - name: Build the bundle
         run: pyinstaller --noconfirm --clean packaging/veim.spec
+
+      # A module, plugin or asset the bundle lacks shows only when it runs. This
+      # builds every screen, offscreen, and ends with 0 or 1; a hang is a failure.
+      - name: Start the bundle (Windows)
+        if: matrix.target == 'windows'
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          # A windowed program: PowerShell waits for one only when told to.
+          $test = Start-Process dist\VEIM\VEIM.exe -ArgumentList --self-test -Wait -PassThru
+          Get-Content "$env:LOCALAPPDATA\VEIM\veim.log"
+          if ($test.ExitCode -ne 0) { throw "the self-test failed with $($test.ExitCode)" }
+
+      - name: Start the bundle (Linux)
+        if: startsWith(matrix.target, 'linux')
+        timeout-minutes: 5
+        run: dist/VEIM/VEIM --self-test
+
+      - name: Start the bundle (macOS)
+        if: startsWith(matrix.target, 'macos')
+        timeout-minutes: 5
+        run: dist/VEIM.app/Contents/MacOS/VEIM --self-test
 
       # --- Windows: an Inno Setup installer, plus a portable zip -----------
       - name: Build the Windows installer
@@ -109,11 +143,11 @@ jobs:
 
       # --- Linux: an AppImage ----------------------------------------------
       - name: Build the AppImage
-        if: matrix.target == 'linux'
+        if: startsWith(matrix.target, 'linux')
         run: |
           sudo apt-get install -y libfuse2 desktop-file-utils
           curl -fsSL -o /usr/local/bin/appimagetool \
-            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-$(uname -m).AppImage
           chmod +x /usr/local/bin/appimagetool
           packaging/linux/build-appimage.sh "${{ needs.version.outputs.version }}"
           mkdir -p dist/installer
@@ -135,7 +169,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: [version, build]
+    needs: [version, tests, build]
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     steps:
@@ -159,11 +193,13 @@ jobs:
           # `gh release create` has nothing to create and fails with every
           # installer already built. Attach them to what is there instead, and
           # leave the notes as whoever wrote them wrote them.
+          kind=()
+          case "$GITHUB_REF_NAME" in *-*) kind=(--prerelease --latest=false) ;; esac
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             echo "Release $GITHUB_REF_NAME exists; uploading the installers to it."
             gh release upload "$GITHUB_REF_NAME" artifacts/* --clobber
           else
-            gh release create "$GITHUB_REF_NAME" artifacts/* \
+            gh release create "$GITHUB_REF_NAME" artifacts/* "${kind[@]}" \
               --title "VEIM ${{ needs.version.outputs.version }}" \
               --generate-notes
           fi

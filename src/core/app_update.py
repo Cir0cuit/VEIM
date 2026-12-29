@@ -20,22 +20,40 @@ An answer of "no thanks" is remembered: skip_version() retires one release for
 good and snooze() stops the asking for a week. Both are read by is_muted(),
 which only the automatic check consults - somebody who presses the button is
 asking, and gets an answer whatever they refused before.
+
+A pre-release ("1.4.0-alpha.1") is never offered: GitHub leaves it
+out of what it calls the latest release, which is all VEIM asks for. A copy that
+is one itself is offered the release it leads to.
+
+A release comes with one file per system and kind of install, and the one for
+this copy of VEIM is offered with it (Release.download_url). A copy that has
+none - run from source, installed by pip - gets the release page.
 """
-import json
+import os
+import platform
+import re
+import sys
 import time
 from dataclasses import dataclass
-from typing import Optional
+from datetime import datetime, timezone
+from typing import Dict, Optional
 
 import requests
 
 from src import __version__
-from src.core import paths
+from src.core import paths, statefile
 from src.core.logger import log
-from src.core.recipe_base import is_older
+from src.core.recipe_base import version_key
 
 REPO = "Cir0cuit/VEIM"
 LATEST_API = f"https://api.github.com/repos/{REPO}/releases/latest"
 RELEASES_PAGE = f"https://github.com/{REPO}/releases/latest"
+DOWNLOADS = f"https://github.com/{REPO}/releases/download/"
+
+# A release published by hand is there before its installers are, for as long
+# as they take to build. One that still lacks them after a day is not going to
+# get them, and is offered all the same.
+BUILD_TIME = 24 * 3600
 
 SNOOZE_DURATION = 7 * 24 * 3600
 STATE_FILE = "update_check.json"
@@ -49,7 +67,8 @@ UNREACHABLE = "unreachable"
 @dataclass(frozen=True)
 class Release:
     version: str
-    url: str
+    url: str                    # the release page
+    download_url: str = ""      # the file for this copy of VEIM, "" when unknown
 
 
 @dataclass(frozen=True)
@@ -68,25 +87,133 @@ class CheckResult:
 
 
 def _read_state() -> dict:
-    try:
-        with open(paths.state_path(STATE_FILE), encoding="utf-8") as handle:
-            return json.load(handle)
-    except Exception:
-        return {}
+    return statefile.read(paths.state_path(STATE_FILE))
 
 
 def _write_state(state: dict) -> None:
-    try:
-        with open(paths.state_path(STATE_FILE), "w", encoding="utf-8") as handle:
-            json.dump(state, handle)
-    except OSError as e:
-        log.debug(f"Could not record the update check: {e}")
+    statefile.write(paths.state_path(STATE_FILE), state)
 
+
+# --- which file is for this copy ---------------------------------------------
+
+SETUP, PORTABLE, APPIMAGE, DISK_IMAGE = "setup", "portable", "appimage", "disk image"
+SOURCE, PIP, OTHER = "source", "pip", "other"
+
+# The machines release.yml builds an AppImage for, as uname names them.
+APPIMAGE_MACHINES = ("x86_64", "aarch64")
+
+# What to do with the file, or instead of downloading one.
+STEPS = {
+    SETUP: "Close VEIM, then run the downloaded installer.",
+    PORTABLE: "Close VEIM, then replace the files in its folder with those in the zip.",
+    APPIMAGE: "Close VEIM, make the downloaded AppImage executable and use it "
+              "in place of the old one.",
+    DISK_IMAGE: "Close VEIM, open the disk image and drag VEIM to Applications, "
+                "replacing the old one.",
+    SOURCE: "This copy runs from source: update it with git pull --recurse-submodules.",
+    PIP: "This copy was installed with pip: update it with "
+         f"pip install --upgrade git+https://github.com/{REPO}",
+    OTHER: "Choose the file for your system on the release page.",
+}
+
+
+def install_kind() -> str:
+    """How this copy of VEIM got here, which is how a newer one replaces it."""
+    if not paths.is_frozen():
+        return SOURCE if paths.is_checkout() else PIP
+    if sys.platform == "win32":
+        # Inno Setup leaves its uninstaller beside the program.
+        folder = os.path.dirname(sys.executable)
+        return SETUP if os.path.exists(os.path.join(folder, "unins000.exe")) else PORTABLE
+    if sys.platform == "darwin":
+        return DISK_IMAGE
+    return APPIMAGE if os.environ.get("APPIMAGE") else OTHER
+
+
+def _is_translated() -> bool:
+    """An Intel build running on Apple Silicon, which tells it this is an Intel
+    Mac. It should be replaced by the build made for the machine."""
+    try:
+        import ctypes
+        flag, size = ctypes.c_int(0), ctypes.c_size_t(ctypes.sizeof(ctypes.c_int))
+        failed = ctypes.CDLL(None).sysctlbyname(
+            b"sysctl.proc_translated", ctypes.byref(flag), ctypes.byref(size),
+            None, ctypes.c_size_t(0))
+        return failed == 0 and flag.value == 1
+    except Exception:
+        return False
+
+
+def asset_name(version: str) -> str:
+    """The file of release `version` for this copy, as release.yml names it;
+    "" for a copy no file replaces."""
+    kind = install_kind()
+    if kind == SETUP:
+        return f"VEIM-{version}-windows-setup.exe"
+    if kind == PORTABLE:
+        return f"VEIM-{version}-windows-portable.zip"
+    if kind == APPIMAGE and platform.machine() in APPIMAGE_MACHINES:
+        return f"VEIM-{version}-{platform.machine()}.AppImage"
+    if kind == DISK_IMAGE:
+        machine = "arm64" if _is_translated() else platform.machine()
+        return f"VEIM-{version}-macos-{machine}.dmg"
+    return ""
+
+
+def next_step(release: Release) -> str:
+    """One sentence on what to do about `release`, for this copy."""
+    kind = install_kind()
+    if not release.download_url and kind not in (SOURCE, PIP):
+        kind = OTHER
+    return STEPS[kind]
+
+
+def _assets(payload: dict) -> Optional[Dict[str, str]]:
+    """name -> address of each file attached; None when the answer lists none
+    at all, which is not the same as an empty list."""
+    listed = payload.get("assets")
+    if not isinstance(listed, list):
+        return None
+    return {str(a.get("name", "")): str(a.get("browser_download_url", ""))
+            for a in listed if isinstance(a, dict) and a.get("state", "uploaded") == "uploaded"}
+
+
+def _download_url(assets: object, version: str) -> str:
+    """The file for this copy among `assets`. Only ever one of this repository's
+    releases: the address is opened in the user's browser as it is."""
+    url = assets.get(asset_name(version), "") if isinstance(assets, dict) else ""
+    return url if isinstance(url, str) and url.startswith(DOWNLOADS) else ""
+
+
+def _still_building(payload: dict, assets: Optional[Dict[str, str]], version: str) -> bool:
+    """Published, but without what this copy would be updated with."""
+    if assets is None:
+        return False
+    wanted = asset_name(version)
+    if (wanted in assets) if wanted else any(name.startswith("VEIM-") for name in assets):
+        return False
+    try:
+        published = datetime.strptime(str(payload.get("published_at")), "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        return False
+    return time.time() - published.replace(tzinfo=timezone.utc).timestamp() < BUILD_TIME
+
+
+# --- the check ---------------------------------------------------------------
 
 def _newer(candidate: str, installed: str) -> bool:
-    # Releases are plain X.Y.Z (release.yml refuses anything else), so the
-    # numbers are the whole comparison. A tag with none ("nightly") is never newer.
-    return is_older(installed, candidate)
+    # A tag that is no version ("nightly") is never newer.
+    ours, theirs = _rank(installed), _rank(candidate)
+    return bool(ours) and bool(theirs) and theirs > ours
+
+
+def _rank(version: str) -> tuple:
+    """1.3.0 < 1.4.0-alpha.1 < 1.4.0-rc.1 < 1.4.0. By numbers
+    alone 1.4.0-alpha.1 would be above the 1.4.0 it leads to."""
+    numbers, _, stage = str(version).partition("-")
+    if not version_key(numbers):
+        return ()
+    return (version_key(numbers), not stage, re.sub(r"[^a-z]", "", stage.lower()), version_key(stage))
 
 
 def check_now(installed: str = __version__) -> CheckResult:
@@ -105,22 +232,30 @@ def check_now(installed: str = __version__) -> CheckResult:
         )
         response.raise_for_status()
         payload = response.json()
+        if not isinstance(payload, dict):
+            raise ValueError("the answer did not come from GitHub")
     except Exception as e:
         log.debug(f"Update check could not reach GitHub: {e}")
         return CheckResult(UNREACHABLE, error=str(e))
 
     tag = str(payload.get("tag_name", "")).lstrip("vV")
-    url = payload.get("html_url") or RELEASES_PAGE
+    url = str(payload.get("html_url") or RELEASES_PAGE)
+    assets = _assets(payload)
+
+    if _newer(tag, installed) and _still_building(payload, assets, tag):
+        log.info(f"VEIM {tag} is published, but its installers are not there yet")
+        return CheckResult(UP_TO_DATE, latest=installed)
 
     state = _read_state()
-    state["pending"] = {"version": tag, "url": url}
+    state["pending"] = {"version": tag, "url": url, "assets": assets or {}}
     _write_state(state)
 
     if not _newer(tag, installed):
         return CheckResult(UP_TO_DATE, latest=tag)
 
     log.info(f"VEIM {tag} is available (running {installed})")
-    return CheckResult(UPDATE_AVAILABLE, latest=tag, release=Release(tag, url))
+    return CheckResult(UPDATE_AVAILABLE, latest=tag,
+                       release=Release(tag, url, _download_url(assets, tag)))
 
 
 def _pending_release(state: dict, installed: str) -> Optional[Release]:
@@ -129,10 +264,16 @@ def _pending_release(state: dict, installed: str) -> Optional[Release]:
     Every field is read defensively: this file outlives the version that wrote
     it, and a missing key here would kill the checking thread.
     """
-    pending = state.get("pending") or {}
-    if not _newer(pending.get("version", ""), installed):
+    pending = state.get("pending")
+    if not isinstance(pending, dict) or not isinstance(pending.get("version"), str):
         return None
-    return Release(pending["version"], pending.get("url") or RELEASES_PAGE)
+    version = pending["version"]
+    if not _newer(version, installed):
+        return None
+    # The files are kept rather than the one chosen: the copy that asks may be
+    # another than the one that recorded them.
+    return Release(version, str(pending.get("url") or RELEASES_PAGE),
+                   _download_url(pending.get("assets"), version))
 
 
 def check(installed: str = __version__) -> Optional[Release]:
@@ -171,7 +312,8 @@ def is_snoozed() -> bool:
     before the request rather than after: a week of quiet is also a week of not
     troubling GitHub.
     """
-    return time.time() < _read_state().get("snoozed_until", 0)
+    until = _read_state().get("snoozed_until")
+    return isinstance(until, (int, float)) and time.time() < until
 
 
 def is_muted(version: str) -> bool:
@@ -182,7 +324,7 @@ def is_muted(version: str) -> bool:
     check_now() never consults this.
     """
     skipped = _read_state().get("skipped_version", "")
-    if skipped and not _newer(version, skipped):
+    if skipped and isinstance(skipped, str) and not _newer(version, skipped):
         # This release, or one it has already overtaken, was refused.
         return True
     return is_snoozed()

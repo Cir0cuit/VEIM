@@ -13,23 +13,32 @@ guard at the end of build() enforces that.
 
     python tools/capture_docs_screenshots.py [output_dir]
 
-Defaults to docs/images/. Needs a real display: Qt's offscreen platform has no
-fonts here, so text renders as empty boxes.
+Defaults to docs/images/. Runs with QT_QPA_PLATFORM=offscreen too: the text is
+drawn in the typeface VEIM ships.
 """
 import os
 import sys
 import tempfile
 import shutil
+import subprocess
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
+
+from src.core import paths
+
+# Switching themes saves the choice; this run's choices are not yours.
+PREFS = tempfile.mkdtemp(prefix="veim_docs_prefs_")
+paths.isolate(PREFS)
 
 from PySide6.QtWidgets import QApplication
 
 from src.core.branding import load_fonts
 from src.core.downloader import DownloadTask
 from src.core.drive import DriveDetector, DriveInfo
+from src.core.inventory import InventoryManager
+from src.ui import questions  # noqa: E402
 from src.ui.adopt_dialog import AdoptDialog
 from src.ui.app import VEIMMainWindow
 from src.ui.dashboard import DashboardView
@@ -84,6 +93,17 @@ def make_task(total_mb: int, fraction: float, speed: float, eta: int) -> Downloa
     return task
 
 
+def make_hollow(path: str, size: int):
+    """A file of that size with nothing in it: Python's truncate() writes every
+    byte of it on Windows, gigabytes for each picture."""
+    open(path, "wb").close()
+    if sys.platform == "win32":
+        subprocess.run(["fsutil", "sparse", "setflag", path], check=True, capture_output=True)
+    with open(path, "r+b") as handle:
+        handle.seek(size - 1)
+        handle.write(b"\0")
+
+
 def build(app, theme: str, page: str):
     theme_manager.set_theme(theme)
 
@@ -98,13 +118,14 @@ def build(app, theme: str, page: str):
     for filename, size in LOOSE:
         path = os.path.join(workdir, *filename.split("/"))
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "wb") as handle:
-            handle.truncate(size)
+        make_hollow(path, size)
 
     # Downloads must never actually start while capturing, and the report of
     # sorting out Managed_ISOs is a modal box that would stop the script.
     DashboardView._worker_fetch_and_start_download = lambda *a, **kw: None
     DashboardView._report_tidy = lambda self, done: None
+    # The ISOs on it are a few bytes, not the size their records have.
+    InventoryManager.size_problem = lambda self, item: ""
     DriveDetector.inspect_path = staticmethod(lambda path, *_: DriveInfo(
         path=DRIVE_LABEL, label="VENTOY", total_gb=DRIVE_TOTAL_GB,
         free_gb=DRIVE_FREE_GB, used_gb=DRIVE_TOTAL_GB - DRIVE_FREE_GB,
@@ -124,8 +145,11 @@ def build(app, theme: str, page: str):
 
     # A fresh install from the catalog has no row yet, so it gets a card of
     # its own above the list.
-    card = DownloadingCard("ubuntu", "Ubuntu Desktop", "", on_cancel=lambda: None)
-    card.update_progress(make_task(4800, 0.38, 24.6, 122))
+    card = DownloadingCard("ubuntu", "Ubuntu Desktop", "", on_cancel=lambda: None,
+                           on_pause=lambda: None)
+    fresh = make_task(4800, 0.38, 24.6, 122)
+    card.begin_transfer()
+    card.update_progress(fresh)
     library.download_cards["ubuntu::desktop"] = card
     library.download_layout.addWidget(card)
     library.lbl_downloads.show()
@@ -145,10 +169,18 @@ def build(app, theme: str, page: str):
         row.set_status_result(latest if latest else "Unavailable", "")
 
     # An update replaces a file that has a row: that row shows the transfer.
-    row = library.cards[library.inventory_mgr._composite_key(*UPDATING)]
+    updating = library.inventory_mgr._composite_key(*UPDATING)
+    row, update = library.cards[updating], make_task(2800, 0.61, 31.2, 35)
     row.begin_download()
-    row.update_progress(make_task(2800, 0.61, 31.2, 35))
-    library._refresh_subtitle()
+    row.begin_transfer()
+    row.update_progress(update)
+    # Both in the queue, which the sidebar shows the progress of.
+    for ck, edition, task in (("ubuntu::desktop", ("ubuntu", "desktop"), fresh),
+                              (updating, UPDATING, update)):
+        library.active_tasks[ck] = task
+        library.download_targets[ck] = edition
+        library.queue.add(ck, begin=lambda ck=ck, task=task: library.queue.attach(ck, task))
+    library._refresh_rows()
 
     workspace.go_to(page)
     pump(app)
@@ -156,6 +188,7 @@ def build(app, theme: str, page: str):
     # Last, because a drive refresh would otherwise put the temp path back.
     # The two transfers above have about 4 GB still to write between them.
     workspace._poll.stop()
+    workspace.sidebar.set_eject(True, busy=True)
     workspace.sidebar.set_drive(DRIVE_LABEL, DRIVE_FREE_GB, DRIVE_TOTAL_GB, reserved_gb=4.0)
     library.drive_map.set_drive(DRIVE_TOTAL_GB, DRIVE_FREE_GB, reserved_gb=4.0, written_gb=3.4)
     pump(app)
@@ -194,9 +227,9 @@ def main() -> int:
     app = QApplication.instance() or QApplication(sys.argv)
     app.setStyle("Fusion")
     load_fonts()
-    # Switching themes saves the choice; this run's choices are not yours.
-    prefs = tempfile.mkdtemp(prefix="veim_docs_prefs_")
-    theme_manager.pref_file = os.path.join(prefs, "theme")
+
+    # Closing a window with a download on it asks first, and nobody is there.
+    questions.ask = lambda *args, **kwargs: True
 
     # The library in every theme, named after it: theme-dark-modern.png.
     shots = [
@@ -220,7 +253,7 @@ def main() -> int:
         window.close()
         pump(app)
         shutil.rmtree(workdir, ignore_errors=True)
-    shutil.rmtree(prefs, ignore_errors=True)
+    shutil.rmtree(PREFS, ignore_errors=True)
     return 0
 
 

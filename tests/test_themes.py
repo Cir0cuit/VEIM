@@ -4,6 +4,7 @@ Every theme is rendered through one stylesheet keyed on objectName, so a theme
 missing a token or carrying an unreadable pairing breaks the whole app rather
 than one screen. These checks run over all of them.
 """
+import colorsys
 import re
 
 import pytest
@@ -21,6 +22,7 @@ COLOR_FIELDS = [
     "bg_sidebar", "bg_elevated", "row_hover", "accent_soft", "accent_fg", "icon_chip",
     "success_soft", "success_fg",
     "icon_plate", "unmanaged",
+    *(f"arch_{which}{part}" for which in ("x86", "arm") for part in ("", "_soft", "_fg", "_text")),
 ]
 
 
@@ -185,3 +187,27 @@ def test_system_match_follows_the_desktop(qapp, monkeypatch):
                              (Qt.ColorScheme.Unknown, "Dark Modern")):
         monkeypatch.setattr(qapp, "styleHints", lambda s=scheme: Hints(s))
         assert manager._resolve_theme("System").name == expected
+
+
+def _hue(value: str) -> float:
+    return colorsys.rgb_to_hsv(*(c / 255 for c in _rgb(value)))[0] * 360
+
+
+@pytest.mark.parametrize("name", list(THEMES))
+def test_the_two_catalogs_cannot_be_taken_for_each_other(name):
+    """Blue and orange, which colour-blind eyes tell apart as well."""
+    theme = THEMES[name]
+    assert 150 <= _hue(theme.arch_x86) <= 230, "a blue"
+    assert 10 <= _hue(theme.arch_arm) <= 45, "an orange"
+
+
+@pytest.mark.parametrize("name", list(THEMES))
+@pytest.mark.parametrize("arch", ["arch_x86", "arch_arm"])
+def test_a_catalogs_colour_can_be_read(name, arch):
+    theme = THEMES[name]
+    colour, soft, fg, text = (getattr(theme, arch + part) for part in ("", "_soft", "_fg", "_text"))
+    assert contrast(text, colour) >= 4.5, "the chosen button"
+    assert contrast(fg, soft) >= 4.5, "Download"
+    for surface in (theme.bg_main, theme.bg_sidebar):
+        assert contrast(fg, surface) >= 4.5, "the heading, and the other button"
+        assert contrast(colour, surface) >= 3, "the band and the bar"

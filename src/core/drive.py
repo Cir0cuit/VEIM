@@ -7,15 +7,20 @@ directory itself lives on -- so an unused /mnt/usb would otherwise be listed as
 a drive advertising the root filesystem's free space. Only paths the kernel
 says are mount points are offered.
 """
+import json
 import os
 import re
 import shutil
 import platform
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterator, List, Optional, Set, Tuple
+from typing import FrozenSet, Iterator, List, Optional, Set, Tuple
 from PySide6.QtCore import QStorageInfo
+from src.core import disk_layout
 from src.core.logger import log
+from src.core.ventoy_config import OLD_DEFAULT_THEME
+
+MANAGED_FOLDER = "Managed_ISOs"
 
 # Where Linux desktops put removable media: udisks2 uses /run/media/<user>/ on
 # Fedora and its relatives and /media/<user>/ on Debian and its relatives, and
@@ -35,6 +40,22 @@ PSEUDO_FILESYSTEMS = frozenset({
 })
 
 
+# What Qt calls FAT12 to FAT32: Windows "FAT32" or "FAT", Linux "vfat" or
+# "msdos", macOS "msdos". exFAT is a different filesystem without the limit.
+FAT_FILESYSTEMS = frozenset({"fat32", "fat", "vfat", "msdos"})
+FAT_MAX_FILE_BYTES = 4 * 1024 ** 3 - 1
+
+
+def max_file_size(folder: str) -> Optional[int]:
+    """The largest file `folder` can hold, in bytes. None when there is no
+    limit worth naming or the filesystem is unknown."""
+    volume = QStorageInfo(folder)
+    if not volume.isValid():
+        return None
+    name = bytes(volume.fileSystemType()).decode(errors="replace").lower()
+    return FAT_MAX_FILE_BYTES if name in FAT_FILESYSTEMS else None
+
+
 @dataclass
 class DriveInfo:
     path: str
@@ -48,6 +69,11 @@ class DriveInfo:
     is_removable: bool
     has_managed_folder: bool
     warning: str = ""
+    # What the partition table proves, None when it cannot be read. is_ventoy
+    # is this when it is known, and otherwise goes by what is on the drive.
+    ventoy: Optional[bool] = None
+    # On the disk the operating system runs from.
+    is_system: bool = False
 
 
 def _volume_at(path: str) -> Optional[QStorageInfo]:
@@ -61,6 +87,72 @@ def _volume_at(path: str) -> Optional[QStorageInfo]:
     if volume.isValid() and volume.rootPath() == os.path.realpath(path):
         return volume
     return None
+
+
+def _device(volume: QStorageInfo) -> str:
+    return bytes(volume.device()).decode(errors="replace")
+
+
+def _system_disks() -> FrozenSet[str]:
+    """The disks the running system is on, by the names disk_layout gives them."""
+    if platform.system() == "Windows":
+        return disk_layout.disks_of(os.environ.get("SystemDrive", "C:") + "\\", "")
+    found = frozenset()
+    # An image-based Linux shows an overlay as "/", over a real one here.
+    for root in ("/", "/sysroot"):
+        volume = QStorageInfo(root)
+        if volume.isValid():
+            found |= disk_layout.disks_of(root, _device(volume))
+    return found
+
+
+def _set_up_by_somebody(config_file: Path) -> bool:
+    """Whether a ventoy.json holds more than what VEIM writes into one.
+
+    Read here rather than through VentoyConfig, which reads it to change it
+    and logs what it finds: this is asked every few seconds.
+    """
+    try:
+        content = config_file.read_text(encoding="utf-8-sig")
+        data = json.loads(content) if content.strip() else {}
+    except (OSError, ValueError, RecursionError):
+        return True
+    if not isinstance(data, dict):
+        return True
+    ours = {"menu_alias"}
+    # VEIM up to 1.1.2 wrote these two as well.
+    if data.get("control") == [{"VTOY_DEFAULT_SEARCH_ROOT": "/Managed_ISOs"}]:
+        ours.add("control")
+    if (data.get("theme") == OLD_DEFAULT_THEME
+            and not (config_file.parent / "theme" / "theme.txt").exists()):
+        ours.add("theme")
+    return bool(set(data) - ours)
+
+
+def _looks_like_ventoy(folder: Path, volume_label: str, removable: Optional[bool]) -> bool:
+    """The guess for a drive whose partition table cannot be read.
+
+    VEIM makes Managed_ISOs and ventoy/ventoy.json itself, on whatever drive it
+    is given, so neither shows that Ventoy is there. More in ventoy.json than
+    menu names does: somebody has set Ventoy up. So does a volume labelled as
+    Ventoy labels its own, and a ventoy folder, where Ventoy keeps its themes
+    and plugins - but not on a disk that is built in, which is where people
+    unpack Ventoy's installer.
+    """
+    if "ventoy" in volume_label.lower():
+        return True
+    ventoy = folder / "ventoy"
+    try:
+        contents = set(os.listdir(ventoy))
+    except OSError:
+        return False
+    if "ventoy.json" in contents:
+        if _set_up_by_somebody(ventoy / "ventoy.json"):
+            return True
+        contents.discard("ventoy.json")
+        if not contents:
+            return False
+    return removable is not False
 
 
 def _automount_points() -> Set[str]:
@@ -132,8 +224,7 @@ class DriveDetector:
             used_gb = round(used / (1024**3), 2)
             free_pct = round((free / total * 100), 1) if total > 0 else 0.0
 
-            has_ventoy_dir = (p / "ventoy").exists()
-            has_managed = (p / "Managed_ISOs").exists()
+            has_managed = (p / MANAGED_FOLDER).exists()
             label = p.name or str(p)
 
             # The volume the path lives on, mount point or not, so a folder the
@@ -141,14 +232,19 @@ class DriveDetector:
             volume = QStorageInfo(str(p))
             fs_name = bytes(volume.fileSystemType()).decode()
             read_only = volume.isReadOnly()
-            is_removable = False
+            root = volume.rootPath()
+            volume_label = volume.name()
             if platform.system() == "Windows":
-                import ctypes
-                label = volume.name() or label
-                dtype = ctypes.windll.kernel32.GetDriveTypeW(volume.rootPath())
-                is_removable = (dtype == 2)  # DRIVE_REMOVABLE
+                label = volume_label or label
+            elif not volume_label and root == os.path.realpath(p):
+                volume_label = p.name       # mounted under its own label
 
-            is_ventoy = has_ventoy_dir or "ventoy" in label.lower() or has_managed
+            facts = disk_layout.inspect(root, _device(volume)) if root else disk_layout.DiskFacts()
+            is_ventoy = facts.ventoy
+            if is_ventoy is None:
+                is_ventoy = _looks_like_ventoy(p, volume_label, facts.removable)
+            # Not the stick a live system was started from: that one is wanted.
+            is_system = not facts.ventoy and bool(facts.disks & _system_disks())
             warning = ""
             if total_gb < 0.5:
                 warning = "Small partition (possibly EFI/VTOYEFI). Select Ventoy Data partition instead."
@@ -164,13 +260,79 @@ class DriveDetector:
                 used_gb=used_gb,
                 free_pct=free_pct,
                 is_ventoy=is_ventoy,
-                is_removable=is_removable,
+                is_removable=bool(facts.removable),
                 has_managed_folder=has_managed,
-                warning=warning
+                warning=warning,
+                ventoy=facts.ventoy,
+                is_system=is_system,
             )
         except Exception as e:
             log.warning(f"Failed to inspect path {path_str}: {e}")
             return None
+
+    @staticmethod
+    def signature() -> str:
+        """Changes when a drive comes or goes, and touches none of them, so it
+        can be asked for every second or two without waking a disk up.
+
+        A new drive can show up here before its volume can be read: look again
+        shortly after a change.
+        """
+        try:
+            system = platform.system()
+            if system == "Windows":
+                import ctypes
+                return hex(ctypes.windll.kernel32.GetLogicalDrives())
+            if system == "Darwin":
+                return "\n".join(sorted(os.listdir("/Volumes")))
+            # Only what is mounted where drives are looked for: containers and
+            # portals mount and unmount all day.
+            roots = tuple(root + "/" for root in LINUX_MOUNT_ROOTS)
+            with open(MOUNTINFO_PATH, encoding="utf-8", errors="replace") as table:
+                return "".join(line for line in table
+                               if " - " in line and line.split(" ")[4].startswith(roots))
+        except Exception as e:
+            log.debug(f"Could not tell which drives there are: {e}")
+            return ""
+
+    @staticmethod
+    def library_root(path: str) -> str:
+        """The folder to open when `path` was chosen.
+
+        Managed_ISOs is where the ISOs are, so it is what people browse to, but
+        it is the folder holding it that VEIM opens. Opening Managed_ISOs
+        itself would start a second, empty library inside the first.
+        """
+        folder = os.path.abspath(path)
+        # Until there is none: that second library may already have been made.
+        while os.path.basename(folder).lower() == MANAGED_FOLDER.lower():
+            folder = os.path.dirname(folder)
+        return folder
+
+    @staticmethod
+    def enclosing_library(path: str) -> str:
+        """The root of the volume `path` is on, when that is a drive VEIM or
+        Ventoy uses and `path` is a folder somewhere below it; otherwise "".
+
+        Any folder can hold a library, so this is something to ask about, not
+        to correct.
+        """
+        folder = os.path.realpath(path)
+        volume = QStorageInfo(folder)
+        root = os.path.realpath(volume.rootPath()) if volume.isValid() else ""
+        if not root or os.path.normcase(root) == os.path.normcase(folder):
+            return ""
+        info = DriveDetector.inspect_path(root)
+        if info is None or not (info.is_ventoy or info.has_managed_folder):
+            return ""
+        return "" if DriveDetector._is_system_volume(root) else info.path
+
+    @staticmethod
+    def _is_system_volume(root: str) -> bool:
+        """Where the system itself lives is no stick, whatever folders it has."""
+        if platform.system() == "Windows":
+            return root.rstrip("\\/").upper() == os.environ.get("SystemDrive", "C:").upper()
+        return root == "/" or root.startswith("/System/")
 
     @staticmethod
     def _get_windows_drives() -> List[DriveInfo]:
@@ -192,8 +354,9 @@ class DriveDetector:
                         if info.total_gb > 0.2:
                             drives.append(info)
 
-        # Sort: Ventoy drives first, then removable drives, then by free space desc
-        drives.sort(key=lambda d: (d.is_ventoy, d.has_managed_folder, d.is_removable), reverse=True)
+        # Ventoy drives first, then removable ones; the system's own disk last.
+        drives.sort(key=lambda d: (d.is_ventoy, not d.is_system, d.has_managed_folder,
+                                   d.is_removable), reverse=True)
         return drives
 
     @staticmethod

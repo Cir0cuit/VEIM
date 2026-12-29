@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "veim"
-version = "1.3.0"
+version = "1.5.0-rc.1"
 description = "Ventoy Easy ISO Manager - manage Linux distributions and rescue tools on a Ventoy USB drive"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -21,7 +21,8 @@ classifiers = [
     "Topic :: System :: Boot",
 ]
 dependencies = [
-    "PySide6>=6.6.0",
+    # On Linux, 6.12.0 ends VEIM after a few hundred repaints before Python 3.12.
+    "PySide6>=6.6.0,!=6.12.0",
     "requests>=2.28.0",
 ]
 
@@ -44,7 +45,7 @@ packages = ["src", "src.core", "src.ui"]
 py-modules = ["main"]
 
 [tool.setuptools.package-data]
-"src" = ["assets/icons/*", "assets/branding/*"]
+"src" = ["assets/icons/*", "assets/branding/*", "assets/fonts/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

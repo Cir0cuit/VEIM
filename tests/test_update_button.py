@@ -4,7 +4,6 @@ What these pin down is the wording contract: "no updates found" has to mean
 GitHub answered and had nothing newer, never that the check failed, and the
 button must stay distinguishable from the one that checks the ISOs on a drive.
 """
-import threading
 
 import pytest
 
@@ -78,6 +77,19 @@ def test_pressing_download_opens_the_release_page(button, monkeypatch):
     button.click()
 
     assert opened == ["https://example.invalid/releases/v2.0.0"]
+
+
+def test_pressing_download_fetches_the_file_for_this_copy(button, monkeypatch):
+    opened = []
+    monkeypatch.setattr(ub, "open_link", lambda url, parent=None: opened.append(url) or True)
+    file = app_update.DOWNLOADS + "v2.0.0/VEIM-2.0.0-windows-setup.exe"
+    button._report(_result(app_update.UPDATE_AVAILABLE, latest="2.0.0",
+                           release=app_update.Release("2.0.0", "https://example.invalid", file)))
+
+    button.click()
+
+    assert opened == [file]
+    assert "Downloads VEIM 2.0.0" in button.toolTip()
 
 
 def test_the_release_stays_on_offer_when_no_browser_opens(button, monkeypatch):
@@ -205,12 +217,5 @@ def test_it_is_not_the_distribution_update_check(button, qtbot, tmp_path):
 
 def _run_worker_inline(monkeypatch):
     """Run the checking thread's body immediately, so tests do not race it."""
-
-    class _Immediate:
-        def __init__(self, target, daemon=False):
-            self._target = target
-
-        def start(self):
-            self._target()
-
-    monkeypatch.setattr(threading, "Thread", _Immediate)
+    from src.ui import workers
+    monkeypatch.setattr(workers, "start", lambda owner, target, *args, **kw: target(*args))

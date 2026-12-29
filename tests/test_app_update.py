@@ -1,6 +1,9 @@
 """Deciding whether a newer VEIM has been released."""
 import json
+import sys
 import time
+
+import pytest
 
 from src.core import app_update
 
@@ -205,3 +208,187 @@ def test_an_answer_survives_the_next_check(state_file, monkeypatch):
     app_update.check_now(installed="1.0.1")
 
     assert app_update.is_muted("2.0.0")
+
+
+# ------------------------------------------- an answer in an unexpected shape
+
+@pytest.mark.parametrize("payload", [[], "maintenance", None, 5])
+def test_json_that_is_not_an_answer_is_a_failed_check(state_file, monkeypatch, payload):
+    """From a proxy or a portal. The button would stay on "Checking…"."""
+    serve(monkeypatch, payload)
+
+    assert app_update.check_now(installed="1.0.1").state == app_update.UNREACHABLE
+    assert app_update.check(installed="1.0.1") is None
+
+
+@pytest.mark.parametrize("state", [
+    [1, 2], "text",
+    {"pending": "2.0.0", "snoozed_until": "tomorrow", "skipped_version": 2},
+    {"pending": {"version": 2}, "snoozed_until": None, "skipped_version": None},
+    {"pending": {"version": "2.0.0", "assets": ["x"]}},
+])
+def test_a_state_file_of_the_wrong_shape_stops_nothing(state_file, monkeypatch, state):
+    state_file.write_text(json.dumps(state), encoding="utf-8")
+    assert not app_update.is_muted("2.0.0")
+    monkeypatch.setattr(app_update.requests, "get", _offline)
+    app_update.check(installed="1.0.1")
+
+    serve(monkeypatch, {"tag_name": "v2.0.0"})
+    assert app_update.check(installed="1.0.1").version == "2.0.0"
+
+
+# ------------------------------------------------------ the file for this copy
+
+NAMES = ("SHA256SUMS.txt", "VEIM-2.0.0-macos-arm64.dmg", "VEIM-2.0.0-macos-x86_64.dmg",
+         "VEIM-2.0.0-windows-portable.zip", "VEIM-2.0.0-windows-setup.exe",
+         "VEIM-2.0.0-aarch64.AppImage", "VEIM-2.0.0-x86_64.AppImage")
+
+
+def release_of(names=NAMES, base=None, **more):
+    base = base or app_update.DOWNLOADS + "v2.0.0/"
+    return {"tag_name": "v2.0.0", "html_url": "https://example.invalid/v2.0.0",
+            "published_at": "2026-01-01T00:00:00Z",
+            "assets": [{"name": n, "state": "uploaded", "browser_download_url": base + n}
+                       for n in names], **more}
+
+
+@pytest.fixture
+def copy_of(monkeypatch, tmp_path):
+    """Make this process look like one kind of installed VEIM."""
+    def become(system, machine, installer=False, appimage=False, frozen=True,
+               translated=False):
+        monkeypatch.setattr(app_update, "_is_translated", lambda: translated)
+        monkeypatch.setattr(app_update.paths, "is_frozen", lambda: frozen)
+        monkeypatch.setattr(app_update.paths, "is_checkout", lambda: False)
+        monkeypatch.setattr(app_update.sys, "platform", system)
+        monkeypatch.setattr(app_update.platform, "machine", lambda: machine)
+        monkeypatch.setattr(sys, "executable", str(tmp_path / "VEIM"))
+        if installer:
+            (tmp_path / "unins000.exe").write_text("")
+        if appimage:
+            monkeypatch.setenv("APPIMAGE", "/home/ana/VEIM.AppImage")
+        else:
+            monkeypatch.delenv("APPIMAGE", raising=False)
+    return become
+
+
+@pytest.mark.parametrize("copy, name, step", [
+    (dict(system="win32", machine="AMD64", installer=True), "VEIM-2.0.0-windows-setup.exe",
+     "installer"),
+    (dict(system="win32", machine="AMD64"), "VEIM-2.0.0-windows-portable.zip", "zip"),
+    (dict(system="linux", machine="x86_64", appimage=True), "VEIM-2.0.0-x86_64.AppImage",
+     "AppImage"),
+    (dict(system="linux", machine="aarch64", appimage=True), "VEIM-2.0.0-aarch64.AppImage",
+     "AppImage"),
+    (dict(system="darwin", machine="arm64"), "VEIM-2.0.0-macos-arm64.dmg", "Applications"),
+    (dict(system="darwin", machine="x86_64"), "VEIM-2.0.0-macos-x86_64.dmg", "Applications"),
+    # The Intel build on Apple Silicon, which reports the processor it is shown.
+    (dict(system="darwin", machine="x86_64", translated=True), "VEIM-2.0.0-macos-arm64.dmg",
+     "Applications"),
+    # Nothing among the files replaces these.
+    (dict(system="linux", machine="riscv64", appimage=True), "", "release page"),
+    (dict(system="linux", machine="x86_64"), "", "release page"),
+    (dict(system="linux", machine="x86_64", frozen=False), "", "pip install"),
+])
+def test_each_copy_is_offered_its_own_file(state_file, monkeypatch, copy_of, copy, name, step):
+    copy_of(**copy)
+    serve(monkeypatch, release_of())
+
+    release = app_update.check(installed="1.0.1")
+
+    assert release.download_url == (app_update.DOWNLOADS + "v2.0.0/" + name if name else "")
+    assert release.url == "https://example.invalid/v2.0.0"
+    assert step in app_update.next_step(release)
+
+
+def test_a_checkout_is_told_to_pull(state_file, monkeypatch):
+    serve(monkeypatch, release_of())
+    release = app_update.check(installed="1.0.1")
+
+    assert release.download_url == ""
+    assert "git pull" in app_update.next_step(release)
+
+
+def test_the_file_is_still_offered_without_a_connection(state_file, monkeypatch, copy_of):
+    """And to another copy than the one that asked: they share the record."""
+    copy_of("win32", "AMD64", installer=True)
+    serve(monkeypatch, release_of())
+    app_update.check(installed="1.0.1")
+
+    monkeypatch.setattr(app_update.requests, "get", _offline)
+    copy_of("darwin", "arm64")
+
+    assert app_update.check(installed="1.0.1").download_url.endswith("macos-arm64.dmg")
+
+
+def test_a_file_from_anywhere_else_is_not_offered(state_file, monkeypatch, copy_of):
+    copy_of("darwin", "arm64")
+    serve(monkeypatch, release_of(base="https://example.invalid/"))
+
+    assert app_update.check(installed="1.0.1").download_url == ""
+
+
+# ------------------------------------------- published before it can be used
+
+def _published(hours_ago):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - hours_ago * 3600))
+
+
+@pytest.mark.parametrize("names", [(), ("SHA256SUMS.txt",), ("VEIM-2.0.0-macos-arm64.dmg",)])
+def test_a_release_whose_installers_are_being_built_waits(state_file, monkeypatch, copy_of, names):
+    copy_of("win32", "AMD64", installer=True)
+    serve(monkeypatch, release_of(names, published_at=_published(1)))
+
+    assert app_update.check(installed="1.0.1") is None
+    assert app_update.check_now(installed="1.0.1").state == app_update.UP_TO_DATE
+
+    serve(monkeypatch, release_of(published_at=_published(2)))
+    assert app_update.check(installed="1.0.1").download_url.endswith("setup.exe")
+
+
+def test_a_copy_without_a_file_of_its_own_waits_for_any(state_file, monkeypatch):
+    serve(monkeypatch, release_of((), published_at=_published(1)))
+    assert app_update.check(installed="1.0.1") is None
+
+    serve(monkeypatch, release_of(("VEIM-2.0.0-macos-arm64.dmg",), published_at=_published(1)))
+    assert app_update.check(installed="1.0.1").version == "2.0.0"
+
+
+def test_a_release_that_never_gets_this_file_is_not_hidden_for_ever(
+        state_file, monkeypatch, copy_of):
+    copy_of("darwin", "x86_64")
+    serve(monkeypatch, release_of(("VEIM-2.0.0-macos-arm64.dmg",), published_at=_published(30)))
+
+    release = app_update.check(installed="1.0.1")
+
+    assert release.version == "2.0.0" and release.download_url == ""
+    assert "release page" in app_update.next_step(release)
+
+
+# ------------------------------------------------------------ pre-releases
+
+@pytest.mark.parametrize("candidate, installed, newer", [
+    ("1.4.0", "1.4.0-alpha.1", True),           # what it led to
+    ("1.4.0-alpha.1", "1.4.0", False),
+    ("1.4.0-alpha.10", "1.4.0-alpha.9", True),
+    ("1.4.0-rc.1", "1.4.0-alpha.3", True),
+    ("1.4.0-alpha.1", "1.4.0-alpha.1", False),
+    ("1.4.0-alpha.1", "1.3.9", True),
+    ("1.3.9", "1.4.0-alpha.1", False),
+    ("nightly-1", "1.4.0-alpha.1", False),
+])
+def test_a_prerelease_ranks_below_its_release(candidate, installed, newer):
+    assert app_update._newer(candidate, installed) is newer
+
+
+@pytest.mark.parametrize("installed, offered", [
+    ("1.4.0-alpha.1", True), ("1.4.0-rc.1", True), ("1.3.0", True), ("1.4.0", False)])
+def test_every_copy_asks_for_the_latest_release_only(state_file, monkeypatch, installed, offered):
+    """GitHub leaves pre-releases out of that answer, so nobody is offered one:
+    not even who runs one. The release itself is offered to them as well."""
+    asked = []
+    monkeypatch.setattr(app_update.requests, "get",
+                        lambda url, **k: asked.append(url) or _Response({"tag_name": "v1.4.0"}))
+    release = app_update.check(installed=installed)
+    assert (release is not None) is offered
+    assert asked == [app_update.LATEST_API]

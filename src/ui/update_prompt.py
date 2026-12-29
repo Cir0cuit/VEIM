@@ -8,14 +8,17 @@ So the check now interrupts once, properly, and every button on it is an
 answer. Download takes it, Skip This Version retires that release for good,
 and Remind Me in a Week stops the asking. Closing the dialog is the fourth
 answer - not now - and it is asked again on the next run.
+
+It opens by itself, over whatever its user was typing or about to press. So
+Enter is Download, which can be taken back, and Space is nothing.
 """
-import threading
 
 from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QVBoxLayout
 
 from src import __version__
 from src.core import app_update
+from src.ui import workers
 from src.ui.components import make_button, open_link
 
 # What the dialog says a release contains. Deliberately fixed text: the notes
@@ -35,6 +38,8 @@ class UpdatePrompt(QDialog):
         self.setWindowTitle("VEIM update")
         self.setModal(True)
         self.setMinimumWidth(460)
+        # So that the keyboard can rest on the dialog rather than on a button.
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(26, 24, 26, 20)
@@ -52,8 +57,28 @@ class UpdatePrompt(QDialog):
         self.lbl_summary.setObjectName("rowDesc")
         self.lbl_summary.setWordWrap(True)
         self.lbl_summary.setTextFormat(Qt.TextFormat.PlainText)
+        # Beside what it is about, and out of the row of answers. Without a file
+        # for this copy, Download opens the same page.
+        self.btn_notes = make_button("What's New", "ghost", self._show_notes)
+        self.btn_notes.setToolTip(f"Opens the {release.version} release page.")
+        if not release.download_url:
+            self.btn_notes.hide()
+        about = QHBoxLayout()
+        about.setSpacing(10)
+        about.addWidget(self.lbl_summary, 1)
+        about.addWidget(self.btn_notes)
         root.addSpacing(12)
-        root.addWidget(self.lbl_summary)
+        root.addLayout(about)
+
+        # What comes after the download, said while there is still a VEIM open
+        # to say it. Selectable: for some copies it is a command.
+        self.lbl_step = QLabel(app_update.next_step(release))
+        self.lbl_step.setObjectName("rowDesc")
+        self.lbl_step.setWordWrap(True)
+        self.lbl_step.setTextFormat(Qt.TextFormat.PlainText)
+        self.lbl_step.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        root.addSpacing(6)
+        root.addWidget(self.lbl_step)
 
         root.addSpacing(20)
 
@@ -75,12 +100,21 @@ class UpdatePrompt(QDialog):
         actions.addWidget(self.btn_download)
         root.addLayout(actions)
 
+        for button in (self.btn_skip, self.btn_later, self.btn_notes):
+            button.setAutoDefault(False)
+        self.btn_download.setDefault(True)
+        self.setFocus()
+
     def _download(self):
         # Only close on a browser that actually started: the dialog is the only
         # thing still offering this release, and dismissing it on a link that
         # went nowhere would take that away too.
-        if open_link(self.release.url, self):
+        if open_link(self.release.download_url or self.release.url, self):
             self.accept()
+
+    def _show_notes(self):
+        # Reading about it is not an answer: the dialog stays.
+        open_link(self.release.url, self)
 
     def _skip(self):
         app_update.skip_version(self.release.version)
@@ -125,7 +159,7 @@ class UpdateNotifier(QObject):
                 # the notifier out from under this thread.
                 pass
 
-        threading.Thread(target=_worker, daemon=True).start()
+        workers.start(self._bridge, _worker)
 
     def _raise_prompt(self, release):
         UpdatePrompt(release, self._window).exec()

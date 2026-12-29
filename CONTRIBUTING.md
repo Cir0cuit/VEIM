@@ -5,11 +5,16 @@ git clone --recurse-submodules https://github.com/Cir0cuit/VEIM
 cd VEIM
 pip install -e ".[dev]"
 
-pytest                  # the app: 550-odd tests, no network and no display needed
+pytest                  # the app: 1600-odd tests, no network and no display needed
 ```
 
 The offline suite runs headless on Qt's `offscreen` platform, and is what CI
-runs on Linux, Windows and macOS across Python 3.10 and 3.12.
+runs on Linux (x86-64 and ARM64), Windows and macOS across Python 3.10 and
+3.12. Every test gets a per-user folder of its own and sees none of the
+computer's drives (`tests/conftest.py`).
+
+`python main.py --self-test` starts VEIM without a window, loads the
+definitions, opens an empty folder as a drive and exits 0 or 1.
 
 Work happens on `dev`. `main` is what gets tagged and released.
 
@@ -49,43 +54,62 @@ the submodule forward: the README's catalog is generated from it.
 ## Layout
 
 ```
-main.py                    entry point
+main.py                    entry point, --version and --self-test
 src/
-├── core/
+├── core/                  no widgets in here
 │   ├── paths.py           where the app may read from and write to
+│   ├── settings.py        what the user has chosen, in settings.json
+│   ├── statefile.py       reading and writing small JSON files
+│   ├── logger.py          the log, and errors nothing caught
+│   ├── about.py           the versions at work, for a report
 │   ├── branding.py        VEIM's own icon and typeface, and the Windows taskbar identity
 │   ├── drive.py           cross-platform removable and Ventoy drive detection
-│   ├── downloader.py      resumable transfers, SHA-256, archives, rate metering
+│   ├── disk_layout.py     whether the partition table says the disk carries Ventoy
+│   ├── eject.py           ejecting the whole USB device
+│   ├── power.py           holding off sleep while downloads run
+│   ├── taskbar.py         progress on the Windows taskbar button
+│   ├── downloader.py      resumable transfers and copies: space, checksums, archives,
+│   │                      writing out, partial files
+│   ├── readback.py        reading an image back from the drive to verify it
 │   ├── inventory.py       what is on the drive, reconciled against the filesystem;
-│   │                      adoption candidates and exclusions
-│   ├── ventoy_config.py   ventoy.json aliases and the search root
+│   │                      adoption, updates, everything that moves or deletes files
+│   ├── ventoy_config.py   ventoy.json: menu names, and entries that follow their file
+│   ├── iso_list.py        a saved list of editions
 │   ├── recipe_base.py     the contract with the definitions: DistroRecipe,
 │   │                      DownloadInfo, FlavorInfo, ScrapeError, IsoIdentity,
 │   │                      version_key, is_older
 │   ├── definitions.py     the check for newer definitions, and loading them
+│   ├── check_memory.py    what the update checks last found
+│   ├── connection.py      whether there is a connection at all
 │   ├── icons.py           logo sources, and High-DPI caching of the shipped logos
-│   ├── app_update.py      whether a newer VEIM has been released
-│   ├── browser.py         opening a link without the bundle's environment
-│   └── logger.py
+│   ├── app_update.py      whether a newer VEIM has been released, and which file is yours
+│   └── browser.py         opening links and folders without the bundle's environment
 ├── assets/
 │   ├── branding/          VEIM's own mark
 │   ├── fonts/             Atkinson Hyperlegible Next, and its licence
 │   └── icons/             one rendered logo per catalog entry, shipped
 └── ui/
-    ├── theme.py           palettes and the entire stylesheet
-    ├── components.py      shared widgets: rows, chips, drive map, flow layout, combo box
-    ├── sidebar.py         navigation and drive summary
+    ├── app.py             root window, and closing it
     ├── drive_picker.py    startup drive chooser
-    ├── dashboard.py       installed library and download orchestration
-    ├── distro_card.py     one installed row: check, update in place, remove
-    ├── unmanaged_row.py   one image VEIM leaves alone: adopt, menu name, delete
-    ├── downloading_card.py  a fresh install that has no row yet
-    ├── adopt_dialog.py    choosing which loose ISOs to take in
+    ├── workspace.py       sidebar plus pages, shortcuts, the drive coming and going
+    ├── sidebar.py         navigation, the two catalogs, downloads and drive summary, Eject
+    ├── dashboard.py       the library page: DashboardView, put together from the next eight
+    ├── transfers.py       from the button to the ISO in the inventory
+    ├── making_room.py     updates that fit only once the old ISO is gone
+    ├── unfinished.py      paused, failed and interrupted downloads
+    ├── checking.py        update checks, and remembering them
+    ├── verifying.py       reading ISOs back
+    ├── row_actions.py     what the buttons and the menu of a row do
+    ├── bringing_in.py     files from the computer
+    ├── list_actions.py    saving a list, installing from one
+    ├── arranging.py       sorting, filtering, finding a row
+    ├── download_queue.py  whose turn it is, and overall progress
+    ├── workers.py         threads that report to a view that may be gone
+    ├── distro_card.py, downloading_card.py, unmanaged_row.py    the rows
     ├── catalog_view.py    browsable catalog
-    ├── update_prompt.py   the automatic check, and the dialog it raises
-    ├── update_button.py   the drive picker's "Check for VEIM Updates"
-    ├── workspace.py       sidebar plus pages
-    └── app.py             root window
+    ├── components.py      shared widgets: rows, chips, drive map, flow layout, combo box
+    ├── theme.py           palettes and the entire stylesheet
+    └── ...                dialogs, notices, menus and texts, one module each
 definitions/               the VEIM-definitions submodule: recipes, catalog,
                            filename rules
 packaging/                 PyInstaller spec and the per-OS installer recipes
@@ -110,7 +134,9 @@ catalog entry has none.
 ## Adding a theme
 
 Add a `ThemeColors` entry to `THEMES` in `src/ui/theme.py`. The theme menu and
-the stylesheet are both generated from it. The suite checks every palette for
+the stylesheet are both generated from it. `arch_x86` and `arch_arm` are the
+colours of the two catalogs: a blue and an orange, so that they mean the same in
+every theme. The suite checks every palette for
 text contrast, for a readable button label, and for surfaces that would make a
 row invisible against its background.
 
@@ -126,26 +152,47 @@ git tag v1.0.0
 git push origin v1.0.0
 ```
 
-`.github/workflows/release.yml` builds on four runners and publishes the result
-to GitHub Releases:
+`.github/workflows/release.yml` runs the test suite, builds on five runners,
+starts each bundle with `--self-test`, and publishes the result to GitHub
+Releases only when all of that passed:
 
 | Runner | Artifact |
 |---|---|
 | `windows-latest` | Inno Setup installer, plus a portable zip |
-| `ubuntu-22.04` | AppImage |
+| `ubuntu-22.04` | AppImage for x86-64 |
+| `ubuntu-24.04-arm` | AppImage for ARM64 |
 | `macos-15` | Apple Silicon disk image |
 | `macos-15-intel` | Intel disk image |
 
 The tag has to match `__version__` or the workflow stops before building
 anything — the in-app update check compares the running version against the
 release tag, so a mismatch would either hide a release or advertise one forever.
-Both are a plain X.Y.Z, which the workflow also enforces: the check compares
-the numbers alone, so a `1.0.8rc1` would never be offered `1.0.8`.
+Both are X.Y.Z, which the workflow also enforces.
+
+A build for testing is a pre-release, named for the branch it comes from:
+
+| Branch | Version |
+|---|---|
+| any but `dev` and `main` | `X.Y.Z-alpha.N` |
+| `dev` | `X.Y.Z-rc.N`, a release candidate |
+| `main` | `X.Y.Z` |
+
+The workflow publishes alpha and rc as pre-releases on GitHub, and only there:
+GitHub never calls one the latest release, so VEIM offers it to nobody. Who runs
+one is offered the final release when it is out. The commit of the `definitions`
+submodule it is built with has to be on GitHub, on any branch there.
+
+A branch goes into `dev` as one squashed commit, with the changelog of the
+branch as its message.
 
 Publishing the release from the GitHub UI works too: that creates the tag, which
 starts the same workflow, and the installers are uploaded to the release you
-already wrote. Whichever way the tag arrives, the release ends up with four
-installers and `SHA256SUMS.txt` attached.
+already wrote. Whichever way the tag arrives, the release ends up with two
+Windows files, two AppImages, two disk images and `SHA256SUMS.txt` attached.
+
+The versions a release is built with are pinned in `packaging/constraints.txt`.
+PySide6 decides the oldest macOS VEIM starts on; the spec takes it from there into
+the app, and the README states it.
 
 Everything starts from PyInstaller: `pyinstaller packaging/veim.spec` produces
 `dist/VEIM` (`dist/VEIM.app` on macOS), and the per-platform scripts under
@@ -166,7 +213,7 @@ install with `pip install -e ".[dev]"` first.
 |---|---|
 | `tools/fetch_icons.py` | Fetches and renders the distribution logos in `ICON_URLS` into `src/assets/icons/`, which is committed and shipped; only missing ones, or all of them with `--force`. Checks each result: Qt renders a subset of SVG and fails silently on the rest, writing a blank image rather than none. |
 | `tools/build_icons.py` | Renders `src/assets/branding/veim.svg` into the PNG, `.ico` and `.icns` files the app and the installers use. Run it after editing the SVG. |
-| `tools/capture_docs_screenshots.py` | Regenerates the images the README embeds, from a scripted drive that puts a row in every state, plus the adoption dialog. Refuses to save if the sidebar shows a real path instead of `K:\`. Needs a display. |
+| `tools/capture_docs_screenshots.py` | Regenerates the images the README embeds, from a scripted drive that puts a row in every state, plus the adoption dialog. Refuses to save if the sidebar shows a real path instead of `K:\`. Works with `QT_QPA_PLATFORM=offscreen`. |
 | `tools/readme_catalog.py` | Prints the README's catalog section from the registry; `--write` puts it in place. |
 | `tools/capture_ui_screenshots.py` | Renders the UI to `screenshots/` for local inspection. Not for documentation — the captures show a real path. |
 | `tools/audit_icons.py` | Compares each Wikimedia logo against Wikimedia's own rendering of the same file. Run it after adding an SVG: Qt renders a subset of SVG and fails silently on the rest, producing a wrong image rather than none. |

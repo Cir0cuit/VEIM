@@ -77,10 +77,16 @@ def is_older(candidate: str, installed: str) -> bool:
     return bool(ours) and bool(theirs) and theirs < ours
 
 
+# The processors an image can be for; ANY_ARCH starts on both.
+X86_64, ARM64, ANY_ARCH = "x86_64", "arm64", "any"
+
+
 @dataclass
 class FlavorInfo:
     id: str
     name: str
+    # Definitions name it only to a VEIM that has this field.
+    arch: str = X86_64
 
 
 

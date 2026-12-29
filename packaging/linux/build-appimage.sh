@@ -3,7 +3,8 @@
 #
 #   packaging/linux/build-appimage.sh <version>
 #
-# Writes dist/VEIM-<version>-x86_64.AppImage.
+# Writes dist/VEIM-<version>-<arch>.AppImage, with <arch> x86_64 or aarch64: the
+# machine it runs on, since PyInstaller builds for no other.
 set -euo pipefail
 
 VERSION="${1:?usage: build-appimage.sh <version>}"
@@ -15,8 +16,14 @@ APPDIR="$DIST/VEIM.AppDir"
 
 # Qt's xcb plugin needs these and many desktops do not install them. PyInstaller
 # copies them only when the build host has them, and skips them with a warning.
+# The last ones differ: Qt is built another way for each processor.
+MACHINE="$(uname -m)"
+case "$MACHINE" in
+    aarch64) more="libSM.so.6 libICE.so.6" ;;
+    *) more="libxcb-util.so.1" ;;
+esac
 for lib in libxcb-cursor.so.0 libxcb-icccm.so.4 libxcb-image.so.0 \
-           libxcb-keysyms.so.1 libxcb-render-util.so.0 libxkbcommon-x11.so.0; do
+           libxcb-keysyms.so.1 libxcb-render-util.so.0 libxkbcommon-x11.so.0 $more; do
     [ -n "$(find "$DIST/VEIM" -name "$lib*" -print -quit)" ] ||
         { echo "dist/VEIM lacks $lib; install it on the build host" >&2; exit 1; }
 done
@@ -43,6 +50,6 @@ exec "$HERE/usr/bin/VEIM" "$@"
 EOF
 chmod +x "$APPDIR/AppRun"
 
-OUT="$DIST/VEIM-$VERSION-x86_64.AppImage"
-ARCH=x86_64 appimagetool --appimage-extract-and-run "$APPDIR" "$OUT"
+OUT="$DIST/VEIM-$VERSION-$MACHINE.AppImage"
+ARCH="$MACHINE" appimagetool --appimage-extract-and-run "$APPDIR" "$OUT"
 echo "$OUT"

@@ -1,15 +1,40 @@
+"""Putting an image on the drive: downloads, and copies of local files.
+
+A transfer writes `<image>.part`, with what is known about it beside it in
+`<image>.meta.part`. Once every byte is there it is flushed to the drive,
+checked, and only then renamed to the image. Two rules hold throughout: an
+image is never replaced by something that did not pass its checks, and once
+every byte has arrived no error leads to another download of the same bytes.
+"""
 import contextlib
-import os
-import time
+import ctypes
+import email.utils
+import errno
 import hashlib
-import threading
-import zipfile
-import requests
+import http.client
+import json
+import os
+import re
 import shutil
+import stat
+import sys
+import threading
+import time
+import zipfile
+import zlib
 from collections import deque
-from typing import Callable, Optional
+from dataclasses import dataclass
+from typing import Callable, Dict, Iterable, Iterator, List, Optional, TypeVar
 from urllib.parse import urlparse
+
+import requests
+import urllib3
+from PySide6.QtCore import QLockFile
+
+from src.core import paths
+from src.core.drive import max_file_size
 from src.core.logger import log
+from src.core.recipe_base import ScrapeError
 from src.core.ventoy_config import is_bootable
 
 # Speed is averaged over this window; a single chunk-to-chunk sample measures
@@ -22,6 +47,17 @@ PROGRESS_INTERVAL_SECONDS = 0.5
 # Weight of a new ETA estimate against the running one.
 ETA_SMOOTHING = 0.2
 
+CHUNK_BYTES = 128 * 1024
+# Where only a full chunk can be waited for: a slow mirror needs seconds for it.
+SMALL_CHUNK_BYTES = 8 * 1024
+BLOCK_BYTES = 1024 * 1024
+
+# Seconds to connect, and seconds of silence before a read is given up. A
+# blocked read cannot be interrupted from another thread, so this is also how
+# long a cancelled transfer can hold its file; giving up costs little, because
+# the next attempt resumes.
+TIMEOUTS = (20, 20)
+
 # Pauses before each retry of a transfer that stopped without making
 # progress. A dropped Wi-Fi link or a router coming back takes tens of
 # seconds; retrying four times inside six seconds was giving up in the
@@ -30,33 +66,82 @@ ETA_SMOOTHING = 0.2
 # failures, it is one download that needs resuming.
 RETRY_DELAYS_SECONDS = (2, 5, 10, 20)
 
+# The longest a mirror's Retry-After is followed.
+RETRY_AFTER_LIMIT_SECONDS = 120
+
+# How much may sit in the system's write cache. Without this most of an ISO
+# could still be in memory at the end, and the last flush - which cannot be
+# cancelled - took minutes.
+FLUSH_EVERY_BYTES = 64 * 1024 * 1024
+
+# How long a file another program holds open is waited for.
+IN_USE_PATIENCE_SECONDS = 10
+
+# Added to the image's name. They end in ".part" so that every VEIM version
+# leaves both alone.
+PART_SUFFIX = ".part"
+META_SUFFIX = ".meta.part"
+# Between the image's name and those for a copy: an unfinished one is no
+# beginning of a download, and VEIM 1.3 goes on with any "<image>.part".
+COPY_INFIX = ".copy"
+
+T = TypeVar("T")
+
+_lock = threading.Lock()        # guards the two dicts below and each task's flags
+
 # Bytes each running transfer still has to write, by task. A free-space check
 # that looked only at the disk let six downloads start at once onto a drive
 # with room for two: each one, on its own, fitted.
-_reservations: dict = {}
-_reservations_lock = threading.Lock()
+_reservations: Dict["DownloadTask", int] = {}
+
+# The task writing each image. A second writer on one .part interleaves two
+# downloads into it, so there is only ever one, whichever view started it.
+_writing: Dict[str, "DownloadTask"] = {}
 
 
 def reserved_bytes(except_task=None) -> int:
     """What the transfers in flight are still going to write."""
-    with _reservations_lock:
+    with _lock:
         return sum(n for t, n in _reservations.items() if t is not except_task)
 
 
-def _reserve(task, remaining: int) -> None:
-    with _reservations_lock:
-        _reservations[task] = max(remaining, 0)
+def reserve(task: "DownloadTask", n_bytes: int) -> None:
+    """Claim room for `task`, also ahead of its start. cancel() or stop()
+    gives it back, and so does the end of the transfer."""
+    with _lock:
+        # A cancelled transfer gave its room back already; its thread may
+        # still be on the way out.
+        if not task.halted:
+            _reservations[task] = max(n_bytes, 0)
 
 
-def _release(task) -> None:
-    with _reservations_lock:
-        _reservations.pop(task, None)
+def _path_key(path: str) -> str:
+    """One name for one file. Case is dropped because sticks ignore it."""
+    return os.path.realpath(path).casefold()
+
+
+def _process_lock(key: str) -> Optional[QLockFile]:
+    """The lock that keeps a second VEIM process off the same image. It lives
+    in the per-user folder: a drive may be read-only, full or gone. None when
+    that folder cannot be written to, which is no reason to refuse a download."""
+    name = hashlib.sha256(key.encode("utf-8", "surrogatepass")).hexdigest()[:24]
+    try:
+        lock = QLockFile(paths.state_path(f"transfer-{name}.lock"))
+    except OSError as e:
+        log.warning(f"No lock against a second VEIM process: {e}")
+        return None
+    # Never stale by age, since a transfer can take hours. One left by a
+    # process that is gone is recognised by its process id.
+    lock.setStaleLockTime(0)
+    return lock
 
 
 def _headers_for(url: str) -> dict:
     ua = ("curl/8.4.0" if ("sourceforge" in url or "ibiblio" in url)
           else "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
-    return {"User-Agent": ua, "Accept": "*/*"}
+    # Uncompressed: a compressed reply states the compressed size, and the
+    # percentage, the space check and every resume offset are then wrong.
+    return {"User-Agent": ua, "Accept": "*/*", "Accept-Encoding": "identity"}
 
 
 def probe_size(url: str, session: Optional[requests.Session] = None) -> int:
@@ -89,18 +174,178 @@ def free_for_download(dest_dir: str) -> int:
     return free - reserved_bytes()
 
 
+def _gb(n: int) -> str:
+    return f"{n / 1024 ** 3:.2f} GB"
+
+
+def too_large_for(folder: str, n_bytes: int) -> str:
+    """Why a file of this size cannot be stored in `folder`, or ""."""
+    limit = max_file_size(folder)
+    if limit is None or n_bytes <= limit:
+        return ""
+    return (f"This drive is formatted as FAT32, which cannot hold a file of 4 GB or more, "
+            f"and this one is {_gb(n_bytes)}. Reformatting the Ventoy partition as exFAT "
+            f"solves that, but erases it.")
+
+
 class DownloadError(Exception):
-    pass
+    """A transfer ended, and the message says why in words for the user."""
+
 
 class InsufficientSpaceError(DownloadError):
     pass
 
+
+class FileTooLargeError(DownloadError):
+    """The drive's filesystem cannot hold a file of this size."""
+
+
 class ChecksumError(DownloadError):
-    """The finished file did not match the checksum upstream published."""
+    """The finished file did not match the checksum it should have."""
 
 
 class ArchiveError(DownloadError):
     """The download was an archive we could not turn into a bootable ISO."""
+
+
+class NotAnImageError(DownloadError):
+    """The server sent something else than the image."""
+
+
+class DriveError(DownloadError):
+    """The drive refused a read or a write."""
+
+
+class PathInUseError(DownloadError):
+    """Another transfer is writing the same image."""
+
+
+class _TransferCutShort(DownloadError):
+    """Fewer bytes than announced arrived. Retried like any lost connection."""
+
+
+class _Halted(Exception):
+    """cancel() or stop() was called."""
+
+
+# What an error's text looks like when a library, not a person, wrote it.
+_RAW_TEXT = re.compile(r"HTTPS?Connection|\bMax retries exceeded|\burllib3|object at 0x|"
+                       r"\('Connection |\bRemoteDisconnected|\[Errno |\[WinError |\[SSL|"
+                       r"\bSSLError|\b\d{3} (?:Client|Server) Error|NameResolution|"
+                       r"\bRead timed out|\bExpecting value: line")
+_OFFLINE_TEXT = re.compile(r"NewConnectionError|NameResolution|Failed to resolve|getaddrinfo|"
+                           r"timed out|Connection aborted|Connection refused|Connection reset|"
+                           r"RemoteDisconnected|unreachable|[Nn]o route to host|"
+                           r"ConnectTimeout|ReadTimeout|Connection broken")
+_CERTIFICATE_TEXT = re.compile(r"CERTIFICATE_VERIFY_FAILED|certificate verify failed|"
+                               r"SSLCertVerificationError")
+_STATUS_TEXT = re.compile(r"\b(\d{3}) (?:Client|Server) Error|too many (\d{3}) error responses")
+
+# The advice for whatever a missing connection may explain.
+CHECK_CONNECTION = "Check your connection."
+# Read while it is away, and on the row that is there when it is back.
+DISCONNECTED = "The drive was disconnected. Try again once it is back."
+
+# Windows' ways to say that a drive is no longer there, and POSIX's.
+_GONE_WINERRORS = {21, 433, 1006, 1167}
+_GONE_ERRNOS = {errno.ENODEV, errno.ENXIO}
+
+
+def _chain(exc: BaseException) -> Iterator[BaseException]:
+    """`exc` and every exception it wraps. requests and urllib3 pass the inner
+    one as an argument or a `reason` more often than as the cause."""
+    seen, queue = set(), [exc]
+    while queue:
+        e = queue.pop(0)
+        if id(e) in seen:
+            continue
+        seen.add(id(e))
+        yield e
+        inner = [e.__cause__, e.__context__, getattr(e, "reason", None), *e.args]
+        queue += [i for i in inner if isinstance(i, BaseException)]
+
+
+def _is_certificate_error(exc: BaseException) -> bool:
+    return any(_CERTIFICATE_TEXT.search(f"{type(e).__name__} {e}") for e in _chain(exc))
+
+
+def _is_timeout(exc: BaseException) -> bool:
+    """Whether something answered too slowly, as opposed to not at all."""
+    kinds = (requests.exceptions.Timeout, urllib3.exceptions.TimeoutError, TimeoutError)
+    # urllib3 derives a failed lookup and a refused connection from its
+    # timeout. When a timeout was behind one, that is further down the chain.
+    other = urllib3.exceptions.NewConnectionError
+    return any((isinstance(e, kinds) and not isinstance(e, other)) or "timed out" in str(e)
+               for e in _chain(exc))
+
+
+def is_offline_error(exc: BaseException) -> bool:
+    """Whether the network, rather than an answer from it, was the problem.
+
+    Read from the text as well: a recipe that could not reach its page puts
+    the error it caught into a sentence of its own.
+    """
+    if _is_certificate_error(exc):
+        return False            # something answered, and was not trusted
+    kinds = (requests.exceptions.ConnectionError, requests.exceptions.Timeout,
+             urllib3.exceptions.NewConnectionError, urllib3.exceptions.TimeoutError,
+             ConnectionError, TimeoutError)
+    return any((isinstance(e, kinds) and not isinstance(e, requests.exceptions.SSLError))
+               or type(e).__name__ == "gaierror" or _OFFLINE_TEXT.search(str(e))
+               for e in _chain(exc))
+
+
+def _in_brief(exc: BaseException) -> str:
+    """A few words for a network error, to stand in for its text."""
+    if _is_certificate_error(exc):
+        return "its security certificate could not be verified"
+    for e in _chain(exc):
+        status = getattr(getattr(e, "response", None), "status_code", None)
+        match = _STATUS_TEXT.search(str(e))
+        if status or match:
+            return f"HTTP {status or match.group(1) or match.group(2)}"
+    if _is_timeout(exc):
+        return "it stopped responding"
+    return "no connection" if is_offline_error(exc) else "it gave no usable answer"
+
+
+def _describe_scrape_error(exc: ScrapeError) -> str:
+    """The recipe's own reason, with any library text in it put into words."""
+    reason = str(exc.reason)
+    for inner in _chain(exc):
+        text = str(inner)
+        if (not isinstance(inner, ScrapeError) and text and text in reason
+                and (_RAW_TEXT.search(text)
+                     or isinstance(inner, requests.exceptions.ConnectionError))):
+            reason = reason.replace(text, _in_brief(inner))
+            break
+    raw = _RAW_TEXT.search(reason)
+    if raw:
+        # Caught further away, or shortened by the recipe: from here on it is
+        # the library's text.
+        start = reason[:raw.start()].rstrip(" (:-,'\"")
+        reason = f"{start} ({_in_brief(Exception(reason[raw.start():]))})".strip()
+    if is_offline_error(exc):
+        return f"{reason[:1].upper()}{reason[1:]}. {CHECK_CONNECTION}"
+    return f"Couldn't find a current release - {reason}"
+
+
+def _is_gone(exc: OSError, folder: str = "") -> bool:
+    """Whether a failed read or write means that the drive was taken away."""
+    if getattr(exc, "winerror", None) in _GONE_WINERRORS or exc.errno in _GONE_ERRNOS:
+        return True
+    if folder:
+        return not os.path.isdir(folder)
+    # No folder to look for: a missing drive letter still shows in the path.
+    anchor = os.path.splitdrive(str(exc.filename or ""))[0]
+    return bool(anchor) and not os.path.exists(anchor + os.sep)
+
+
+def _host_of(url: str) -> str:
+    try:
+        return urlparse(url).netloc or ""
+    except ValueError:
+        return ""
 
 
 def describe_failure(exc: Exception, url: str = "") -> str:
@@ -113,41 +358,41 @@ def describe_failure(exc: Exception, url: str = "") -> str:
     """
     if isinstance(exc, DownloadError):
         return str(exc)
+    if isinstance(exc, ScrapeError):
+        return _describe_scrape_error(exc)
 
-    host = ""
-    request = getattr(exc, "request", None)
-    for candidate in (getattr(request, "url", "") or "", url):
-        if candidate:
-            try:
-                host = urlparse(candidate).netloc or ""
-            except ValueError:
-                host = ""
-            if host:
-                break
+    host = _host_of(getattr(getattr(exc, "request", None), "url", "") or "") or _host_of(url)
     where = f" ({host})" if host else ""
 
+    if _is_certificate_error(exc):
+        # Not blamed on the mirror alone: a wrong clock, and a network or an
+        # antivirus that inspects HTTPS, fail in exactly this way.
+        return (f"The security certificate of {host or 'the mirror'} could not be verified. "
+                f"Check this computer's date, and whether your network or antivirus "
+                f"inspects HTTPS. If neither, try again later.")
     if isinstance(exc, requests.exceptions.SSLError):
-        return (f"The mirror's security certificate is not valid{where}. "
-                f"That is a fault on the mirror, not on your machine — "
-                f"try again later.")
-    if isinstance(exc, (requests.exceptions.ConnectTimeout,
-                        requests.exceptions.ReadTimeout)):
-        return f"The mirror{where} stopped responding."
+        return f"The secure connection to the mirror{where} failed. Try again later."
     if isinstance(exc, requests.exceptions.TooManyRedirects):
         return f"The mirror{where} redirected in a loop."
     if isinstance(exc, requests.exceptions.HTTPError):
         status = getattr(getattr(exc, "response", None), "status_code", None)
-        if status == 404:
+        if status in (404, 410):
             return f"The mirror{where} no longer has this file."
         if status in (401, 403):
             return f"The mirror{where} refused the download."
+        if status == 429:
+            return f"The mirror{where} is busy (HTTP 429). Try again later."
         if status and 500 <= status < 600:
             return f"The mirror{where} is having trouble (HTTP {status})."
         return f"The mirror{where} returned HTTP {status}." if status else \
             f"The mirror{where} rejected the download."
-    if isinstance(exc, requests.exceptions.ConnectionError):
-        return f"Could not reach the mirror{where}. Check your connection."
-    if isinstance(exc, OSError):
+    if is_offline_error(exc):
+        if _is_timeout(exc):
+            return f"The mirror{where} stopped responding."
+        return f"Could not reach the mirror{where}. {CHECK_CONNECTION}"
+    if isinstance(exc, OSError) and not isinstance(exc, requests.exceptions.RequestException):
+        if _is_gone(exc):
+            return DISCONNECTED
         reason = getattr(exc, "strerror", None) or str(exc)
         return f"Could not write to the drive: {reason}"
 
@@ -155,37 +400,142 @@ def describe_failure(exc: Exception, url: str = "") -> str:
     return text if len(text) <= 200 else text[:197] + "..."
 
 
-def extract_iso_from_zip(zip_path: str, dest_path: str) -> None:
-    """Unpack the single bootable image inside `zip_path` to `dest_path`.
+def _is_in_use(exc: OSError) -> bool:
+    """Whether a file could not be opened or replaced because a program has
+    it open, which passes. Being refused access is about permissions, except
+    that Windows says the same when the file to be replaced is open."""
+    code = getattr(exc, "winerror", None)
+    return (code in (32, 33) or (code == 5 and exc.filename2 is not None)
+            or exc.errno in (errno.EBUSY, errno.ETXTBSY))
+
+
+# The C library behind open() on Windows.
+_crt = ctypes.CDLL("ucrtbase") if os.name == "nt" else None
+
+
+def _open(path: str, mode: str):
+    """open(), with the reason Windows gave when it fails. Python passes on
+    only what the C library makes of it, which is "Permission denied" for a
+    file in use and for a write-protected drive alike."""
+    if _crt is None:
+        return open(path, mode)
+    _crt._set_doserrno(0)
+    try:
+        return open(path, mode)
+    except OSError as e:
+        code = ctypes.c_ulong()
+        if _crt._get_doserrno(ctypes.byref(code)) or not code.value or e.winerror:
+            raise
+        raise OSError(e.errno, e.strerror, e.filename, code.value) from e
+
+
+def flush_to_drive(f) -> None:
+    """Return once the drive has what was written to `f`, not the cache."""
+    f.flush()
+    try:
+        if sys.platform == "darwin":
+            import fcntl
+            try:
+                # fsync() on macOS stops at the drive's own cache.
+                fcntl.fcntl(f.fileno(), fcntl.F_FULLFSYNC)
+                return
+            except OSError:
+                pass            # not offered by every filesystem
+        os.fsync(f.fileno())
+    except OSError as e:
+        # A filesystem that cannot flush has not failed to.
+        if e.errno not in (errno.EINVAL, errno.ENOSYS, errno.ENOTSUP):
+            raise
+
+
+def _flush_folder(folder: str) -> None:
+    """Make a rename last. Windows has no such call, and needs none."""
+    if os.name != "posix":
+        return
+    with contextlib.suppress(OSError):
+        fd = os.open(folder, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def _read_past_cache(fh) -> None:
+    """Ask for the drive's copy: what was just written is still in memory, and
+    comparing that proves nothing about the stick."""
+    with contextlib.suppress(OSError, ValueError, AttributeError):
+        if sys.platform == "darwin":
+            import fcntl
+            fcntl.fcntl(fh.fileno(), fcntl.F_NOCACHE, 1)
+        else:
+            os.posix_fadvise(fh.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+
+
+def sha256_of(path: str, chunk_size: int = BLOCK_BYTES,
+              on_block: Optional[Callable[[int], None]] = None) -> str:
+    """Stream a file through SHA-256.
+
+    ISOs run to several GB, so this reads in chunks rather than loading the
+    file into memory. `on_block` is told how many bytes have been read after
+    each one; whatever it raises ends the reading.
+    """
+    digest = hashlib.sha256()
+    read = 0
+    with _open(path, "rb") as fh:
+        _read_past_cache(fh)
+        for block in iter(lambda: fh.read(chunk_size), b""):
+            digest.update(block)
+            read += len(block)
+            if on_block:
+                on_block(read)
+    return digest.hexdigest()
+
+
+def looks_like_iso(path: str) -> bool:
+    """Whether a file has the volume descriptors of an ISO9660 or UDF image,
+    which start at sector 16. An error page saved as .iso does not."""
+    with _open(path, "rb") as fh:
+        fh.seek(16 * 2048)
+        descriptors = fh.read(16 * 2048)
+    return any(descriptors[at + 1:at + 6] in (b"CD001", b"NSR02", b"NSR03")
+               for at in range(0, len(descriptors), 2048))
+
+
+def _image_in(archive: zipfile.ZipFile) -> zipfile.ZipInfo:
+    members = [m for m in archive.infolist() if not m.is_dir() and is_bootable(m.filename)]
+    if len(members) != 1:
+        raise ArchiveError(
+            f"expected exactly one bootable image inside the archive, found {len(members)}")
+    return members[0]
+
+
+def extract_iso_from_zip(zip_path: str, dest_path: str,
+                         on_block: Optional[Callable[[int], None]] = None) -> str:
+    """Unpack the single bootable image inside `zip_path` to `dest_path`, and
+    return its SHA-256.
 
     Some projects publish only a zipped image - Memtest86+ ships
     mt86plus_<ver>_x86_64.iso.zip and no plain .iso at all. Ventoy boots the
     image, not the archive, so writing the archive to the drive would leave
     the user with something that silently never appears in the boot menu.
     """
-    with zipfile.ZipFile(zip_path) as archive:
-        members = [m for m in archive.infolist()
-                   if not m.is_dir() and is_bootable(m.filename)]
-        if len(members) != 1:
-            raise ArchiveError(
-                f"expected exactly one bootable image inside the archive, found {len(members)}"
-            )
-        member = members[0]
-        with archive.open(member) as src, open(dest_path, "wb") as out:
-            shutil.copyfileobj(src, out, 1024 * 1024)
-
-
-def sha256_of(path: str, chunk_size: int = 1024 * 1024) -> str:
-    """Stream a file through SHA-256.
-
-    ISOs run to several GB, so this reads in chunks rather than loading the
-    file into memory.
-    """
     digest = hashlib.sha256()
-    with open(path, "rb") as fh:
-        for block in iter(lambda: fh.read(chunk_size), b""):
-            digest.update(block)
+    written = unflushed = 0
+    with _open(zip_path, "rb") as packed, zipfile.ZipFile(packed) as archive:
+        with archive.open(_image_in(archive)) as src, _open(dest_path, "wb") as out:
+            for block in iter(lambda: src.read(BLOCK_BYTES), b""):
+                out.write(block)
+                digest.update(block)
+                written += len(block)
+                unflushed += len(block)
+                if unflushed >= FLUSH_EVERY_BYTES:
+                    flush_to_drive(out)
+                    unflushed = 0
+                if on_block:
+                    on_block(written)
+            flush_to_drive(out)
     return digest.hexdigest()
+
 
 class RateMeter:
     """Sliding-window transfer rate, with a damped ETA.
@@ -248,259 +598,1116 @@ class RateMeter:
         return max(0, int(self._eta))
 
 
+# The fields of DownloadTask.about that the sidecar records.
+ABOUT_FIELDS = ("key", "flavor_id", "display_name", "version")
+# One more: the filename of the ISO the download is to take the place of, ""
+# for none. Whoever goes on with it later must not take another one for that.
+REPLACES = "replaces"
+
+
+def read_meta(path: str) -> Optional[dict]:
+    """A sidecar with every field present, or None when there is none that
+    can be read."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+
+    def number(name: str, default: int) -> int:
+        value = data.get(name)
+        return value if type(value) is int and value >= 0 else default
+
+    fields = ("url", "final_url", "sha256", "etag", "last_modified") + ABOUT_FIELDS
+    replaces = data.get(REPLACES)
+    return {**{name: str(data.get(name) or "") for name in fields},
+            # None when it does not say.
+            REPLACES: replaces if isinstance(replaces, str) else None,
+            "total": number("total", 0),
+            # Everything, when it does not say.
+            "written": number("written", sys.maxsize)}
+
+
+def _is_being_written(dest_path: str) -> bool:
+    """Whether a task here, or another VEIM process, is at work on it."""
+    key = _path_key(dest_path)
+    with _lock:
+        if key in _writing:
+            return True
+    lock = _process_lock(key)
+    if lock is None or not os.path.exists(lock.fileName()):
+        return False
+    if lock.tryLock(0):         # left by a process that is gone
+        lock.unlock()
+        return False
+    return lock.error() == QLockFile.LockError.LockFailedError
+
+
+def discard_files(dest_path: str, owner: Optional["DownloadTask"] = None,
+                  infix: str = "") -> str:
+    """Delete what a download to `dest_path` left unfinished, or a copy with
+    COPY_INFIX, unless a task other than `owner` is at work on it. Returns ""
+    or what went wrong."""
+    with _lock:
+        if _writing.get(_path_key(dest_path)) not in (None, owner):
+            return f"{os.path.basename(dest_path)} is being downloaded."
+    error = ""
+    # The sidecar last, so that a .part that stays can still be named.
+    for suffix in (PART_SUFFIX, META_SUFFIX + ".tmp", META_SUFFIX):
+        path = dest_path + infix + suffix
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            error = error or f"Could not delete {os.path.basename(path)}: {e.strerror or e}"
+            if suffix == PART_SUFFIX:
+                break
+    return error
+
+
+def usable_bytes(size: int, meta: dict, checked: bool) -> int:
+    """How much of a partial file of `size` bytes can be built on. `checked`
+    says that a published checksum will tell whether the whole is right.
+
+    Bytes past the last flush may be holes, if the drive was pulled out. But
+    more of them than ever go unflushed were added after that by an older
+    VEIM, which goes on with the file and leaves the record as it is.
+    """
+    if checked and size - meta["written"] > FLUSH_EVERY_BYTES + BLOCK_BYTES:
+        return size
+    return min(size, meta["written"])
+
+
 class DownloadTask:
+    # Whether an unfinished .part is worth keeping.
+    _resumes = True
+    _infix = ""
+    _disconnected = f"{DISCONNECTED} The download goes on from where it stopped."
+    _verifying = "Verifying the download"
+
     def __init__(self, url: str, dest_path: str,
                  session: Optional[requests.Session] = None, sha256: str = "",
-                 archive: str = ""):
+                 archive: str = "", about: Optional[dict] = None):
         self.url = url
         self.dest_path = dest_path
-        self.part_path = dest_path + ".part"
+        self.part_path = dest_path + self._infix + PART_SUFFIX
+        self.meta_path = dest_path + self._infix + META_SUFFIX
+        # Whether a file that has the image's name by the time that is there
+        # is an old release, or one somebody else has put there.
+        self.overwrites = True
         # Published checksum, verified before .part is promoted to .iso.
         self.sha256 = (sha256 or "").strip().lower()
         # "zip" when the fetched file is an archive to unpack, "" for a raw ISO.
         self.archive = (archive or "").strip().lower()
         self.session = session or requests.Session()
-        
+        # Which release this is, so that a partial file can be named later:
+        # key, flavor_id, display_name, version, and what it replaces.
+        self.about = dict(about or {})
+
         self.is_cancelled = False
-        # What the row shows in place of the speed while the transfer is
-        # between attempts: "Connection lost, retrying in 5 s (2 of 4)".
+        self.is_stopped = False
+        # Set when the thread has ended and the path is free again.
+        self.done = threading.Event()
+        # What the row shows in place of the speed while no bytes arrive:
+        # "Connection lost, retrying in 5 s (2 of 4)".
         self.note = ""
+        # "" while bytes arrive, then "flushing", "verifying" or "unpacking".
+        self.phase = ""
+        self.phase_fraction: Optional[float] = None
         self.downloaded_bytes = 0
         self.total_bytes = 0
         self.speed_mbps = 0.0
         self.eta_seconds = 0
-        self._meter = RateMeter()
+        # SHA-256 of the image on the drive, once it is there. For an archive
+        # this is the unpacked image, not the file that was downloaded.
+        self.digest = ""
 
-    def cancel(self):
-        self.is_cancelled = True
+        self._folder = os.path.dirname(os.path.abspath(dest_path))
+        # Gone means that the drive is. The image's folder may not exist yet.
+        self._landmark = os.path.dirname(self._folder)
+        self._meter = RateMeter()
+        self._progress_cb: Optional[Callable[["DownloadTask"], None]] = None
+        self._last_report = 0.0
+        self._key = ""                  # this task's entry in _writing
+        self._process_lock: Optional[QLockFile] = None
+        self._owns_files = False        # .part is this task's to write and delete
+        self._opened_part = False       # and it has done so
+        self._refused = False           # another task was at work on the image
+        self._running = False           # a thread will look at the flags again
+        self._placed = False            # the image has its final name
+        self._read_since: Optional[float] = None
+        self._answered = False          # this attempt got a response
+        self._started_at = 0            # the byte this attempt writes from
+        self._resumed = False           # .part holds bytes of an earlier response
+        self._meta: Optional[dict] = None       # the sidecar
+        # SHA-256 of what this run wrote since it last began at byte 0, and how
+        # much that is. It holds for the file only when that is all of it.
+        self._hash = None
+        self._hashed = 0
+
+    # ----------------------------------------------------------- control
+
+    @property
+    def halted(self) -> bool:
+        return self.is_cancelled or self.is_stopped
+
+    @property
+    def stalled_seconds(self) -> float:
+        """How long the server has been silent, 0 while nothing is awaited."""
+        since = self._read_since
+        return max(0.0, time.monotonic() - since) if since is not None else 0.0
+
+    def cancel(self) -> None:
+        """End the transfer and discard the partial file."""
+        self._halt("is_cancelled")
         log.info(f"Download cancellation requested for {self.dest_path}")
+
+    def stop(self) -> None:
+        """End the transfer and keep the partial file, to resume from later."""
+        self._halt("is_stopped")
+        log.info(f"Download pause requested for {self.dest_path}")
+
+    def _halt(self, flag: str) -> None:
+        """Returns at once. The thread notices between two blocks, or when a
+        blocked read times out; the room it had claimed is free from now on."""
+        with _lock:
+            if self._placed or self.is_cancelled:
+                return              # the image is there, or nothing is
+            setattr(self, flag, True)
+            _reservations.pop(self, None)
+            running = self._running
+        if self.is_cancelled and not running:
+            self._give_up()     # paused or failed earlier, or never started
+
+    def _give_up(self) -> None:
+        """Discard the partial file of a cancelled task that is not at work
+        on it. A paused one that still is gets the job; one that is active
+        has nothing to do with this cancel."""
+        if not self._resumes or self._refused:
+            return              # what is there is not this task's
+        with _lock:
+            owner = _writing.get(_path_key(self.dest_path))
+        if owner is not None:
+            if owner.halted:
+                owner.cancel()
+        elif not _is_being_written(self.dest_path):
+            error = discard_files(self.dest_path)
+            if error:
+                log.warning(error)
+
+    def _check_halted(self) -> None:
+        if self.halted:
+            raise _Halted()
 
     def start_async(self, progress_callback: Optional[Callable[['DownloadTask'], None]] = None,
                     completion_callback: Optional[Callable[[bool, str], None]] = None):
-        threading.Thread(
-            target=self._run,
-            args=(progress_callback, completion_callback),
-            daemon=True
-        ).start()
+        """Run on a thread of its own. `completion_callback` is called exactly
+        once, whatever happens, and by then the path is free again."""
+        self._progress_cb = progress_callback
+        self._running = True
+        threading.Thread(target=self._run, args=(completion_callback,), daemon=True).start()
 
-    def _run(self, progress_cb, completion_cb):
+    # --------------------------------------------------------- the thread
+
+    def _run(self, completion_cb):
         try:
-            self._transfer(progress_cb, completion_cb)
+            self._claim_path()
+            self._transfer()
+            outcome = (True, "Success")
+        except _Halted:
+            outcome = (False, "Cancelled by user" if self.is_cancelled else "Paused")
+        except DownloadError as e:
+            log.error(f"Transfer of {self.dest_path} failed: {e}")
+            outcome = (False, str(e))
+        except Exception as e:
+            log.exception(f"Transfer of {self.dest_path} failed: {e}")
+            outcome = (False, describe_failure(e, self.url))
+        if not outcome[0]:
+            self.digest = ""
+        try:
+            self._leave_path(success=outcome[0])
+        except Exception as e:
+            log.exception(f"Could not clean up after {self.dest_path}: {e}")
+        try:
+            if completion_cb:
+                completion_cb(*outcome)
+        except Exception as e:
+            log.exception(f"The end of {self.dest_path} could not be reported: {e}")
         finally:
-            _release(self)
+            self.done.set()
 
-    def _check_space(self, dest_dir: str) -> None:
-        """Raise unless this transfer fits beside the ones already running.
+    def _claim_path(self) -> None:
+        """Become the only writer of this image, here and in other processes.
+
+        A task that was halted may sit in a blocked read for a while yet. The
+        new attempt waits for it: the user pressed Cancel and then Download,
+        and neither is a mistake. One still at work is.
+        """
+        key = _path_key(self.dest_path)
+        waited_for = None
+        while True:
+            self._check_halted()
+            with _lock:
+                owner = _writing.get(key)
+                if owner is None:
+                    _writing[key] = self
+                    self._key = key
+                    break
+            if owner is not waited_for and not owner.halted:
+                self._refused = True
+                raise PathInUseError("This ISO is already being downloaded.")
+            waited_for = owner
+            self._report(note="Waiting for the previous attempt to end…")
+            owner.done.wait(0.25)
+
+        lock = _process_lock(key)
+        if lock is not None:
+            if lock.tryLock(0):
+                self._process_lock = lock
+            elif lock.error() == QLockFile.LockError.LockFailedError:
+                self._refused = True
+                raise PathInUseError(
+                    "This ISO is already being downloaded by another VEIM window.")
+            else:
+                log.warning(f"Could not take the lock for {self.dest_path}: {lock.error()}")
+        self._owns_files = True
+
+    def _leave_path(self, success: bool) -> None:
+        """Clean up if need be, and let the next task have the path."""
+        discarded = give_up = False
+        while True:
+            with _lock:
+                # A copy starts from zero, so what it wrote is of no use.
+                unwanted = self.is_cancelled if self._resumes else self._opened_part
+                if discarded or success or not self._owns_files or not unwanted:
+                    # In one step: a cancel() either comes before this and is
+                    # seen above, or after it and cleans up by itself.
+                    if self._process_lock is not None:
+                        self._process_lock.unlock()
+                    self._running = False
+                    give_up = self.is_cancelled and not self._owns_files
+                    _reservations.pop(self, None)
+                    if self._key:
+                        _writing.pop(self._key, None)
+                    break
+            self._discard()
+            discarded = True
+        if give_up:
+            self._give_up()
+
+    def _transfer(self) -> None:
+        self._check_folder()
+        started_over = False
+        while True:
+            self._receive()
+            self._check_halted()
+            try:
+                self._verify()
+                break
+            except ChecksumError:
+                # Whatever is wrong with these bytes, resuming keeps it.
+                self._discard()
+                if not self._resumed or started_over:
+                    raise
+                # Part of it came from an earlier attempt, perhaps from
+                # another release under the same name. That is not the
+                # user's to sort out, so it is fetched once more, whole.
+                log.warning(f"The resumed {os.path.basename(self.dest_path)} does not match "
+                            f"its checksum; starting over")
+                started_over, self._resumed = True, False
+                self._report(note="The resumed file was damaged, starting over…")
+        self._place()
+        self._report()
+
+    def _check_folder(self) -> None:
+        # Only the folder itself is created: with the drive gone, creating
+        # its parents would put the ISO on whatever disk is under the path.
+        with self._on_drive():
+            try:
+                os.mkdir(self._folder)
+            except OSError:
+                # There, perhaps only just: two downloads start together.
+                if not os.path.isdir(self._folder):
+                    raise
+        self._landmark = self._folder
+
+    # --------------------------------------------------------- reporting
+
+    def _report(self, note: str = "", phase: str = "", fraction: Optional[float] = None) -> None:
+        """Say what is happening now. Without arguments: bytes are arriving."""
+        self.note, self.phase, self.phase_fraction = note, phase, fraction
+        if note or phase:
+            self.speed_mbps = 0.0
+            self.eta_seconds = 0
+        self._last_report = time.monotonic()
+        if self._progress_cb and not self.halted:
+            try:
+                self._progress_cb(self)
+            except Exception as e:
+                # The view may be gone. The download is not to blame.
+                log.debug(f"Progress of {self.dest_path} could not be reported: {e}")
+
+    def _phase_steps(self, note: str, phase: str, size: int) -> Callable[[int], None]:
+        """Report a phase, and return what to call after each block of it."""
+        self._report(note, phase, 0.0)
+
+        def step(done: int) -> None:
+            self._check_halted()
+            if time.monotonic() - self._last_report >= PROGRESS_INTERVAL_SECONDS:
+                self._report(note, phase, min(done / size, 1.0) if size else None)
+        return step
+
+    # --------------------------------------------------------- the drive
+
+    @contextlib.contextmanager
+    def _on_drive(self, doing: str = "write to"):
+        """Everything that touches the drive goes through here, which is what
+        keeps a drive that fails from being taken for a lost connection."""
+        try:
+            yield
+        except OSError as e:
+            raise self._drive_error(e, doing) from e
+
+    def _drive_error(self, exc: OSError, doing: str = "write to") -> DownloadError:
+        log.warning(f"Could not {doing} the drive for {self.dest_path}: {exc!r}")
+        if _is_gone(exc, self._landmark):
+            return DriveError(self._disconnected)
+        if exc.errno in (errno.ENOSPC, errno.EFBIG, errno.EINVAL):
+            # Some systems call a file that got too large for FAT32 a full drive.
+            limit = max_file_size(self._folder)
+            size = max(self.total_bytes, self.downloaded_bytes + CHUNK_BYTES)
+            if limit is not None and size > limit:
+                return FileTooLargeError(too_large_for(self._folder, size))
+        if exc.errno == errno.ENOSPC:
+            with contextlib.suppress(OSError):
+                free = shutil.disk_usage(self._folder)[2]
+                if free > FLUSH_EVERY_BYTES:
+                    return DriveError(f"The drive takes no more data, although it reports "
+                                      f"{_gb(free)} free. It may be damaged.")
+            return InsufficientSpaceError("The drive is full. Free some space and try again.")
+        if exc.errno == errno.EROFS or getattr(exc, "winerror", None) == 19:
+            return DriveError("The drive is write-protected.")
+        if exc.errno == errno.EBADF:
+            # How Windows' C library reports any flush that failed.
+            return DriveError(f"Could not {doing} the drive.")
+        return DriveError(f"Could not {doing} the drive: {exc.strerror or exc}")
+
+    def _when_free(self, action: Callable[[], T], doing: str = "write to",
+                   in_use: str = "The partial download is in use by another program. "
+                                 "Close it and try again.") -> T:
+        """Do something to a file another program may have open. Antivirus
+        lets go within seconds; an emulator has to be closed by the user."""
+        deadline = time.monotonic() + IN_USE_PATIENCE_SECONDS
+        while True:
+            self._check_halted()
+            try:
+                return action()
+            except OSError as e:
+                if not _is_in_use(e):
+                    raise self._drive_error(e, doing) from e
+                if time.monotonic() >= deadline:
+                    log.warning(f"Gave up waiting for {self.dest_path}: {e!r}")
+                    raise DriveError(in_use) from e
+            self._report("Waiting for another program to close the file…", self.phase)
+            time.sleep(0.25)
+
+    def _size_on_drive(self) -> int:
+        try:
+            return os.path.getsize(self.part_path)
+        except FileNotFoundError:
+            return 0
+        except OSError as e:
+            raise self._drive_error(e, "read from") from e
+
+    def _check_space(self, size: int, offset: int = 0, on_drive: int = 0) -> None:
+        """Raise unless a file of `size` bytes, of which `offset` are written
+        already, fits beside the transfers already running. A size of 0 is an
+        unknown one.
 
         Their .part files have taken their bytes off the disk already; what
-        they have still to write has not, so it is counted here.
+        they have still to write has not, so it is counted here. `on_drive` is
+        how large this file is now: what it has beyond `offset` is about to
+        be overwritten, so that room is this transfer's to use.
         """
-        total, used, free = shutil.disk_usage(dest_dir)
-        remaining = ((self.total_bytes - self.downloaded_bytes)
-                     if self.total_bytes > 0 else 1024 ** 3)
+        too_large = too_large_for(self._folder, size)
+        if too_large:
+            raise FileTooLargeError(too_large)
+        with self._on_drive("read from"):
+            free = shutil.disk_usage(self._folder)[2] + max(on_drive - offset, 0)
+        remaining = size - offset if size > 0 else 1024 ** 3
         others = reserved_bytes(except_task=self)
         if free - others < remaining:
-            gb = lambda n: round(n / (1024 ** 3), 2)
-            detail = (f"{gb(free)} GB, of which {gb(others)} GB is spoken for by "
-                      f"downloads already running" if others else f"{gb(free)} GB")
-            raise InsufficientSpaceError(
-                f"Not enough space on drive! Required: {gb(remaining)} GB, "
-                f"Available: {detail}")
-        _reserve(self, remaining)
+            spoken_for = (f", of which {_gb(others)} is spoken for by downloads already running"
+                          if others else "")
+            raise InsufficientSpaceError(f"Not enough space on the drive: {_gb(remaining)} "
+                                         f"needed, {_gb(free)} free{spoken_for}.")
+        reserve(self, remaining)
 
-    def _wait_before_retry(self, seconds: int, attempt: int, max_retries: int,
-                           progress_cb) -> bool:
-        """Pause before the next attempt, telling the row so. False if
-        cancelled meanwhile - a Cancel pressed during the wait must not be
-        answered by another attempt."""
-        self.speed_mbps = 0.0
-        self.eta_seconds = 0
+    def _discard(self) -> None:
+        error = discard_files(self.dest_path, owner=self, infix=self._infix)
+        if error:
+            log.warning(error)
+        self._meta = None
+
+    # ------------------------------------------------------- the sidecar
+
+    def _save_meta(self, written: int) -> None:
+        """Record what .part is, and how much of it is known to be on the
+        drive. A failure costs the next attempt its head start, no more."""
+        if self._meta is None:
+            return
+        self._meta["written"] = written
+        scratch = self.meta_path + ".tmp"
+        try:
+            with open(scratch, "w", encoding="utf-8") as f:
+                json.dump(self._meta, f)
+                flush_to_drive(f)
+            os.replace(scratch, self.meta_path)
+        except OSError as e:
+            log.warning(f"Could not write {self.meta_path}: {e}")
+
+    # --------------------------------------------------------- the bytes
+
+    def _resume_offset(self) -> int:
+        """How much of .part, as it is on the drive now, to build on.
+
+        Never the counter of the attempt before: a stick that lost contact
+        for a moment can come back with less than was written to it.
+        """
+        size = self._size_on_drive()
+        if not size:
+            return 0
+        if self._meta is None:
+            self._meta = read_meta(self.meta_path)
+        meta = self._meta
+        if meta is None:
+            # Left by a VEIM that recorded nothing. Only a published checksum
+            # can tell whether these bytes belong to this release.
+            return size if self.sha256 else 0
+        same_release = False
+        if self.sha256 and meta["sha256"]:
+            if self.sha256 != meta["sha256"]:
+                return 0
+        elif meta["version"] and self.about.get("version"):
+            same_release = meta["version"] == str(self.about["version"])
+            if not same_release:
+                return 0
+        usable = usable_bytes(size, meta, bool(self.sha256))
+        if not usable:
+            return 0
+        complete = usable == meta["total"]
+        if self.sha256 or (complete and same_release):
+            return usable
+        if not (meta["etag"] or meta["last_modified"]):
+            return 0            # nothing to recognise the rest of the file by
+        # A complete file may still be the release before this one. Asking for
+        # its last byte again makes the server name the file it has now.
+        return usable - 1 if complete else usable
+
+    def _receive(self) -> None:
+        """Return once every byte is in .part, flushed.
+
+        Only what the network does wrong is retried here. A drive that fails
+        ends the transfer: trying again cannot help it, and downloading again
+        certainly does not.
+        """
+        retries = missing = setbacks = 0
+        had_some = False
+        while True:
+            self._check_halted()
+            offset = self._resume_offset()
+            self.downloaded_bytes = self._started_at = offset
+            had_some = had_some or offset > 0
+            if offset and self._meta and offset == self._meta["total"]:
+                self._already_complete(offset)
+                return
+            self._answered = False
+            try:
+                log.info(f"Downloading {self.url} (offset {offset})")
+                self._fetch(offset)
+                return
+            except (requests.exceptions.RequestException, _TransferCutShort) as e:
+                self._check_halted()
+                if self.downloaded_bytes > self._started_at:
+                    # The link dropped, but this attempt moved the file on.
+                    # Resuming is not a retry; only getting nowhere is.
+                    retries = missing = 0
+                    if had_some and not self._started_at:
+                        # From the start again, though: a mirror that cannot
+                        # resume would be asked for the same bytes for ever.
+                        setbacks += 1
+                    had_some = True
+                status = getattr(getattr(e, "response", None), "status_code", None)
+                if status == 404:
+                    # A redirector may send the next request to a mirror that
+                    # does have the file. Worth asking once.
+                    missing += 1
+                    attempt, allowed = missing, 1
+                    delay = RETRY_DELAYS_SECONDS[0]
+                else:
+                    retries += 1
+                    attempt, allowed = retries, len(RETRY_DELAYS_SECONDS)
+                    delay = RETRY_DELAYS_SECONDS[min(attempt, allowed) - 1]
+                log.warning(f"Download interrupted (attempt {attempt} of {allowed + 1} "
+                            f"without progress): {e}")
+                if (attempt > allowed or setbacks > len(RETRY_DELAYS_SECONDS)
+                        or not self._worth_retrying(e, status)):
+                    raise DownloadError(describe_failure(e, self.url)) from e
+                self._wait_before_retry(max(delay, self._retry_after(e)), attempt, allowed,
+                                        self._what_happened(e, status))
+
+    @staticmethod
+    def _worth_retrying(exc: Exception, status: Optional[int]) -> bool:
+        if status:
+            return status in (404, 408, 425, 429) or status >= 500
+        if isinstance(exc, _TransferCutShort):
+            return True
+        # An address that cannot be parsed or loops stays that way, and so
+        # does a certificate.
+        return not (isinstance(exc, (requests.exceptions.TooManyRedirects, ValueError))
+                    or _is_certificate_error(exc))
+
+    def _what_happened(self, exc: Exception, status: Optional[int]) -> str:
+        if status == 404:
+            return "The mirror did not have the file"
+        if status:
+            return (f"The mirror is {'having trouble' if status >= 500 else 'busy'} "
+                    f"(HTTP {status})")
+        if _is_timeout(exc):
+            return "The mirror stopped responding"
+        return "Connection lost" if self._answered else "Could not reach the mirror"
+
+    @staticmethod
+    def _retry_after(exc: Exception) -> float:
+        """The wait a busy mirror asked for, in seconds or as a date."""
+        headers = getattr(getattr(exc, "response", None), "headers", None) or {}
+        value = str(headers.get("Retry-After") or "").strip()
+        if value.isdigit():
+            seconds = float(value)
+        else:
+            try:
+                seconds = email.utils.parsedate_to_datetime(value).timestamp() - time.time()
+            except (TypeError, ValueError, IndexError, OverflowError):
+                return 0.0
+        return min(max(seconds, 0.0), RETRY_AFTER_LIMIT_SECONDS)
+
+    def _wait_before_retry(self, seconds: float, attempt: int, allowed: int,
+                           reason: str) -> None:
+        """Pause before the next attempt, telling the row so. Halting ends the
+        pause: a Cancel must not be answered by another attempt."""
         deadline = time.monotonic() + seconds
-        while not self.is_cancelled:
+        while True:
+            self._check_halted()
             left = deadline - time.monotonic()
             if left <= 0:
                 break
-            self.note = (f"Connection lost, retrying in {int(left) + 1} s "
-                         f"({attempt} of {max_retries})")
-            if progress_cb:
-                progress_cb(self)
+            self._report(f"{reason}, retrying in {int(left) + 1} s ({attempt} of {allowed})")
             time.sleep(min(0.5, left))
-        self.note = f"Reconnecting ({attempt} of {max_retries})…"
-        if progress_cb and not self.is_cancelled:
-            progress_cb(self)
-        return not self.is_cancelled
+        self._report(f"Reconnecting ({attempt} of {allowed})…")
 
-    def _transfer(self, progress_cb, completion_cb):
-        dest_dir = os.path.dirname(self.dest_path)
-        os.makedirs(dest_dir, exist_ok=True)
+    def _request(self, offset: int):
+        """One GET from `offset` on. Raises for anything but an answer."""
+        headers = _headers_for(self.url)
+        if offset:
+            headers["Range"] = f"bytes={offset}-"
+        self._read_since = time.monotonic()
+        try:
+            resp = self.session.get(self.url, headers=headers, stream=True, timeout=TIMEOUTS,
+                                    allow_redirects=True)
+            # Cloudflare curl fallback
+            if resp.status_code == 403 and "curl" not in headers["User-Agent"]:
+                resp.close()
+                headers["User-Agent"] = "curl/8.4.0"
+                resp = self.session.get(self.url, headers=headers, stream=True,
+                                        timeout=TIMEOUTS, allow_redirects=True)
+        except requests.exceptions.RequestException:
+            raise
+        except (OSError, urllib3.exceptions.HTTPError, http.client.HTTPException) as e:
+            raise requests.exceptions.ConnectionError(e) from e
+        finally:
+            self._read_since = None
+        self._answered = True
+        return resp
 
-        max_retries = len(RETRY_DELAYS_SECONDS)
-        retry_count = 0             # consecutive attempts that got nowhere
-        mode = "wb"
-
-        if os.path.exists(self.part_path) and os.path.getsize(self.part_path) > 0:
-            self.downloaded_bytes = os.path.getsize(self.part_path)
-            mode = "ab"
-        else:
-            self.downloaded_bytes = 0
-
-        while retry_count <= max_retries and not self.is_cancelled:
-            attempt_start = self.downloaded_bytes
-            try:
-                log.info(f"Download attempt {retry_count + 1}/{max_retries + 1}: {self.url} (offset {self.downloaded_bytes})")
-                self.note = ""
-
-                headers = _headers_for(self.url)
-                ua = headers["User-Agent"]
-                if self.downloaded_bytes > 0:
-                    headers["Range"] = f"bytes={self.downloaded_bytes}-"
-
-                resp = self.session.get(self.url, headers=headers, stream=True, timeout=(20, 90), allow_redirects=True)
-                
-                # Cloudflare curl fallback
-                if resp.status_code == 403 and "curl" not in ua:
-                    resp.close()
-                    headers["User-Agent"] = "curl/8.4.0"
-                    resp = self.session.get(self.url, headers=headers, stream=True, timeout=(20, 90), allow_redirects=True)
-
-                if resp.status_code == 416:
-                    # Range not satisfiable -> server already finished or doesn't support range
-                    log.info("Range not satisfiable (416), restarting from beginning.")
-                    self.downloaded_bytes = 0
-                    mode = "wb"
-                    if "Range" in headers:
-                        del headers["Range"]
-                    resp = self.session.get(self.url, headers=headers, stream=True, timeout=(20, 90), allow_redirects=True)
-
-                if resp.status_code == 200 and self.downloaded_bytes > 0:
-                    # Server didn't honor range request, restart from 0
-                    self.downloaded_bytes = 0
-                    mode = "wb"
-
+    def try_out(self) -> str:
+        """Ask for the image the way the transfer will, and stop at its first
+        bytes. Returns "" or why none came. For whoever has something to lose
+        by a transfer that gets nowhere: a mirror can state a size and still
+        not have the file. Not while the transfer runs."""
+        try:
+            with contextlib.closing(self._request(0)) as resp:
                 resp.raise_for_status()
+                self._refuse_web_page(resp)
+                if not next(self._body(resp), b""):
+                    raise _TransferCutShort("The mirror sent nothing. Try again later.")
+        except (requests.exceptions.RequestException, DownloadError) as e:
+            log.warning(f"{self.url} is not to be had: {e}")
+            return describe_failure(e, self.url)
+        return ""
 
-                content_len = resp.headers.get("Content-Length")
-                if content_len:
-                    if resp.status_code == 206:
-                        self.total_bytes = self.downloaded_bytes + int(content_len)
-                    else:
-                        self.total_bytes = int(content_len)
+    def _body(self, resp) -> Iterator[bytes]:
+        """The body as it arrives. Waiting for a full chunk would keep a slow
+        transfer from noticing a cancel(), and make it look silent, for as
+        long as the chunk takes."""
+        raw = getattr(resp, "raw", None)
+        if hasattr(raw, "read1") and not self._is_encoded(resp):
+            pieces = iter(lambda: raw.read1(CHUNK_BYTES) or b"", b"")
+        else:
+            pieces = iter(resp.iter_content(chunk_size=SMALL_CHUNK_BYTES))
+        while True:
+            self._read_since = time.monotonic()
+            try:
+                piece = next(pieces, None)
+            except requests.exceptions.RequestException:
+                raise
+            except urllib3.exceptions.SSLError as e:
+                raise requests.exceptions.SSLError(e) from e
+            except (OSError, urllib3.exceptions.HTTPError, http.client.HTTPException) as e:
+                raise requests.exceptions.ConnectionError(e) from e
+            finally:
+                self._read_since = None
+            if piece is None:
+                return
+            yield piece
 
-                self._check_space(dest_dir)
+    @staticmethod
+    def _refuse_web_page(resp) -> None:
+        """.part is untouched by it: signed in, the user continues with it."""
+        kind = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        if kind in ("text/html", "application/xhtml+xml"):
+            raise NotAnImageError(
+                "The server sent a web page instead of the ISO. If this network has a "
+                "login page, sign in and try again; otherwise try again later.")
 
-                chunk_size = 128 * 1024  # 128 KB chunks
-                # Samples from before a stall describe a connection that is gone.
-                self._meter.reset(self.downloaded_bytes)
-                last_emit = time.monotonic()
+    def _fetch(self, offset: int) -> None:
+        """One attempt: ask from `offset` on, and write what comes."""
+        # What .part should grow to, or at least what it holds.
+        expected = max(self._meta["total"] if self._meta else 0, offset) if offset else 0
+        resp = self._request(offset)
+        try:
+            if offset and resp.status_code == 416 and self._has_everything(resp, offset):
+                self._already_complete(offset)
+                return
+            if offset and (resp.status_code == 416 or
+                           (resp.status_code == 206 and not self._continues(resp, offset))):
+                # The file on the server is not the one .part began.
+                log.info(f"{self.url} does not continue the partial file; starting over")
+                resp.close()
+                offset = 0
+                resp = self._request(0)
+            resp.raise_for_status()
+            self._refuse_web_page(resp)
+            if resp.status_code != 206:
+                offset = 0          # the whole file, whatever was asked for
+                length = self._announced_length(resp)
+                if 0 < length < expected // 10:
+                    # Nor does an error message sent as plain text cost it.
+                    # No release is a tenth of the one before.
+                    raise NotAnImageError(
+                        "The server sent something far too small to be the ISO. "
+                        "Try again later.")
+            self._write_response(resp, offset)
+        finally:
+            resp.close()
 
-                with open(self.part_path, mode) as f:
-                    for chunk in resp.iter_content(chunk_size=chunk_size):
-                        if self.is_cancelled:
-                            f.close()
-                            with contextlib.suppress(OSError):
-                                os.remove(self.part_path)
-                            if completion_cb:
-                                completion_cb(False, "Cancelled by user")
-                            return
+    @staticmethod
+    def _is_encoded(resp) -> bool:
+        """Compressed although it was asked not to be: sizes and offsets then
+        count something else than the bytes that arrive here."""
+        return (resp.headers.get("Content-Encoding") or "identity").lower() != "identity"
 
-                        if chunk:
+    @classmethod
+    def _announced_length(cls, resp) -> int:
+        """How many bytes the body will have, or 0 when that is not known."""
+        length = str(resp.headers.get("Content-Length") or "")
+        return int(length) if length.isdigit() and not cls._is_encoded(resp) else 0
+
+    @staticmethod
+    def _content_range(resp) -> Optional[tuple]:
+        """(first byte or None, total or 0) as the Content-Range header says."""
+        m = re.fullmatch(r"bytes (?:(\d+)-\d+|\*)/(\d+|\*)",
+                         (resp.headers.get("Content-Range") or "").strip())
+        if not m:
+            return None
+        return (int(m[1]) if m[1] else None), (int(m[2]) if m[2] != "*" else 0)
+
+    def _has_everything(self, resp, offset: int) -> bool:
+        """Whether a refused range means that there is nothing left to send."""
+        total = (self._content_range(resp) or (None, 0))[1]
+        if total:
+            # Without a checksum an equal size alone proves nothing.
+            return bool(self.sha256) and total == offset
+        # Some servers name no size here; the checksum tells.
+        return bool(self.sha256)
+
+    def _continues(self, resp, offset: int) -> bool:
+        """Whether a 206 goes on with the file that .part began.
+
+        With a published checksum the bytes may come from any mirror. Without
+        one nothing would notice two releases glued together, so the server
+        has to name the same file: by its validator, or by date and size,
+        which mirrors of one file share while each makes up its own validator.
+        """
+        span = self._content_range(resp)
+        if span is None or span[0] != offset or self._is_encoded(resp):
+            return False
+        total, meta = span[1], self._meta
+        if self.sha256:
+            return True
+        if not meta or not total or total != meta["total"]:
+            return False
+        etag = resp.headers.get("ETag") or ""
+        if etag and etag == meta["etag"] and not etag.startswith("W/"):
+            return True
+        modified = resp.headers.get("Last-Modified") or ""
+        return bool(modified) and modified == meta["last_modified"]
+
+    def _write_response(self, resp, offset: int) -> None:
+        length = self._announced_length(resp)
+        total = length + offset if length else 0
+        if offset:
+            total = (self._content_range(resp) or (None, 0))[1] or total
+        self._resumed = bool(offset)
+        self.total_bytes = total
+        self._check_space(total, offset, on_drive=self._size_on_drive())
+
+        if not offset or self._meta is None:
+            self._meta = {
+                "url": self.url,
+                "final_url": str(getattr(resp, "url", "") or self.url),
+                "sha256": self.sha256,
+                "etag": resp.headers.get("ETag") or "",
+                "last_modified": resp.headers.get("Last-Modified") or "",
+                "total": total,
+                **{k: str(self.about.get(k) or "") for k in ABOUT_FIELDS},
+            }
+        # What this attempt is for, whoever began the file.
+        self._meta[REPLACES] = self.about.get(REPLACES)
+        self._store(self._body(resp), offset)
+
+        # The file, not the counter: they part ways when the drive drops out.
+        size = self._size_on_drive()
+        if not size or (total and size < total):
+            host = _host_of(self.url)
+            raise _TransferCutShort(f"The mirror{f' ({host})' if host else ''} ended the "
+                                    f"download too early. Try again later.")
+        if total and size > total:
+            self._discard()
+            raise _TransferCutShort("The mirror sent more than it had announced. "
+                                    "Try again later.")
+        self.total_bytes = size
+        if self._meta["total"] != size:
+            self._meta["total"] = size
+            self._save_meta(size)
+
+    def _store(self, chunks: Iterable[bytes], offset: int) -> None:
+        """Append `chunks` to .part from `offset` on, and flush it."""
+        self._meter.reset(offset)
+        self.downloaded_bytes = self._started_at = offset
+        with self._open_part(offset) as f:
+            if offset == 0:
+                # Before the first byte: a new file beside the old one's
+                # record would later pass for the old file.
+                with contextlib.suppress(OSError):
+                    os.remove(self.meta_path)
+                # With a published checksum the file is read back instead.
+                self._hash = None if self.sha256 or self.archive else hashlib.sha256()
+                self._hashed = 0
+            self._save_meta(offset)
+            self._report()
+            unflushed = 0
+            try:
+                for chunk in chunks:
+                    self._check_halted()
+                    if chunk:
+                        with self._on_drive():
                             f.write(chunk)
-                            self.downloaded_bytes += len(chunk)
-                            self._meter.update(self.downloaded_bytes)
+                        if self._hash is not None:
+                            self._hash.update(chunk)
+                            self._hashed += len(chunk)
+                        self.downloaded_bytes += len(chunk)
+                        unflushed += len(chunk)
+                        if unflushed >= FLUSH_EVERY_BYTES:
+                            self._flush(f)
+                            unflushed = 0
+                        self._measure()
+            except (_Halted, requests.exceptions.RequestException):
+                if not self.is_cancelled:
+                    self._flush(f)      # the next attempt builds on these
+                raise
+            self._report("Finishing writing to the drive…", "flushing")
+            self._flush(f)
 
-                            now = time.monotonic()
-                            if now - last_emit >= PROGRESS_INTERVAL_SECONDS:
-                                last_emit = now
-                                if self.total_bytes > 0:
-                                    _reserve(self, self.total_bytes - self.downloaded_bytes)
-                                self.speed_mbps = self._meter.speed_mbps
-                                if self.total_bytes > 0:
-                                    self.eta_seconds = self._meter.eta_seconds(
-                                        self.total_bytes - self.downloaded_bytes
-                                    )
+    @contextlib.contextmanager
+    def _open_part(self, offset: int):
+        opened = []
 
-                                if progress_cb:
-                                    progress_cb(self)
+        def open_it():
+            f = _open(self.part_path, "r+b" if offset else "wb")
+            self._opened_part = True
+            opened.append(f)
+            if offset:
+                f.truncate(offset)
+                f.seek(offset)
+        self._when_free(open_it)
+        try:
+            yield opened[-1]
+        finally:
+            # Everything worth keeping was flushed, or its failure is already
+            # on the way to the user.
+            with contextlib.suppress(OSError):
+                opened[-1].close()
 
-                if self.total_bytes > 0 and self.downloaded_bytes < self.total_bytes:
-                    raise DownloadError(f"Incomplete download: {self.downloaded_bytes}/{self.total_bytes} bytes")
+    def _flush(self, f) -> None:
+        with self._on_drive():
+            flush_to_drive(f)
+            size = f.tell()
+        self._save_meta(size)
 
-                # A corrupt ISO can still reach the expected byte count.
-                if self.sha256:
-                    log.info(f"Verifying SHA-256 for {os.path.basename(self.dest_path)}...")
-                    actual = sha256_of(self.part_path)
-                    if actual != self.sha256:
-                        with contextlib.suppress(OSError):
-                            os.remove(self.part_path)
-                        raise ChecksumError(
-                            "Downloaded file failed its SHA-256 check "
-                            f"(expected {self.sha256[:16]}..., got {actual[:16]}...). "
-                            "The file was discarded."
-                        )
-                    log.info("SHA-256 verified.")
+    def _measure(self) -> None:
+        self._meter.update(self.downloaded_bytes)
+        if time.monotonic() - self._last_report < PROGRESS_INTERVAL_SECONDS:
+            return
+        left = self.total_bytes - self.downloaded_bytes
+        self.speed_mbps = self._meter.speed_mbps
+        if self.total_bytes > 0:
+            reserve(self, left)
+            self.eta_seconds = self._meter.eta_seconds(left)
+        self._report()
 
-                if self.archive == "zip":
-                    log.info(f"Extracting ISO from archive for {os.path.basename(self.dest_path)}...")
-                    # Replace the old file, as os.replace() does for a raw ISO,
-                    # rather than write into it: a read-only one cannot be
-                    # opened for writing, and a symlink would be written through.
-                    with contextlib.suppress(OSError):
-                        os.remove(self.dest_path)
-                    # Unpacked under a name nothing boots or lists, then
-                    # renamed: a half-written image would otherwise sit in
-                    # Managed_ISOs, offered for adoption or deletion.
-                    unpacking = self.dest_path + ".unpacking"
-                    try:
-                        extract_iso_from_zip(self.part_path, unpacking)
-                        os.replace(unpacking, self.dest_path)
-                    finally:
-                        with contextlib.suppress(OSError):
-                            os.remove(unpacking)
-                    os.remove(self.part_path)
-                else:
-                    os.replace(self.part_path, self.dest_path)
-                log.info(f"Download successfully finished: {self.dest_path}")
+    def _already_complete(self, size: int) -> None:
+        """Every byte is here from before: only the rest is left to do."""
+        log.info(f"{self.part_path} is complete already")
+        self._resumed = True
+        self.downloaded_bytes = self.total_bytes = size
+        self._report("Finishing writing to the drive…", "flushing")
+        with self._open_part(size) as f:
+            self._flush(f)
 
-                if progress_cb:
-                    progress_cb(self)
-                if completion_cb:
-                    completion_cb(True, "Success")
-                return
+    # ------------------------------------------------- once it is all there
 
-            except (ChecksumError, ArchiveError, InsufficientSpaceError) as e:
-                # Retrying fixes none of these.
-                log.error(f"Download could not be finalised for {self.url}: {e}")
-                if completion_cb:
-                    completion_cb(False, describe_failure(e, self.url))
-                return
-            except (requests.exceptions.RequestException, DownloadError, IOError) as e:
-                if self.downloaded_bytes > attempt_start:
-                    # The link dropped, but this attempt moved the file on.
-                    # Resuming is not a retry; only getting nowhere is.
-                    retry_count = 0
-                retry_count += 1
-                log.warning(f"Download interrupted (attempt {retry_count} of "
-                            f"{max_retries + 1} without progress): {e}")
-                if retry_count > max_retries or self.is_cancelled:
-                    log.error(f"Download failed for {self.url} after {max_retries} retries: {e}")
-                    if self.is_cancelled:
-                        with contextlib.suppress(OSError):
-                            os.remove(self.part_path)
-                    if completion_cb:
-                        completion_cb(False, describe_failure(e, self.url))
-                    return
-                # Resume with "ab" after a pause the row can see counting down.
-                mode = "ab"
-                if not self._wait_before_retry(RETRY_DELAYS_SECONDS[retry_count - 1],
-                                               retry_count, max_retries, progress_cb):
-                    with contextlib.suppress(OSError):
-                        os.remove(self.part_path)
-                    if completion_cb:
-                        completion_cb(False, "Cancelled by user")
-                    return
-            except Exception as e:
-                log.exception(f"Fatal error during download: {e}")
-                if completion_cb:
-                    completion_cb(False, describe_failure(e, self.url))
-                return
+    def _expected_digest(self) -> str:
+        return self.sha256
 
+    def _mismatch(self, expected: str, actual: str) -> str:
+        # A corrupt ISO can still reach the expected byte count.
+        log.warning(f"SHA-256 of {self.part_path} is {actual}, and should be {expected}")
+        return ("The download does not match the project's checksum, so it was discarded. "
+                "Try again.")
+
+    def _verify(self) -> None:
+        name = os.path.basename(self.dest_path)
+        expected = self._expected_digest()
+        if not expected and not self.archive and name.lower().endswith(".iso"):
+            if not self._when_free(lambda: looks_like_iso(self.part_path), "read from"):
+                self._discard()
+                raise NotAnImageError(
+                    "What the server sent is not an ISO image, so it was discarded. "
+                    "The mirror may be out of order: try again later.")
+        if not expected and self.archive:
+            return              # each member has a checksum, read while unpacking
+        size = self.downloaded_bytes
+        if not expected and self._hash is not None and self._hashed == size:
+            self.digest = self._hash.hexdigest()
+            return
+        step = self._phase_steps(self._verifying, "verifying", size)
+        actual = self._when_free(lambda: sha256_of(self.part_path, on_block=step), "read from")
+        if expected and actual != expected:
+            raise ChecksumError(self._mismatch(expected, actual))
+        if expected:
+            log.info(f"SHA-256 of {name} verified.")
+        self.digest = actual
+
+    def _place(self) -> None:
+        """Give the finished image its name, which replaces the old one."""
+        if self.archive == "zip":
+            # Unpacked under a name nothing boots or lists, then renamed: a
+            # half-written image would otherwise sit in Managed_ISOs, offered
+            # for adoption or deletion.
+            unpacking = self.dest_path + ".unpacking"
+            try:
+                self._unpack(unpacking)
+                self._swap(unpacking)
+            finally:
+                with contextlib.suppress(OSError):
+                    os.remove(unpacking)
+        else:
+            self._swap(self.part_path)
+        # The image is there: what is left over is litter, not a failure. So is
+        # what a download of the same image had begun, when this is a copy.
+        for infix in {self._infix, ""}:
+            error = discard_files(self.dest_path, owner=self, infix=infix)
+            if error:
+                log.warning(error)
+        log.info(f"Successfully finished: {self.dest_path}")
+
+    def _unpack(self, target: str) -> None:
+        def unpacked_size() -> int:
+            with _open(self.part_path, "rb") as f, zipfile.ZipFile(f) as archive:
+                return _image_in(archive).file_size
+        try:
+            size = self._when_free(unpacked_size, "read from")
+            self._check_space(size)
+            step = self._phase_steps("Unpacking", "unpacking", size)
+            self.digest = self._when_free(
+                lambda: extract_iso_from_zip(self.part_path, target, on_block=step))
+        except ArchiveError:
+            self._discard()         # it will not get better
+            raise
+        except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError) as e:
+            self._discard()
+            raise ArchiveError("The downloaded archive is damaged, so it was discarded. "
+                               "Start the download again.") from e
+
+    def _swap(self, source: str) -> None:
+        self._report("Finishing writing to the drive…", "flushing")
+
+        def rename():
+            if not self.overwrites and os.path.lexists(self.dest_path):
+                raise DownloadError(f"A file named {os.path.basename(self.dest_path)} has turned "
+                                    "up on the drive, and was not replaced.")
+            try:
+                os.replace(source, self.dest_path)
+            except PermissionError:
+                if os.name != "nt" or not os.path.exists(self.dest_path) \
+                        or os.access(self.dest_path, os.W_OK):
+                    raise
+                # Windows does not replace a read-only file, which an ISO
+                # copied from a disc is.
+                os.chmod(self.dest_path, stat.S_IWRITE)
+                os.replace(source, self.dest_path)
+
+        which = "old" if os.path.exists(self.dest_path) else "new"
+        self._when_free(rename, in_use=f"The {which} ISO is in use by another program. Close "
+                                       f"it and start again: what was downloaded is kept.")
+        with _lock:
+            # A cancel() that came during the rename came too late, and must
+            # not hide that the image is there.
+            self._placed = True
+            self.is_cancelled = self.is_stopped = False
+        _flush_folder(self._folder)
+
+
+@dataclass
+class Partial:
+    """An unfinished download on the drive. Written by a VEIM that kept no
+    record of it, only the filename and the size are known."""
+    path: str
+    filename: str               # the image it becomes
+    size_bytes: int             # as far as it can be built on
+    total_bytes: int = 0        # 0 when unknown
+    key: str = ""
+    flavor_id: str = ""
+    display_name: str = ""
+    version: str = ""
+    url: str = ""
+    replaces: Optional[str] = None      # see REPLACES; None when it is not known
+    # What a CopyTask left when VEIM was killed. Nothing can go on with it.
+    is_copy: bool = False
+
+    @property
+    def dest_path(self) -> str:
+        return os.path.join(os.path.dirname(self.path), self.filename)
+
+
+def find_partials(folder: str) -> List[Partial]:
+    """The unfinished downloads in `folder` that no running task owns."""
+    found = []
+    try:
+        names = sorted(os.listdir(folder), key=str.lower)
+    except OSError as e:
+        log.warning(f"Could not list {folder}: {e}")
+        return found
+    for name in names:
+        stem = name[:-len(PART_SUFFIX)]
+        is_copy = stem.lower().endswith(COPY_INFIX)
+        image = stem[:-len(COPY_INFIX)] if is_copy else stem
+        # A sidecar's own name does not end in an image's extension.
+        if (not name.lower().endswith(PART_SUFFIX) or not is_bootable(image)
+                or name.startswith("._")):
+            continue
+        dest_path = os.path.join(folder, image)
+        try:
+            size = os.path.getsize(os.path.join(folder, name))
+        except OSError:
+            continue            # finished or discarded since the listing
+        if not size or _is_being_written(dest_path):
+            continue
+        meta = read_meta(os.path.join(folder, stem + META_SUFFIX)) or {}
+        if meta:
+            size = usable_bytes(size, meta, bool(meta["sha256"]))
+        found.append(Partial(
+            path=os.path.join(folder, name), filename=image, size_bytes=size, is_copy=is_copy,
+            total_bytes=meta.get("total", 0), url=meta.get("url", ""),
+            replaces=meta.get(REPLACES),
+            **{field: meta.get(field, "") for field in ABOUT_FIELDS}))
+    return found
+
+
+def discard_partial(partial: Partial) -> str:
+    """Delete an unfinished download. Returns "" or what went wrong."""
+    if _is_being_written(partial.dest_path):
+        return f"{partial.filename} is being downloaded."
+    return discard_files(partial.dest_path, infix=COPY_INFIX if partial.is_copy else "")
+
+
+class CopyTask(DownloadTask):
+    """Bring in an image that is already on this computer.
+
+    It is flushed and put in place like a download. Reading the source again
+    costs little, so an unfinished copy is not kept and nothing resumes. The
+    copy is always read back and compared with what was read from the source.
+    A paused download of the same image gives way to it once it is there.
+    """
+    _resumes = False
+    _infix = COPY_INFIX
+    _disconnected = DISCONNECTED
+    _verifying = "Verifying the copy"
+
+    def __init__(self, source_path: str, dest_path: str, about: Optional[dict] = None):
+        super().__init__("", dest_path, about=about)
+        self.source_path = source_path
+        self.overwrites = False
+
+    def _receive(self) -> None:
+        name = os.path.basename(self.source_path)
+        try:
+            if os.path.exists(self.dest_path) and os.path.samefile(self.source_path,
+                                                                   self.dest_path):
+                raise DownloadError(f"{name} is already in this place on the drive.")
+            total = os.path.getsize(self.source_path)
+            source = open(self.source_path, "rb")
+        except OSError as e:
+            raise DownloadError(f"Could not read {name}: {e.strerror or e}") from e
+        with source:
+            if not total:
+                raise DownloadError(f"{name} is empty.")
+            self.total_bytes = total
+            self._check_space(total, on_drive=self._size_on_drive())
+            # Should VEIM be killed, this tells what the partial file is.
+            self._meta = {"total": total,
+                          **{k: str(self.about.get(k) or "") for k in ABOUT_FIELDS}}
+            self._store(self._blocks(source, name), 0)
+        if self._size_on_drive() != total:
+            raise DownloadError(f"{name} changed while it was being copied. Try again.")
+
+    @staticmethod
+    def _blocks(source, name: str) -> Iterator[bytes]:
+        try:
+            yield from iter(lambda: source.read(BLOCK_BYTES), b"")
+        except OSError as e:
+            raise DownloadError(f"Could not read {name}: {e.strerror or e}") from e
+
+    def _store(self, chunks: Iterable[bytes], offset: int) -> None:
+        super()._store(chunks, offset)
+        self._source_digest = self._hash.hexdigest()
+
+    def _expected_digest(self) -> str:
+        return self._source_digest
+
+    def _mismatch(self, expected: str, actual: str) -> str:
+        return ("The copy on the drive differs from the original, so it was discarded. "
+                "The drive may be damaged.")

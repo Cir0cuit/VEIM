@@ -17,6 +17,12 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
+from src.core import paths
+
+# The theme set below is for the captures, not a choice of yours to keep.
+PREFS = tempfile.mkdtemp(prefix="veim_snap_prefs_")
+paths.isolate(PREFS)
+
 from src.ui.app import VEIMMainWindow
 from src.ui.dashboard import DashboardView
 from src.ui.downloading_card import DownloadingCard
@@ -155,6 +161,7 @@ def capture():
 
     finally:
         shutil.rmtree(temp_dir, ignore_errors=True)
+        shutil.rmtree(PREFS, ignore_errors=True)
 
 if __name__ == "__main__":
     capture()

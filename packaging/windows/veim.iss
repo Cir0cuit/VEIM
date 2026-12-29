@@ -22,7 +22,8 @@ AppPublisher={#AppPublisher}
 AppPublisherURL={#AppURL}
 AppSupportURL={#AppURL}/issues
 AppUpdatesURL={#AppURL}/releases
-VersionInfoVersion={#AppVersion}
+; "1.4.0" of "1.4.0-alpha.1": this field holds numbers only.
+VersionInfoVersion={#Copy(AppVersion, 1, Pos("-", AppVersion + "-") - 1)}
 DefaultDirName={autopf}\{#AppName}
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
@@ -46,6 +47,12 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription: "Shortcuts:"
 
+[InstallDelete]
+; Everything VEIM is made of, about to be put there anew: a library or module the
+; new version no longer has would otherwise stay for good. Nothing the user has
+; saved is in here.
+Type: filesandordirs; Name: "{app}\_internal"
+
 [Files]
 Source: "..\..\dist\VEIM\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
@@ -57,5 +64,6 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopico
 Filename: "{app}\{#AppExe}"; Description: "Start {#AppName}"; Flags: nowait postinstall skipifsilent
 
 [UninstallDelete]
-; The logo cache and the update-check record, both regenerated on demand.
+; Settings, the log, downloaded definitions and the update-check record. Nothing
+; on a Ventoy drive.
 Type: filesandordirs; Name: "{localappdata}\VEIM"

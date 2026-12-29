@@ -5,6 +5,7 @@ import sys
 from PySide6.QtGui import QFontDatabase, QIcon
 
 from src.core import paths
+from src.core.logger import log
 
 BRANDING_DIR = os.path.join(paths.resource_dir(), "src", "assets", "branding")
 FONT_DIR = os.path.join(paths.resource_dir(), "src", "assets", "fonts")
@@ -30,7 +31,12 @@ def app_icon() -> QIcon:
 
 def load_fonts() -> None:
     """Register the typeface. Without it Qt falls back to the platform's own."""
-    for name in sorted(os.listdir(FONT_DIR)):
+    try:
+        names = sorted(os.listdir(FONT_DIR))
+    except OSError as e:
+        log.warning(f"The typeface is missing from this copy of VEIM: {e}")
+        return
+    for name in names:
         if name.endswith(".ttf"):
             QFontDatabase.addApplicationFont(os.path.join(FONT_DIR, name))
 

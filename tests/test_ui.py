@@ -16,6 +16,7 @@ from src.core.downloader import DownloadTask
 from src.core.inventory import InventoryItem
 from src.ui.unmanaged_row import UnmanagedRow
 from src.core.definitions import registry
+from tests.open_drive import ARCH_NAME, found_again, let_listing_end
 
 
 @pytest.fixture(autouse=True)
@@ -183,7 +184,7 @@ def test_installed_row_never_offers_a_downgrade(themed):
 
     assert card.btn_update.isHidden(), "a downgrade was offered as an update"
     assert not card.update_available
-    assert card.status.text() == "Newer than 15.0"
+    assert card.status.text() == "Newer than the catalog's 15.0"
 
     # And the real thing is still an update.
     card.set_status_result("17.1", "https://example.invalid/CorePure64-17.1.iso")
@@ -454,7 +455,12 @@ def workspace(themed, qapp, tmp_path, monkeypatch):
     ws.resize(1180, 760)
     ws.show()
     qapp.processEvents()
-    return ws
+    let_listing_end(qapp, ws.library)
+    yield ws
+    # Left open, each would list its drive again whenever a later one comes up.
+    ws.library.shutdown()
+    ws._poll.stop()
+    ws.deleteLater()
 
 
 def test_downloading_keeps_you_in_the_catalog(workspace, qapp):
@@ -491,7 +497,8 @@ def test_catalog_row_shows_progress_for_its_own_download(workspace, qapp):
     assert row.progress.maximum() == 0
 
     ck = ws.library.inventory_mgr._composite_key("debian", flavor)
-    ws.library._on_progress_slot(ck, _task(231, 700, speed=12.4))
+    task = ws.library.active_tasks[ck] = _task(231, 700, speed=12.4)
+    ws.library._on_progress_slot(ck, task)
     qapp.processEvents()
 
     assert row.progress.value() == 33
@@ -658,7 +665,8 @@ def test_update_progress_stays_on_the_row_being_updated(installed, qapp):
     assert card.btn_remove.isHidden()
     assert not card.btn_cancel.isHidden(), "no way to stop the update"
 
-    ws.library._on_progress_slot("arch::standard", _task(231, 700))
+    task = ws.library.active_tasks["arch::standard"] = _task(231, 700)
+    ws.library._on_progress_slot("arch::standard", task)
     assert card.progress.value() == 33
     assert "33%" in card.meta.text()
 
@@ -788,6 +796,7 @@ def test_cancel_while_starting_does_not_start_the_download(workspace, qapp, tmp_
 def _adopt_everything(ws):
     """Say yes to every candidate, the way the adoption dialog would."""
     from src.ui.adopt_dialog import ADOPT
+    ws.library.refresh_installed_list()
     candidates = ws.library._adoptable()
     ws.library._apply_adoption(candidates, {c.ventoy_path: ADOPT for c in candidates})
 
@@ -1152,7 +1161,8 @@ def test_check_all_leaves_a_row_that_is_updating_alone(held_checks, installed, q
     assert ws.library.btn_check_all.isEnabled(), "still waiting on a row it never asked"
 
 
-def test_row_without_a_recipe_does_not_hang_check_all(installed, qapp, tmp_path):
+def test_check_all_leaves_out_what_the_catalog_no_longer_has(held_checks, installed, qapp,
+                                                             tmp_path):
     ws = installed
     # A record whose recipe has since left the catalog.
     (tmp_path / "Managed_ISOs" / "retired.iso").write_bytes(b"iso")
@@ -1162,13 +1172,14 @@ def test_row_without_a_recipe_does_not_hang_check_all(installed, qapp, tmp_path)
     ws.library.refresh_installed_list()
     custom = ws.library.cards["custom::default"]
 
-    # Only the row with no recipe: it answers on the spot, no thread involved.
-    ws.library._pending_checks.add("custom::default")
-    custom.start_check()
+    ws.library.btn_check_all.click()
 
-    assert custom.status.text() == "Check failed"
+    assert custom.status.text() == "No longer in the catalog"
+    assert sorted(held_checks) == ["arch::standard", "debian::netinst"]
+    ws.library._on_check_slot("arch::standard", "2026.09.01", "")
+    ws.library._on_check_slot("debian::netinst", "13.1.0", "")
     assert ws.library.btn_check_all.text() == "Check All Updates"
-    assert ws.library.btn_check_all.isEnabled()
+    assert ws.library.subtitle.text() == "3 ISOs  ·  all up to date"
 
 
 # ------------------------------------------------------------- dropdowns
@@ -1294,41 +1305,50 @@ def _new_task(tmp_path, name="archlinux-2026.10.01-x86_64.iso"):
     return task
 
 
+def _old_iso_in_the_way(tmp_path, monkeypatch):
+    """A drive where 1500 bytes fit only once the 1000 of the old ISO are gone."""
+    import src.ui.transfers as transfers
+    old = tmp_path / "Managed_ISOs" / "archlinux-2026.09.01-x86_64.iso"
+    old.write_bytes(b"x" * 1000)
+    monkeypatch.setattr(transfers, "free_for_download", lambda d: 800)
+    return old, transfers.SpacePlan(needed=1500, free=800, old_path=str(old), old_size=1000)
+
+
 def test_space_plan_fits_when_the_old_iso_is_gone(installed, tmp_path, monkeypatch):
     """The new release does not fit beside the old one, but would in its place."""
-    import src.ui.dashboard as dash
+    import src.ui.transfers as transfers
     lib = installed.library
     old = tmp_path / "Managed_ISOs" / "archlinux-2026.09.01-x86_64.iso"
     old.write_bytes(b"x" * 1000)
 
-    monkeypatch.setattr(dash, "probe_size", lambda url, session=None: 1500)
-    monkeypatch.setattr(dash, "free_for_download", lambda d: 800)
+    monkeypatch.setattr(transfers, "probe_size", lambda url, session=None: 1500)
+    monkeypatch.setattr(transfers, "free_for_download", lambda d: 800)
     plan = lib._space_plan("arch::standard", _new_task(tmp_path))
-    assert isinstance(plan, dash.SpacePlan)
+    assert isinstance(plan, transfers.SpacePlan)
     assert (plan.needed, plan.free, plan.old_size) == (1500, 800, 1000)
     assert plan.old_path == str(old)
 
-    monkeypatch.setattr(dash, "free_for_download", lambda d: 1600)
+    monkeypatch.setattr(transfers, "free_for_download", lambda d: 1600)
     assert lib._space_plan("arch::standard", _new_task(tmp_path)) is None, "it fits as it is"
 
-    monkeypatch.setattr(dash, "free_for_download", lambda d: 400)
+    monkeypatch.setattr(transfers, "free_for_download", lambda d: 400)
     assert "Not enough space" in lib._space_plan("arch::standard", _new_task(tmp_path))
 
     # A fresh install has no old ISO to give up.
-    monkeypatch.setattr(dash, "free_for_download", lambda d: 800)
+    monkeypatch.setattr(transfers, "free_for_download", lambda d: 800)
     assert "Not enough space" in lib._space_plan("mint::cinnamon", _new_task(tmp_path, "m.iso"))
 
     # Unknown size: the transfer checks for itself once it knows.
-    monkeypatch.setattr(dash, "probe_size", lambda url, session=None: 0)
+    monkeypatch.setattr(transfers, "probe_size", lambda url, session=None: 0)
     assert lib._space_plan("arch::standard", _new_task(tmp_path)) is None
 
 
 def test_space_plan_counts_a_partial_download_already_on_the_drive(installed, tmp_path, monkeypatch):
-    import src.ui.dashboard as dash
+    import src.ui.transfers as transfers
     lib = installed.library
     (tmp_path / "Managed_ISOs" / "archlinux-2026.10.01-x86_64.iso.part").write_bytes(b"p" * 700)
-    monkeypatch.setattr(dash, "probe_size", lambda url, session=None: 1500)
-    monkeypatch.setattr(dash, "free_for_download", lambda d: 800)
+    monkeypatch.setattr(transfers, "probe_size", lambda url, session=None: 1500)
+    monkeypatch.setattr(transfers, "free_for_download", lambda d: 800)
     assert lib._space_plan("arch::standard", _new_task(tmp_path)) is None
 
 
@@ -1336,10 +1356,9 @@ def test_declining_to_delete_the_old_iso_keeps_it_and_says_why(installed, qapp, 
     import src.ui.dashboard as dash
     lib = installed.library
     card = _update(installed, qapp)
-    old = tmp_path / "Managed_ISOs" / "archlinux-2026.09.01-x86_64.iso"
+    old, plan = _old_iso_in_the_way(tmp_path, monkeypatch)
     monkeypatch.setattr(dash.DashboardView, "_ask_reclaim", lambda self, item, plan: False)
 
-    plan = dash.SpacePlan(needed=1500, free=800, old_path=str(old), old_size=1000)
     lib._on_space_slot("arch::standard", lib._download_tokens["arch::standard"],
                        _new_task(tmp_path), plan)
     qapp.processEvents()
@@ -1353,19 +1372,20 @@ def test_declining_to_delete_the_old_iso_keeps_it_and_says_why(installed, qapp, 
 
 def test_deleting_the_old_iso_first_then_failing_leaves_no_row(installed, qapp, tmp_path, monkeypatch):
     """What the dialog warns of: a failed download after the old ISO was
-    given up means neither is on the drive, and the row goes with them."""
+    given up means neither is on the drive, and the row goes with them. The
+    reason stays, among the downloads."""
     import src.ui.dashboard as dash
     lib = installed.library
     card = _update(installed, qapp)
-    old = tmp_path / "Managed_ISOs" / "archlinux-2026.09.01-x86_64.iso"
+    old, plan = _old_iso_in_the_way(tmp_path, monkeypatch)
     monkeypatch.setattr(dash.DashboardView, "_ask_reclaim", lambda self, item, plan: True)
     warned = []
     monkeypatch.setattr(dash.QMessageBox, "warning",
                         staticmethod(lambda *a, **kw: warned.append(a)))
 
     task = _new_task(tmp_path)
-    plan = dash.SpacePlan(needed=1500, free=800, old_path=str(old), old_size=1000)
     lib._on_space_slot("arch::standard", lib._download_tokens["arch::standard"], task, plan)
+    found_again(installed, "arch::standard", task, plan.needed)
     qapp.processEvents()
 
     assert not old.exists(), "the old ISO was not deleted to make room"
@@ -1379,7 +1399,9 @@ def test_deleting_the_old_iso_first_then_failing_leaves_no_row(installed, qapp, 
     assert "arch::standard" not in lib.cards, "a row with no ISO behind it"
     assert "arch::standard" not in lib.inventory_mgr.items
     assert lib._reclaimed == set()
-    assert len(warned) == 1 and "no longer on the drive" in warned[0][2]
+    failed = lib.download_cards["arch::standard"].meta.text()
+    assert "mirror closed the connection" in failed and "no longer on the drive" in failed
+    assert warned == [], "a line on the page does"
     assert "debian::netinst" in lib.cards, "the other row is not involved"
 
 
@@ -1388,15 +1410,15 @@ def test_deleting_the_old_iso_first_then_succeeding_is_an_ordinary_update(
     import src.ui.dashboard as dash
     lib = installed.library
     card = _update(installed, qapp)
-    old = tmp_path / "Managed_ISOs" / "archlinux-2026.09.01-x86_64.iso"
+    old, plan = _old_iso_in_the_way(tmp_path, monkeypatch)
     monkeypatch.setattr(dash.DashboardView, "_ask_reclaim", lambda self, item, plan: True)
 
     task = _new_task(tmp_path)
     task._distro_meta = dict(key="arch", flavor_id="standard", display_name="Arch Linux",
                              version="2026.10.01", filename=os.path.basename(task.dest_path),
                              sha256="", url=task.url)
-    plan = dash.SpacePlan(needed=1500, free=800, old_path=str(old), old_size=1000)
     lib._on_space_slot("arch::standard", lib._download_tokens["arch::standard"], task, plan)
+    found_again(installed, "arch::standard", task, plan.needed)
     (tmp_path / "Managed_ISOs" / task._distro_meta["filename"]).write_bytes(b"new")
     lib._on_complete_slot("arch::standard", True, "Success")
     qapp.processEvents()
@@ -1411,15 +1433,16 @@ def test_cancelling_after_the_old_iso_was_deleted_drops_the_row(installed, qapp,
     import src.ui.dashboard as dash
     lib = installed.library
     card = _update(installed, qapp)
-    old = tmp_path / "Managed_ISOs" / "archlinux-2026.09.01-x86_64.iso"
+    old, plan = _old_iso_in_the_way(tmp_path, monkeypatch)
     monkeypatch.setattr(dash.DashboardView, "_ask_reclaim", lambda self, item, plan: True)
     warned = []
     monkeypatch.setattr(dash.QMessageBox, "warning",
                         staticmethod(lambda *a, **kw: warned.append(a)))
 
-    plan = dash.SpacePlan(needed=1500, free=800, old_path=str(old), old_size=1000)
     lib._on_space_slot("arch::standard", lib._download_tokens["arch::standard"],
                        _new_task(tmp_path), plan)
+    found_again(installed, "arch::standard", _new_task(tmp_path), plan.needed)
+    assert not old.exists()
     card.btn_cancel.click()
     qapp.processEvents()
 
@@ -1438,8 +1461,7 @@ def test_a_transfer_cancelled_while_its_size_was_looked_up_never_asks(installed,
     asked = []
     monkeypatch.setattr(dash.DashboardView, "_ask_reclaim",
                         lambda self, item, plan: asked.append(1) or True)
-    old = tmp_path / "Managed_ISOs" / "archlinux-2026.09.01-x86_64.iso"
-    plan = dash.SpacePlan(needed=1500, free=800, old_path=str(old), old_size=1000)
+    old, plan = _old_iso_in_the_way(tmp_path, monkeypatch)
     lib._on_space_slot("arch::standard", token, _new_task(tmp_path), plan)
 
     assert asked == []
@@ -1538,7 +1560,7 @@ def test_rows_show_the_retry_countdown_instead_of_a_dead_speed(themed):
     card = DownloadingCard("ubuntu", "Ubuntu", "Desktop")
     card.update_progress(task)
     assert card.meta.text().startswith("Connection lost, retrying in 5 s (2 of 4)")
-    assert "1056 / 4800 MB" in card.meta.text()
+    assert "1.0 of 4.7 GB" in card.meta.text()
 
     task.note = ""
     row.update_progress(task)
@@ -1635,9 +1657,9 @@ def test_delete_once_confirmed_removes_the_file_and_the_row(loose_image, qapp, t
 
 def test_menu_name_of_an_unmanaged_image_goes_into_ventoy_json(loose_image, qapp, tmp_path,
                                                                monkeypatch):
-    from src.ui import dashboard as dash
+    from src.ui import row_actions
     asked = []
-    monkeypatch.setattr(dash.QInputDialog, "getText",
+    monkeypatch.setattr(row_actions.QInputDialog, "getText",
                         lambda *a: asked.append(a[4]) or ("My Tools", True))
 
     loose_image.unmanaged_rows["/Managed_ISOs/mine.iso"].btn_rename.click()
@@ -1658,7 +1680,7 @@ def test_only_an_image_veim_does_not_recognise_can_be_named(installed, qapp, tmp
 
     assert not hasattr(lib.cards["arch::standard"], "btn_rename")
     assert {"image": "/Managed_ISOs/archlinux-2026.09.01-x86_64.iso",
-            "alias": "Arch Linux 2026.09.01"} in _ventoy_aliases(tmp_path)
+            "alias": f"{ARCH_NAME} 2026.09.01"} in _ventoy_aliases(tmp_path)
     assert lib.unmanaged_rows["/Managed_ISOs/debian-13.4.0-amd64-netinst.iso"].btn_rename.isHidden()
     assert not lib.unmanaged_rows["/mine.efi"].btn_rename.isHidden()
 
@@ -1814,7 +1836,8 @@ def test_a_check_that_outlives_its_drive_view_reports_to_no_one(themed, qapp, tm
     from src.ui.dashboard import DashboardView
     from PySide6.QtCore import QCoreApplication, QEvent
     view = DashboardView(str(tmp_path))
-    bridge = view.bridge
+    from src.ui.update_checks import Answer
+    checks = view.checks
     view.deleteLater()
     # processEvents() leaves deferred deletes alone; this is the drive switch.
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
@@ -1823,7 +1846,7 @@ def test_a_check_that_outlives_its_drive_view_reports_to_no_one(themed, qapp, tm
 
     def worker():
         try:
-            bridge.check_signal.emit("arch::standard", "Unavailable", "")
+            checks.answered.emit("arch::standard", Answer("Unavailable"))
         except Exception as e:          # noqa: BLE001 - the regression is any exception
             errors.append(e)
 
@@ -1845,11 +1868,11 @@ def test_the_catalog_says_downloading_once_bytes_arrive(themed, qapp):
     assert row.note.text() == "Starting…"
 
     row.set_downloading(flavor, _task(50, 0, speed=4.0))
-    assert row.note.text() == "Downloading  ·  N/A%  ·  4.0 MB/s  ·  50 MB"
+    assert row.note.text() == "Downloading  ·  50 MB  ·  4.0 MB/s  ·  size unknown"
     assert row.progress.maximum() == 0, "no size: an indeterminate bar"
 
     row.set_downloading(flavor, _task(1056, 4800, speed=4.0, eta=200))
-    assert row.note.text().startswith("Downloading  ·  22%  ·  4.0 MB/s  ·  1056 / 4800 MB")
+    assert row.note.text().startswith("Downloading  ·  22%  ·  4 min left  ·  1.0 of 4.7 GB")
     assert row.progress.value() == 22
 
 
@@ -1937,17 +1960,17 @@ def test_rows_follow_the_catalogs_name_for_their_edition(workspace, qapp, tmp_pa
     managed = tmp_path / "Managed_ISOs"
     managed.mkdir(exist_ok=True)
     (managed / "debian-13.1.0-amd64-netinst.iso").write_bytes(b"iso")
-    (managed / "archlinux-2026.09.01-x86_64.iso").write_bytes(b"iso")
+    (managed / "gparted-live-1.7.0-1-amd64.iso").write_bytes(b"iso")
     lib = workspace.library
     lib.inventory_mgr.add_or_update("debian", "netinst", "Debian Netinst (Network Installer)",
                                     "13.1.0", "debian-13.1.0-amd64-netinst.iso", url="https://x/d.iso")
-    lib.inventory_mgr.add_or_update("arch", "standard", "Arch Linux Standard ISO", "2026.09.01",
-                                    "archlinux-2026.09.01-x86_64.iso", url="https://x/a.iso")
+    lib.inventory_mgr.add_or_update("gparted", "standard", "GParted Live Standard ISO", "1.7.0-1",
+                                    "gparted-live-1.7.0-1-amd64.iso", url="https://x/g.iso")
 
     lib.refresh_installed_list()
 
     assert lib.cards["debian::netinst"].title.fullText() == "Debian Net Install"
-    assert lib.cards["arch::standard"].title.fullText() == "Arch Linux", "one edition: no label"
+    assert lib.cards["gparted::standard"].title.fullText() == "GParted Live", "one edition: no label"
     assert {"image": "/Managed_ISOs/debian-13.1.0-amd64-netinst.iso",
             "alias": "Debian Net Install 13.1.0"} in _ventoy_aliases(tmp_path)
 
@@ -1959,7 +1982,7 @@ def test_rows_follow_the_catalogs_name_for_their_edition(workspace, qapp, tmp_pa
     ("kali", "purple", "Kali Purple"),
     ("fedora_atomic", "sway-atomic", "Fedora Sway Atomic"),
     ("fedora_spins", "xfce", "Fedora Xfce"),
-    ("arch", "standard", "Arch Linux"),               # one edition: no label
+    ("gparted", "standard", "GParted Live"),          # one edition: no label
     ("hackeros", "lts", "HackerOS LTS Edition"),
 ])
 def test_editions_are_named_without_repeating_themselves(key, flavor, name):

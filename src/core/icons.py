@@ -20,6 +20,7 @@ ICON_URLS = {
     "mint": "https://commons.wikimedia.org/wiki/Special:FilePath/Linux_Mint_logo_without_wordmark.svg",
     "manjaro": "https://commons.wikimedia.org/wiki/Special:FilePath/Manjaro-logo.svg",
     "ubuntu": "https://commons.wikimedia.org/wiki/Special:FilePath/Logo-ubuntu_cof-orange-hex.svg",
+    "ubuntu_lts": "https://commons.wikimedia.org/wiki/Special:FilePath/Logo-ubuntu_cof-orange-hex.svg",
     "popos": "https://commons.wikimedia.org/wiki/Special:FilePath/Pop_OS-Logo-nobg.svg",
     "zorin": "https://commons.wikimedia.org/wiki/Special:FilePath/Zorin_Logomark.svg",
     "kde_neon": "https://commons.wikimedia.org/wiki/Special:FilePath/Neon-logo.svg",
@@ -40,11 +41,14 @@ ICON_URLS = {
     "cachyos": "https://raw.githubusercontent.com/walkxcode/dashboard-icons/main/svg/cachyos-linux.svg",
     "bazzite": "https://bazzite.gg/content/uploads/2024/02/icon.svg",
     "opensuse": "https://raw.githubusercontent.com/walkxcode/dashboard-icons/main/svg/opensuse.svg",
+    "opensuse_leap": "https://raw.githubusercontent.com/walkxcode/dashboard-icons/main/svg/opensuse.svg",
     "nixos": "https://raw.githubusercontent.com/walkxcode/dashboard-icons/main/svg/nixos.svg",
     "elementary": "https://commons.wikimedia.org/wiki/Special:FilePath/Elementary%20logo.svg",
     "artix": "https://raw.githubusercontent.com/walkxcode/dashboard-icons/main/png/artix.png",
+    "artix_other_init": "https://raw.githubusercontent.com/walkxcode/dashboard-icons/main/png/artix.png",
     "garuda": "https://raw.githubusercontent.com/walkxcode/dashboard-icons/main/png/garuda-linux.png",
     "sparky": "https://commons.wikimedia.org/wiki/Special:FilePath/SparkyLinux-logo-200px.png",
+    "sparky_rolling": "https://commons.wikimedia.org/wiki/Special:FilePath/SparkyLinux-logo-200px.png",
     # Ships with the app: every fetchable file is a wordmark on baked-in white.
     "tails": "bundled:tails.svg",
     "fydeos": "https://cdn-web.fydeos.io/logo_light_b87eb97f33.svg",
@@ -119,7 +123,7 @@ class IconManager:
         """A copy in the icon cache wins; otherwise the one that ships with the
         app, and failing that one the definitions brought, for an entry added
         since this VEIM was built. Only definitions already loaded are asked:
-        the logos are preloaded before the catalog is needed."""
+        a logo is no reason to load them."""
         directories = [self.cache_dir, BUNDLED_ICON_DIR]
         current = definitions.loaded()
         if current is not None:
@@ -129,22 +133,6 @@ class IconManager:
             if os.path.exists(path):
                 return path
         return None
-
-    def available_keys(self) -> set:
-        keys = set(ICON_URLS)
-        for directory in (self.cache_dir, BUNDLED_ICON_DIR):
-            try:
-                keys.update(fn[:-4] for fn in os.listdir(directory)
-                            if fn.endswith(".png") and not fn.startswith("chevron"))
-            except OSError:
-                pass
-        return keys
-
-    def preload_all(self, sizes=(56, 48, 64), dpr: float = 2.0):
-        """Pre-render and cache high-resolution, High-DPI QPixmaps for all cached icons."""
-        for key in self.available_keys():
-            for sz in sizes:
-                self.get_pixmap(key, sz, dpr)
 
     def get_pixmap(self, key: str, size: int = 56, dpr: float = 2.0) -> Optional[QPixmap]:
         k = key.lower()

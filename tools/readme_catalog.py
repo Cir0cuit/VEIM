@@ -19,6 +19,7 @@ if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
 from src.core import definitions  # noqa: E402
+from src.core.recipe_base import ARM64  # noqa: E402
 
 README = os.path.join(BASE_DIR, "README.md")
 START, END = "<!-- catalog:start -->", "<!-- catalog:end -->"
@@ -46,8 +47,11 @@ def section() -> str:
     for category, members in _by_category():
         lines += [f"**{category}**", ""]
         for recipe in members:
-            flavors = ", ".join(f.name for f in recipe.get_flavors())
-            lines.append(f"- **{recipe.name}** — {flavors}")
+            arm = [f.name for f in recipe.get_flavors() if f.arch == ARM64]
+            other = [f.name for f in recipe.get_flavors() if f.arch != ARM64]
+            # Most often the same editions again, which need no second list.
+            also = "" if not arm else " · also for ARM64" if arm == other else f" · ARM64: {', '.join(arm)}"
+            lines.append(f"- **{recipe.name}** — {', '.join(other)}{also}")
         lines.append("")
     lines += ["</details>", "", END]
     return "\n".join(lines)
