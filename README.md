@@ -107,7 +107,8 @@ Settings and the ISOs on your drives stay as they are.
    manages. An ISO VEIM recognises that you drop in there is adopted; anything
    else is moved to the root of the drive, where Ventoy still boots it, and a
    dialog lists what was adopted or moved and why.
-3. **Browse Catalog** — find something, choose an edition, press **Download**.
+3. **Browse Catalogs** — open the one for the computer you want to boot, find
+   something, choose an edition, press **Download**.
    The ISO lands on the drive, ready to boot. Queue as many as you like.
 4. Come back any time, press **Check All Updates**, then **Update All**.
 5. **Eject** in the sidebar says when the drive can be unplugged.
@@ -126,15 +127,16 @@ That's the whole workflow. The rest of this page is detail.
 Friendly, General Purpose, Rolling Release, Enthusiast, Gaming & Performance,
 Security & Privacy, Server & Enterprise, Rescue & Diagnostics, and Lightweight.
 
-- **x86-64 or ARM64.** The selector beside the search field chooses the
-  processor of the computer the ISO is for, and the catalog lists what there is
-  for it. It starts with the one VEIM runs on (x86-64 on a Mac) and remembers
-  your choice. An ARM64 image is marked **(ARM64)** in the library and in the
-  boot menu; it needs an ARM64 computer with UEFI firmware, which most
-  single-board computers and Macs do not have.
+- **x86-64 or ARM64.** An ISO starts only on computers with the processor it is
+  for, so there are two catalogs: blue for PCs with Intel or AMD, orange for
+  ARM64 computers. The page and its **Download** buttons have the same colour.
+  VEIM opens with the one for the computer it runs on (x86-64 on a Mac). An
+  ARM64 image is marked **(ARM64)** in the library and in the boot menu; it
+  needs an ARM64 computer with UEFI firmware, which most single-board computers
+  and Macs do not have.
 - **Search** matches names, descriptions and edition names, in any order:
   `fedora kde`, `mint xfce`, `net install`. A row found by an edition's name has
-  that edition selected. When only the other processor has a match, it says so.
+  that edition selected. When only the other catalog has a match, it says so.
 - **One row per project.** The editions are in a selector on the row —
   Ubuntu's flavors, Debian's live images, Proxmox's products — instead of
   cluttering the list. Fedora has so many that it gets four entries, split the
@@ -343,7 +345,7 @@ below.)
 | | |
 |---|---|
 | `Ctrl+F` | Search the catalog, or filter the installed list |
-| `Ctrl+1`, `Ctrl+2` | Installed, Browse Catalog |
+| `Ctrl+1`, `Ctrl+2`, `Ctrl+3` | Installed, x86-64 catalog, ARM64 catalog |
 | `Ctrl+R` | Check All Updates |
 | `Ctrl+U` | Update All |
 | `F5` | Read the drive again |

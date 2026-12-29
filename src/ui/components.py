@@ -866,7 +866,8 @@ class DriveMap(QWidget):
 
 
 BUTTON_OBJECT_NAMES = {
-    "primary": "primaryBtn", "tonal": "tonalBtn", "ghost": "ghostBtn",
+    "primary": "primaryBtn", "tonal": "tonalBtn",
+    "download-x86_64": "downloadX86", "download-arm64": "downloadArm", "ghost": "ghostBtn",
     "quiet": "quietBtn", "danger": "quietDanger", "subtle-danger": "subtleDanger",
 }
 

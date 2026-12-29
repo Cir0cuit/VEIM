@@ -82,6 +82,17 @@ class ThemeColors:
     # stands in for, in the success colour instead of the accent.
     success_soft: str = ""
     success_fg: str = ""
+    # The two catalogs: an ISO for the wrong processor does not start, so each
+    # has a colour of its own, blue and orange in every theme. On the buttons
+    # that lead there, over the page, and on its Download buttons.
+    arch_x86: str = "#2f81f7"
+    arch_arm: str = "#e8772e"
+    arch_x86_soft: str = ""
+    arch_arm_soft: str = ""
+    arch_x86_fg: str = ""
+    arch_arm_fg: str = ""
+    arch_x86_text: str = ""
+    arch_arm_text: str = ""
 
     def __post_init__(self):
         self.bg_sidebar = self.bg_sidebar or self.bg_card
@@ -101,6 +112,14 @@ class ThemeColors:
         self.success_soft = self.success_soft or _mix(self.bg_main, self.success, 0.16)
         self.success_fg = self.success_fg or _readable(
             self.success, self.success_soft, self.text_primary)
+        for arch in ("arch_x86", "arch_arm"):
+            colour = getattr(self, arch)
+            soft = getattr(self, f"{arch}_soft") or _mix(self.bg_main, colour, 0.16)
+            fg = getattr(self, f"{arch}_fg") or _readable(colour, soft, self.text_primary)
+            text = getattr(self, f"{arch}_text") or max(
+                ("#ffffff", "#0b0f15"), key=lambda ink: _contrast(ink, colour))
+            for name, value in (("soft", soft), ("fg", fg), ("text", text)):
+                setattr(self, f"{arch}_{name}", value)
 
 THEMES: Dict[str, ThemeColors] = {
     "Dark Modern": ThemeColors(
@@ -124,6 +143,8 @@ THEMES: Dict[str, ThemeColors] = {
         info="#58a6ff",
         bg_sidebar="#0f141b",
         accent_fg="#58a6ff",
+        arch_x86="#58a6ff",
+        arch_arm="#ff9d42",
     ),
     "Amoled Black": ThemeColors(
         name="Amoled Black",
@@ -148,6 +169,8 @@ THEMES: Dict[str, ThemeColors] = {
         bg_sidebar="#000000",
         accent_soft="#1a1a1e",
         icon_chip="#141416",
+        arch_x86="#4a9fd4",
+        arch_arm="#e08a3c",
     ),
     "Gruvbox Dark": ThemeColors(
         name="Gruvbox Dark",
@@ -169,6 +192,8 @@ THEMES: Dict[str, ThemeColors] = {
         danger="#fb4934",
         info="#83a598",
         bg_sidebar="#1d2021",
+        arch_x86="#62b2cc",
+        arch_arm="#fe8019",
     ),
     "Solarized Light": ThemeColors(
         name="Solarized Light",
@@ -196,6 +221,8 @@ THEMES: Dict[str, ThemeColors] = {
         icon_chip="#f0e9d4",
         accent_soft="#dfe8f0",
         accent_fg="#176089",
+        arch_x86="#1b6fa8",
+        arch_arm="#b8430f",
     ),
     "Cyberpunk": ThemeColors(
         name="Cyberpunk",
@@ -217,6 +244,8 @@ THEMES: Dict[str, ThemeColors] = {
         danger="#ff2e63",
         info="#00e5ff",
         accent_soft="#1d2b3d",
+        arch_x86="#00e5ff",
+        arch_arm="#ff9f1c",
     ),
     "Nord": ThemeColors(
         name="Nord",
@@ -238,6 +267,8 @@ THEMES: Dict[str, ThemeColors] = {
         danger="#bf616a",
         info="#5e81ac",
         bg_sidebar="#2b303b",
+        arch_x86="#88c0d0",
+        arch_arm="#e09a6f",
     ),
     "Dracula": ThemeColors(
         name="Dracula",
@@ -259,6 +290,8 @@ THEMES: Dict[str, ThemeColors] = {
         danger="#ff5555",
         info="#8be9fd",
         bg_sidebar="#242530",
+        arch_x86="#8be9fd",
+        arch_arm="#ffb86c",
     ),
     "Clean Light": ThemeColors(
         name="Clean Light",
@@ -283,6 +316,8 @@ THEMES: Dict[str, ThemeColors] = {
         icon_chip="#f2f6fa",
         accent_soft="#e8eefb",
         accent_fg="#1d4ed8",
+        arch_x86="#2563eb",
+        arch_arm="#c2410c",
     ),
 }
 
@@ -554,6 +589,118 @@ def _component_stylesheet(c: ThemeColors) -> str:
         color: {c.text_muted};
     }}
     QPushButton#navItem:focus {{
+        border-color: {c.border_focus};
+    }}
+
+    /* ---------- The two catalogs ---------- */
+    QLabel#navHeading {{
+        color: {c.text_muted};
+        font-size: 12px;
+        font-weight: 600;
+        padding-left: 2px;
+    }}
+    QPushButton#navX86 {{
+        background-color: transparent;
+        color: {c.arch_x86_fg};
+        border: 2px solid {c.arch_x86};
+        border-radius: 8px;
+        padding: 8px 12px;
+        font-size: 14px;
+        font-weight: 700;
+        text-align: left;
+    }}
+    QPushButton#navX86:hover {{
+        background-color: {c.arch_x86_soft};
+    }}
+    QPushButton#navX86:checked {{
+        background-color: {c.arch_x86};
+        border-color: {c.arch_x86};
+        color: {c.arch_x86_text};
+    }}
+    QPushButton#navX86:disabled {{
+        background-color: transparent;
+        border-color: {c.border};
+        color: {c.text_muted};
+    }}
+    QPushButton#navX86:focus {{
+        border-color: {c.border_focus};
+    }}
+    QFrame#bandX86 {{
+        background-color: {c.arch_x86};
+        border: none;
+    }}
+    QLabel#titleX86 {{
+        color: {c.arch_x86_fg};
+        font-size: 24px;
+        font-weight: 700;
+    }}
+    QPushButton#downloadX86 {{
+        background-color: {c.arch_x86_soft};
+        color: {c.arch_x86_fg};
+        border: 1px solid transparent;
+        border-radius: 8px;
+        padding: 7px 14px;
+        font-size: 12px;
+        font-weight: 700;
+    }}
+    QPushButton#downloadX86:hover {{
+        background-color: {c.arch_x86};
+        color: {c.arch_x86_text};
+        border-color: {c.arch_x86};
+    }}
+    QPushButton#downloadX86:focus {{
+        border-color: {c.border_focus};
+    }}
+    QPushButton#navArm {{
+        background-color: transparent;
+        color: {c.arch_arm_fg};
+        border: 2px solid {c.arch_arm};
+        border-radius: 8px;
+        padding: 8px 12px;
+        font-size: 14px;
+        font-weight: 700;
+        text-align: left;
+    }}
+    QPushButton#navArm:hover {{
+        background-color: {c.arch_arm_soft};
+    }}
+    QPushButton#navArm:checked {{
+        background-color: {c.arch_arm};
+        border-color: {c.arch_arm};
+        color: {c.arch_arm_text};
+    }}
+    QPushButton#navArm:disabled {{
+        background-color: transparent;
+        border-color: {c.border};
+        color: {c.text_muted};
+    }}
+    QPushButton#navArm:focus {{
+        border-color: {c.border_focus};
+    }}
+    QFrame#bandArm {{
+        background-color: {c.arch_arm};
+        border: none;
+    }}
+    QLabel#titleArm {{
+        color: {c.arch_arm_fg};
+        font-size: 24px;
+        font-weight: 700;
+    }}
+    QPushButton#downloadArm {{
+        background-color: {c.arch_arm_soft};
+        color: {c.arch_arm_fg};
+        border: 1px solid transparent;
+        border-radius: 8px;
+        padding: 7px 14px;
+        font-size: 12px;
+        font-weight: 700;
+    }}
+    QPushButton#downloadArm:hover {{
+        background-color: {c.arch_arm};
+        color: {c.arch_arm_text};
+        border-color: {c.arch_arm};
+    }}
+    QPushButton#downloadArm:focus {{
         border-color: {c.border_focus};
     }}
 

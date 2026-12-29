@@ -12,7 +12,9 @@ from PySide6.QtCore import Qt, Signal
 
 from src import __version__
 from src.ui.components import CapacityBar, ElidingLabel, make_button, with_key
+from src.core.recipe_base import ARM64, X86_64
 from src.ui.download_summary import DownloadSummary
+from src.ui.editions import ARCH_MACHINES, ARCH_NAMES, ARCH_STYLES
 from src.ui.options_menu import OptionsButton
 from src.ui.theme import ThemeButton
 
@@ -22,7 +24,7 @@ SIDEBAR_WIDTH = 232
 class Sidebar(QWidget):
     """Brand and version, section navigation, and the active-drive summary."""
 
-    navigated = Signal(str)      # page key
+    navigated = Signal(str)      # "library", or the processor whose catalog it is
     change_drive = Signal()
     eject = Signal()
 
@@ -66,11 +68,21 @@ class Sidebar(QWidget):
         self._group.setExclusive(True)
         self._buttons = {}
 
-        for key, text, about, keys in (
-                ("library", "Installed", "What is on this drive", "Ctrl+1"),
-                ("catalog", "Browse Catalog", "What can be downloaded", "Ctrl+2")):
+        for key, text, style, about, keys in (
+                ("library", "Installed", "navItem", "What is on this drive", "Ctrl+1"),
+                *((arch, ARCH_NAMES[arch], f"nav{ARCH_STYLES[arch]}",
+                   f"What can be downloaded for {ARCH_MACHINES[arch]}", keys)
+                  for arch, keys in ((X86_64, "Ctrl+2"), (ARM64, "Ctrl+3")))):
+            if key == X86_64:
+                root.addSpacing(16)
+                heading = QLabel("Browse Catalogs:")
+                heading.setObjectName("navHeading")
+                root.addWidget(heading)
+            if key != "library":
+                root.addSpacing(8)
             btn = QPushButton(text)
-            btn.setObjectName("navItem")
+            btn.setObjectName(style)
+            btn.setAccessibleName(text if key == "library" else f"Browse the {text} catalog")
             btn.setCheckable(True)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.setFocusPolicy(Qt.FocusPolicy.TabFocus)
@@ -147,6 +159,12 @@ class Sidebar(QWidget):
         btn = self._buttons.get(key)
         if btn:
             btn.setChecked(True)
+
+    def offer(self, key: str, offered: bool):
+        self._buttons[key].setHidden(not offered)
+
+    def offers(self, key: str) -> bool:
+        return not self._buttons[key].isHidden()
 
     def set_connected(self, connected: bool):
         """Without its drive there is no page to go to, only another drive."""

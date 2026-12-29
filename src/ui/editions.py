@@ -8,6 +8,9 @@ from src.core.recipe_base import ANY_ARCH, ARM64, X86_64, DistroRecipe, FlavorIn
 
 # What the catalog calls each processor, and what else it goes by.
 ARCH_NAMES = {X86_64: "x86-64", ARM64: "ARM64"}
+# How the stylesheet calls them, and who the images are for.
+ARCH_STYLES = {X86_64: "X86", ARM64: "Arm"}
+ARCH_MACHINES = {X86_64: "Intel and AMD PCs", ARM64: "ARM64 computers"}
 ARCH_WORDS = {X86_64: "x86-64 x86_64 amd64 intel amd", ARM64: "arm64 aarch64"}
 
 

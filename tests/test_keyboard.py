@@ -138,7 +138,8 @@ def test_the_buttons_name_their_key(ws):
     assert names(lib.btn_check_all, "Ctrl+R") and names(lib.btn_update_all, "Ctrl+U")
     assert names(lib.filter, "Ctrl+F") and names(ws.catalog.search, "Ctrl+F")
     assert names(ws.sidebar._buttons["library"], "Ctrl+1")
-    assert names(ws.sidebar._buttons["catalog"], "Ctrl+2")
+    assert names(ws.sidebar._buttons["x86_64"], "Ctrl+2")
+    assert names(ws.sidebar._buttons["arm64"], "Ctrl+3")
 
 
 # ----------------------------------------------------------------------- focus

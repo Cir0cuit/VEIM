@@ -11,13 +11,16 @@ from PySide6.QtCore import QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import QWidget, QHBoxLayout, QPushButton, QStackedWidget
 
+from src.core.definitions import registry
 from src.core.downloader import too_large_for
+from src.core.recipe_base import ARM64, X86_64
 from src.ui import questions
 from src.ui.components import EmptyState
 from src.ui.sidebar import Sidebar
 from src.ui.dashboard import DashboardView
 from src.ui.catalog_view import CatalogView
 from src.ui.drive_eject import Ejector
+from src.ui.editions import for_arch
 from src.ui.drop_target import DropPage, files_in, take_as_copy
 from src.ui.window_progress import WindowProgress
 
@@ -67,8 +70,12 @@ class Workspace(QWidget):
         self._drop_page = DropPage(self.stack)
         self.setAcceptDrops(True)
 
+        # Definitions without a single ARM64 image have one catalog.
+        self.sidebar.offer(ARM64, any(for_arch(r, ARM64) for r in registry().get_all_recipes()))
+
         # Wiring
         self.sidebar.navigated.connect(self.go_to)
+        self.catalog.arch_changed.connect(lambda _: self._select_page())
         self.sidebar.downloads.clicked.connect(self._show_downloads)
         self.sidebar.change_drive.connect(self._change_drive)
         self.sidebar.eject.connect(self._eject)
@@ -78,7 +85,8 @@ class Workspace(QWidget):
         for keys, slot in (("F5", self.library.refresh_by_hand),
                            ("Ctrl+F", self._search),
                            ("Ctrl+1", lambda: self._go_by_key("library")),
-                           ("Ctrl+2", lambda: self._go_by_key("catalog")),
+                           ("Ctrl+2", lambda: self._go_by_key(X86_64)),
+                           ("Ctrl+3", lambda: self._go_by_key(ARM64)),
                            ("Ctrl+U", self._update_all_by_key),
                            ("Ctrl+R", lambda: self._press(self.library.btn_check_all))):
             QShortcut(QKeySequence(keys), self, slot)
@@ -124,11 +132,18 @@ class Workspace(QWidget):
     # -- navigation -------------------------------------------------------
 
     def go_to(self, page: str):
-        if page == "catalog":
+        """Show "library", the catalog for a processor, or "catalog": the one
+        looked at last."""
+        if page in (X86_64, ARM64):
+            self.catalog.set_arch(page)
+        if page != "library":
             self.catalog.refresh_installed()
-        self._page = self.catalog if page == "catalog" else self.library
-        self.sidebar.select(page)
+        self._page = self.library if page == "library" else self.catalog
+        self._select_page()
         self._show_page()
+
+    def _select_page(self):
+        self.sidebar.select("library" if self._page is self.library else self.catalog.arch)
 
     def _show_downloads(self):
         self.go_to("library")
@@ -136,7 +151,7 @@ class Workspace(QWidget):
         QTimer.singleShot(0, self.library.show_downloads)
 
     def _go_by_key(self, page: str):
-        if not self.library.away:
+        if not self.library.away and self.sidebar.offers(page):
             self.go_to(page)
 
     def _press(self, button: QPushButton) -> bool:

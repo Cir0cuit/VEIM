@@ -92,7 +92,7 @@ src/
     ├── app.py             root window, and closing it
     ├── drive_picker.py    startup drive chooser
     ├── workspace.py       sidebar plus pages, shortcuts, the drive coming and going
-    ├── sidebar.py         navigation, downloads and drive summary, Eject
+    ├── sidebar.py         navigation, the two catalogs, downloads and drive summary, Eject
     ├── dashboard.py       the library page: DashboardView, put together from the next eight
     ├── transfers.py       from the button to the ISO in the inventory
     ├── making_room.py     updates that fit only once the old ISO is gone
@@ -134,7 +134,9 @@ catalog entry has none.
 ## Adding a theme
 
 Add a `ThemeColors` entry to `THEMES` in `src/ui/theme.py`. The theme menu and
-the stylesheet are both generated from it. The suite checks every palette for
+the stylesheet are both generated from it. `arch_x86` and `arch_arm` are the
+colours of the two catalogs: a blue and an orange, so that they mean the same in
+every theme. The suite checks every palette for
 text contrast, for a readable button label, and for surfaces that would make a
 row invisible against its background.
 

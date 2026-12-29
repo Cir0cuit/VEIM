@@ -16,7 +16,6 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtCore import QObject, Qt, Signal
 
-from src.core import settings
 from src.core.downloader import DownloadTask, probe_size
 from src.core.logger import log
 from src.core.recipe_base import X86_64, DistroRecipe, FlavorInfo
@@ -24,7 +23,7 @@ from src.core.definitions import registry
 from src.ui.components import (
     Row, FlowLayout, FlavorCombo, StatusLine, SteadyFocus, make_button, EmptyState, restyle,
     set_button_kind, show_progress, with_key)
-from src.ui.editions import ARCH_NAMES, ARCH_WORDS, catalog_name, default_arch, for_arch
+from src.ui.editions import ARCH_MACHINES, ARCH_NAMES, ARCH_STYLES, ARCH_WORDS, catalog_name, default_arch, for_arch
 from src.ui.explain import explain_lookup
 from src.ui.search import Query, SearchField, scroll_list
 
@@ -180,7 +179,7 @@ class CatalogRow(Row):
         self.badge.hide()
         self.add_action(self.badge)
 
-        self.btn = make_button("Download", "tonal", self._on_button)
+        self.btn = make_button("Download", f"download-{arch}", self._on_button)
         self.btn.setMinimumWidth(118)
         self.add_action(self.btn)
         # The badge stands where the button would, at its size, so it reads as
@@ -327,7 +326,7 @@ class CatalogRow(Row):
         # the same release only took room the row's other parts needed.
         self.badge.setVisible(is_installed)
         self.btn.setVisible(not is_installed)
-        set_button_kind(self.btn, "tonal")
+        set_button_kind(self.btn, f"download-{self._arch}")
         self.btn.setText("Adopt" if copy else "Download")
         # Which file, also while the line has something else to say.
         self.btn.setToolTip(copy)
@@ -520,7 +519,9 @@ class CatalogRow(Row):
 
 
 class CatalogView(QWidget):
-    """Browsable catalog page."""
+    """Browsable catalog page: the images for one processor at a time."""
+
+    arch_changed = Signal(str)
 
     def __init__(self, on_install: Callable[[DistroRecipe, str], None],
                  installed_lookup: Optional[Callable[[str], set]] = None,
@@ -541,15 +542,23 @@ class CatalogView(QWidget):
         self.lookup.changed.connect(self._on_release)
         self.rows: Dict[str, CatalogRow] = {}
         self._category = ALL
-        arch = settings.get("catalog_arch", "")
-        self._arch = arch if arch in ARCH_NAMES else default_arch()
+        # Not the one of last time: whoever has forgotten about it would
+        # download for the wrong computer.
+        self._arch = default_arch()
         self._build_ui()
         self._populate()
 
     def _build_ui(self):
-        root = QVBoxLayout(self)
-        root.setContentsMargins(28, 24, 28, 20)
+        page = QVBoxLayout(self)
+        page.setContentsMargins(0, 0, 0, 0)
+        page.setSpacing(0)
+        self.band = QFrame()
+        self.band.setFixedHeight(5)
+        page.addWidget(self.band)
+        root = QVBoxLayout()
+        root.setContentsMargins(28, 19, 28, 20)
         root.setSpacing(0)
+        page.addLayout(root, 1)
 
         header = QHBoxLayout()
         header.setSpacing(10)   # see the note in dashboard.py's _build_ui
@@ -557,9 +566,9 @@ class CatalogView(QWidget):
         titles = QVBoxLayout()
         titles.setSpacing(3)
 
-        title = QLabel("Browse Catalog")
-        title.setObjectName("pageTitle")
-        titles.addWidget(title)
+        self.title = QLabel()
+        titles.addWidget(self.title)
+        self._show_arch()
 
         self.subtitle = QLabel("")
         self.subtitle.setObjectName("pageSubtitle")
@@ -568,27 +577,12 @@ class CatalogView(QWidget):
         header.addLayout(titles)
         header.addStretch()
 
-        self.arch_combo = FlavorCombo()
-        for arch, name in ARCH_NAMES.items():
-            self.arch_combo.addItem(name, arch)
-        self.arch_combo.setCurrentIndex(self.arch_combo.findData(self._arch))
-        self.arch_combo.setAccessibleName("Processor")
-        self.arch_combo.setToolTip("The processor of the computer the ISO is for.\n"
-                                   "x86-64: PCs with Intel or AMD. ARM64: computers with ARM and UEFI.")
-        self.arch_combo.currentIndexChanged.connect(
-            lambda _: self.set_arch(self.arch_combo.currentData()))
-        header.addWidget(self.arch_combo, 0, Qt.AlignmentFlag.AlignVCenter)
-        # Definitions without a single ARM64 image have nothing to choose.
-        if all(f.arch == X86_64 for r in registry().get_all_recipes() for f in r.get_flavors()):
-            self.arch_combo.hide()
-
         self.search = SearchField()
         self.search.setAccessibleName("Search the catalog")
         self.search.setPlaceholderText("Search distributions…")
         self.search.setToolTip(with_key("Search the catalog", "Ctrl+F"))
         self.search.setFixedWidth(280)
-        # As high as the selector beside it.
-        self.search.setMinimumHeight(40)
+        self.search.setMinimumHeight(36)
         self.search.textChanged.connect(self._on_query)
         self.search.scroll_by.connect(self._scroll_by)
         self.search.setClearButtonEnabled(True)
@@ -667,11 +661,21 @@ class CatalogView(QWidget):
         if arch == self._arch:
             return
         self._arch = arch
-        settings.set("catalog_arch", arch)
-        self.arch_combo.setCurrentIndex(self.arch_combo.findData(arch))
+        self._show_arch()
         for row in self.rows.values():
             row.set_arch(arch)
         self._on_query()
+        self.arch_changed.emit(arch)
+
+    @property
+    def arch(self) -> str:
+        return self._arch
+
+    def _show_arch(self):
+        style = ARCH_STYLES[self._arch]
+        self.title.setText(f"{ARCH_NAMES[self._arch]} Catalog")
+        restyle(self.title, f"title{style}")
+        restyle(self.band, f"band{style}")
 
     def _set_category(self, category: str):
         self._category = category
@@ -712,9 +716,10 @@ class CatalogView(QWidget):
         self.empty.setVisible(not shown)
         self.scroll.setVisible(bool(shown))
         total = len(listed)
+        machines = ARCH_MACHINES[self._arch]
         self.subtitle.setText(
-            f"{total} distributions and rescue tools"
-            if len(shown) == total else f"Showing {len(shown)} of {total}"
+            f"{total} distributions and tools for {machines}"
+            if len(shown) == total else f"Showing {len(shown)} of {total} for {machines}"
         )
         return query
 
