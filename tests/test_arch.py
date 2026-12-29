@@ -6,7 +6,7 @@ pytest.importorskip("PySide6")
 
 from src.core import settings
 from src.core.definitions import registry
-from src.core.recipe_base import ARM64, X86_64, FlavorInfo
+from src.core.recipe_base import ANY_ARCH, ARM64, X86_64, FlavorInfo
 from src.ui import editions
 from src.ui.editions import catalog_name
 from tests.test_catalog import _shown, make_view  # noqa: F401 - fixture
@@ -164,6 +164,23 @@ def test_a_search_survives_the_change_of_processor(make_view):
     assert view.rows["debian"].current_flavor() == "netinst-arm64"
     view.set_arch(X86_64)
     assert view.rows["debian"].current_flavor() == "netinst"
+
+
+def test_an_image_for_both_is_listed_for_either(make_view, monkeypatch):
+    both = FlavorInfo("multiarch", "Multiarch ISO", ANY_ARCH)
+    recipe = registry().get_recipe("gparted")
+    monkeypatch.setattr(recipe, "get_flavors", lambda: [
+        FlavorInfo("standard", "Standard ISO"), *GPARTED_ARM, both])
+    view = make_view(installed_lookup=lambda k: {"multiarch"} if k == "gparted" else set())
+    row = view.rows["gparted"]
+    assert shown_editions(row) == ["standard", "multiarch"]
+    view.set_arch(ARM64)
+    assert shown_editions(row) == ["standard-arm64", "multiarch"]
+    row._select("multiarch")
+    assert not row.badge.isHidden()
+    view._set_category("On this drive")
+    assert _shown(view) == {"gparted"}
+    assert catalog_name(recipe, "multiarch") == "GParted Live Multiarch ISO", "no processor to name"
 
 
 def test_without_arm64_images_there_is_nothing_to_choose(make_view, monkeypatch):

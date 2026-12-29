@@ -1,14 +1,19 @@
 """Editions as the catalog has them now."""
 import platform
 import sys
-from typing import Optional
+from typing import List, Optional
 
 from src.core.definitions import registry
-from src.core.recipe_base import ARM64, X86_64, DistroRecipe, FlavorInfo
+from src.core.recipe_base import ANY_ARCH, ARM64, X86_64, DistroRecipe, FlavorInfo
 
 # What the catalog calls each processor, and what else it goes by.
 ARCH_NAMES = {X86_64: "x86-64", ARM64: "ARM64"}
 ARCH_WORDS = {X86_64: "x86-64 x86_64 amd64 intel amd", ARM64: "arm64 aarch64"}
+
+
+def for_arch(recipe: DistroRecipe, arch: str) -> List[FlavorInfo]:
+    """The editions that start on computers with this processor."""
+    return [f for f in recipe.get_flavors() if f.arch in (arch, ANY_ARCH)]
 
 
 def default_arch() -> str:
@@ -35,7 +40,9 @@ def catalog_name(recipe: DistroRecipe, flavor_id: str) -> str:
 
 
 def _name(recipe: DistroRecipe, flavor: Optional[FlavorInfo], flavor_id: str) -> str:
-    if not flavor_id or flavor and sum(f.arch == flavor.arch for f in recipe.get_flavors()) == 1:
+    listed_with = [f for f in recipe.get_flavors()
+                   if flavor and (f.arch == flavor.arch or ANY_ARCH in (f.arch, flavor.arch))]
+    if not flavor_id or len(listed_with) == 1:
         return recipe.name
     name = flavor.name if flavor else flavor_id.title()
     # Some catalog entries group a project's editions under a title of their

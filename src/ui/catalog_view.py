@@ -24,7 +24,7 @@ from src.core.definitions import registry
 from src.ui.components import (
     Row, FlowLayout, FlavorCombo, StatusLine, SteadyFocus, make_button, EmptyState, restyle,
     set_button_kind, show_progress, with_key)
-from src.ui.editions import ARCH_NAMES, ARCH_WORDS, catalog_name, default_arch
+from src.ui.editions import ARCH_NAMES, ARCH_WORDS, catalog_name, default_arch, for_arch
 from src.ui.explain import explain_lookup
 from src.ui.search import Query, SearchField, scroll_list
 
@@ -232,7 +232,7 @@ class CatalogRow(Row):
     # -- helpers ----------------------------------------------------------
 
     def flavors_for(self, arch: str) -> List[FlavorInfo]:
-        return [f for f in self.recipe.get_flavors() or [] if f.arch == arch]
+        return for_arch(self.recipe, arch)
 
     def _fill_combo(self):
         self.combo.set_editions(self.flavors)

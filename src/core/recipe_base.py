@@ -77,8 +77,8 @@ def is_older(candidate: str, installed: str) -> bool:
     return bool(ours) and bool(theirs) and theirs < ours
 
 
-# The processors an image can be for.
-X86_64, ARM64 = "x86_64", "arm64"
+# The processors an image can be for; ANY_ARCH starts on both.
+X86_64, ARM64, ANY_ARCH = "x86_64", "arm64", "any"
 
 
 @dataclass
