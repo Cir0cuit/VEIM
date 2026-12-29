@@ -32,6 +32,24 @@ def user_folder(tmp_path_factory, monkeypatch):
     return folder
 
 
+@pytest.fixture(scope="session")
+def qapp(qapp):
+    """In the style main.py sets on every system. Their own differ in size."""
+    qapp.setStyle("Fusion")
+    return qapp
+
+
+@pytest.fixture(autouse=True)
+def on_a_pc(monkeypatch):
+    """The catalog opens with this computer's processor, and the suite runs on
+    ARM64 as well."""
+    try:
+        from src.ui import editions
+    except ImportError:
+        return
+    monkeypatch.setattr(editions, "platform", SimpleNamespace(machine=lambda: "x86_64"))
+
+
 @pytest.fixture(autouse=True)
 def no_real_drives(monkeypatch):
     """The drives of the computer the suite runs on are not looked for, and

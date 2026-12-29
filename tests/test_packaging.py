@@ -288,7 +288,7 @@ def test_the_declared_version_is_a_release_number():
     """What release.yml takes, and app_update.py can rank."""
     from src import __version__
 
-    assert re.fullmatch(r"\d+\.\d+\.\d+(-(alpha|beta|rc)\.\d+)?", __version__), __version__
+    assert re.fullmatch(r"\d+\.\d+\.\d+(-(alpha|rc)\.\d+)?", __version__), __version__
     assert f'version = "{__version__}"' in read(ROOT, "pyproject.toml")
 
 

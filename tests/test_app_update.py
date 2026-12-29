@@ -371,8 +371,7 @@ def test_a_release_that_never_gets_this_file_is_not_hidden_for_ever(
     ("1.4.0", "1.4.0-alpha.1", True),           # what it led to
     ("1.4.0-alpha.1", "1.4.0", False),
     ("1.4.0-alpha.10", "1.4.0-alpha.9", True),
-    ("1.4.0-beta.1", "1.4.0-alpha.3", True),
-    ("1.4.0-rc.1", "1.4.0-beta.2", True),
+    ("1.4.0-rc.1", "1.4.0-alpha.3", True),
     ("1.4.0-alpha.1", "1.4.0-alpha.1", False),
     ("1.4.0-alpha.1", "1.3.9", True),
     ("1.3.9", "1.4.0-alpha.1", False),
@@ -382,39 +381,14 @@ def test_a_prerelease_ranks_below_its_release(candidate, installed, newer):
     assert app_update._newer(candidate, installed) is newer
 
 
-def listed(*tags, **more):
-    return [{"tag_name": f"v{t}", "html_url": f"https://example.invalid/{t}", **more} for t in tags]
-
-
-@pytest.mark.parametrize("published, offered", [
-    (("1.4.0-alpha.1", "1.3.0"), None),
-    (("1.3.1", "1.4.0-alpha.2", "1.4.0-alpha.1"), "1.4.0-alpha.2"),
-    (("1.3.2", "1.4.0", "1.4.0-alpha.2"), "1.4.0"),
-])
-def test_a_prerelease_is_offered_the_next_one_and_the_release(state_file, monkeypatch, published, offered):
+@pytest.mark.parametrize("installed, offered", [
+    ("1.4.0-alpha.1", True), ("1.4.0-rc.1", True), ("1.3.0", True), ("1.4.0", False)])
+def test_every_copy_asks_for_the_latest_release_only(state_file, monkeypatch, installed, offered):
+    """GitHub leaves pre-releases out of that answer, so nobody is offered one:
+    not even who runs one. The release itself is offered to them as well."""
     asked = []
     monkeypatch.setattr(app_update.requests, "get",
-                        lambda url, **k: asked.append(url) or _Response(listed(*published)))
-    release = app_update.check(installed="1.4.0-alpha.1")
-    assert (release and release.version) == offered
-    assert asked == [app_update.ALL_API]
-
-
-def test_a_draft_is_not_offered(state_file, monkeypatch):
-    serve(monkeypatch, listed("1.4.0", draft=True) + listed("1.4.0-alpha.1"))
-    assert app_update.check(installed="1.4.0-alpha.1") is None
-
-
-@pytest.mark.parametrize("answer", [[], {}, {"message": "rate limit"}, [5], None])
-def test_a_list_that_is_none_is_no_answer(state_file, monkeypatch, answer):
-    serve(monkeypatch, answer)
-    assert app_update.check_now(installed="1.4.0-alpha.1").state == app_update.UNREACHABLE
-
-
-def test_a_release_asks_for_the_latest_only(state_file, monkeypatch):
-    """GitHub leaves pre-releases out of that answer."""
-    asked = []
-    monkeypatch.setattr(app_update.requests, "get",
-                        lambda url, **k: asked.append(url) or _Response({"tag_name": "v1.3.0"}))
-    app_update.check(installed="1.3.0")
+                        lambda url, **k: asked.append(url) or _Response({"tag_name": "v1.4.0"}))
+    release = app_update.check(installed=installed)
+    assert (release is not None) is offered
     assert asked == [app_update.LATEST_API]

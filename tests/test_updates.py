@@ -135,7 +135,7 @@ def test_what_waited_behind_a_question_is_not_asked_once_the_drive_is_left(
 
 
 @pytest.mark.parametrize("no", ["", "Keep It"])
-def test_escape_is_the_harmless_answer(qapp, monkeypatch, no):
+def test_escape_is_the_harmless_answer(qtbot, monkeypatch, no):
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QMessageBox, QWidget
@@ -146,7 +146,8 @@ def test_escape_is_the_harmless_answer(qapp, monkeypatch, no):
         box.show()
         seen.append(box.escapeButton().text().replace("&", ""))
         QTest.keyClick(box, Qt.Key.Key_Escape)
-        assert not box.isVisible()
+        # macOS shows the button being pressed first.
+        qtbot.waitUntil(lambda: not box.isVisible())
     monkeypatch.setattr(QMessageBox, "exec", escape)
     parent = QWidget()
     assert questions.ask(parent, "Title", "Delete it?", "", "Delete", no) is False
