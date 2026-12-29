@@ -171,6 +171,12 @@ class FittedScrollArea(QScrollArea):
                   else content.sizeHint().height())
         return QSize(LIST_WIDTH, height)
 
+    def minimumSizeHint(self) -> QSize:
+        # Qt keeps room for the arrows of a scroll bar, which is more than one
+        # drive takes where text is small, as on macOS.
+        least = super().minimumSizeHint()
+        return QSize(least.width(), min(least.height(), self.sizeHint().height()))
+
 
 class DriveList(QWidget):
     """What a FittedScrollArea holds. Tells it when its content has changed:

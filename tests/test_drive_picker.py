@@ -7,6 +7,7 @@ import pytest
 pytest.importorskip("PySide6")
 
 from PySide6.QtCore import QPoint, Qt
+from PySide6.QtGui import QFont
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QMessageBox, QPushButton
 
@@ -378,6 +379,19 @@ def test_the_list_is_as_high_as_the_drives_in_it(show, computer, qtbot, before, 
     picker._look_for_change()
     qtbot.waitUntil(lambda: fits(picker) and all(
         card.visibleRegion().boundingRect() == card.rect() for card in picker.cards))
+
+
+def test_one_drive_in_small_text_leaves_no_gap(show, qapp, qtbot):
+    """The list was no lower than a scroll bar can be."""
+    before = qapp.font()
+    small = QFont(before)
+    small.setPixelSize(3)
+    qapp.setFont(small)
+    try:
+        picker = show(make_drive("/a", ventoy=False))
+        qtbot.waitUntil(lambda: bool(picker.cards) and fits(picker))
+    finally:
+        qapp.setFont(before)
 
 
 def test_the_list_makes_room_for_drives_slow_to_answer(show, computer, monkeypatch, qtbot):
