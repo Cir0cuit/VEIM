@@ -13,10 +13,12 @@ import errno
 import hashlib
 import http.client
 import json
+import math
 import os
 import re
 import shutil
 import stat
+import statistics
 import sys
 import threading
 import time
@@ -24,7 +26,7 @@ import zipfile
 import zlib
 from collections import deque
 from dataclasses import dataclass
-from typing import Callable, Dict, Iterable, Iterator, List, Optional, TypeVar
+from typing import Callable, Dict, Iterable, Iterator, List, Optional, Tuple, TypeVar
 from urllib.parse import urlparse
 
 import requests
@@ -37,15 +39,21 @@ from src.core.logger import log
 from src.core.recipe_base import ScrapeError
 from src.core.ventoy_config import is_bootable
 
-# Speed is averaged over this window; a single chunk-to-chunk sample measures
-# TCP jitter, not throughput.
-SPEED_WINDOW_SECONDS = 6.0
+# How far back the speed looks; a single chunk-to-chunk sample measures TCP
+# jitter, not throughput.
+SPEED_MEMORY_SECONDS = 20.0
+
+# What one silence of the mirror counts for at most. It tells that something
+# stopped, not how fast the rest will come.
+SILENCE_SECONDS = 5.0
 
 # How often the UI is told about progress.
 PROGRESS_INTERVAL_SECONDS = 0.5
 
-# Weight of a new ETA estimate against the running one.
-ETA_SMOOTHING = 0.2
+# Before that much has been measured, no time left is told: what arrives first
+# goes to the system's memory, and says nothing about the drive.
+ETA_AFTER_SECONDS = 2.0
+ETA_WITHOUT_FLUSH_SECONDS = 10.0
 
 CHUNK_BYTES = 128 * 1024
 # Where only a full chunk can be waited for: a slow mirror needs seconds for it.
@@ -73,6 +81,8 @@ RETRY_AFTER_LIMIT_SECONDS = 120
 # could still be in memory at the end, and the last flush - which cannot be
 # cancelled - took minutes.
 FLUSH_EVERY_BYTES = 64 * 1024 * 1024
+# The first one comes sooner: it shows how fast the drive is.
+FIRST_FLUSH_BYTES = 16 * 1024 * 1024
 
 # How long a file another program holds open is waited for.
 IN_USE_PATIENCE_SECONDS = 10
@@ -538,64 +548,93 @@ def extract_iso_from_zip(zip_path: str, dest_path: str,
 
 
 class RateMeter:
-    """Sliding-window transfer rate, with a damped ETA.
+    """How fast a transfer gets on, and how long the rest will take.
 
-    Measuring speed as `bytes_since_last / elapsed_since_last` makes the
-    readout a sample of instantaneous jitter rather than of throughput: at a
-    0.4s sample interval the figure swung between a fraction of and several
-    times the real rate, and dividing the remaining bytes by that number
-    produced an ETA that looked random on every refresh.
+    A transfer runs in cycles: megabytes arrive in a moment, then nothing does
+    for the seconds in which they are written out to the drive. Whatever looks
+    at the last few seconds sees one half of that, a speed near zero or that of
+    the network alone, and a time left that is hours off either way. So the two
+    are measured apart: the time a byte takes to arrive, and the time it takes
+    to get onto the drive. Their sum is what every byte still to come will take.
 
-    Averaging over a window of several seconds gives a speed that tracks real
-    changes but ignores chunk-to-chunk noise, and easing the ETA toward each
-    new estimate stops it snapping around when the speed does shift.
+    Arrivals are averaged with a weight that fades with age. Unlike a window
+    that slides, this does not forget all it knew after a silence.
     """
 
-    def __init__(self, window: float = SPEED_WINDOW_SECONDS,
-                 smoothing: float = ETA_SMOOTHING):
-        self.window = window
-        self.smoothing = smoothing
-        self._samples: deque = deque()   # (timestamp, cumulative_bytes)
-        self._eta: Optional[float] = None
+    def __init__(self, memory: float = SPEED_MEMORY_SECONDS):
+        self.memory = memory
+        # (seconds, bytes) of what was written out last. They outlive a
+        # reset(): another connection writes to the same drive.
+        self._flushes: deque = deque(maxlen=8)
+        self.reset()
 
-    def reset(self, downloaded_bytes: int = 0):
-        """Start a fresh window - after a retry, the old samples are meaningless."""
-        self._samples.clear()
-        self._samples.append((time.monotonic(), downloaded_bytes))
-        self._eta = None
+    def reset(self) -> None:
+        """Start afresh - after a retry, the old connection says nothing."""
+        self._at: Optional[float] = None        # set by the first bytes
+        self._count = 0
+        self._seconds = self._bytes = 0.0       # faded with age
+        self._measured = 0.0                    # seconds, not faded
+        self._writing = 0.0                     # seconds since the last flush
 
     def update(self, downloaded_bytes: int) -> None:
+        """Bytes have arrived. The first ones start the clock: how long the
+        mirror took to answer is not how long it takes to send."""
         now = time.monotonic()
-        self._samples.append((now, downloaded_bytes))
-        # Keep one sample older than the window, so a full span stays available.
-        while len(self._samples) > 2 and now - self._samples[1][0] >= self.window:
-            self._samples.popleft()
+        if self._at is not None:
+            # As long as little is known, one silence must not outweigh it.
+            elapsed = min(now - self._at, SILENCE_SECONDS, max(0.5, self._seconds))
+            fade = math.exp(-elapsed / self.memory)
+            self._seconds = self._seconds * fade + elapsed
+            self._bytes = self._bytes * fade + downloaded_bytes - self._count
+            self._measured += min(elapsed, 0.5)
+        self._at, self._count = now, downloaded_bytes
+
+    def wrote(self, seconds: float) -> None:
+        """Handing the bytes to the system took `seconds`, until now. Some
+        systems let the drive hold up this, and others the flush."""
+        self._writing += seconds
+        self._at = time.monotonic()
+
+    def flushed(self, seconds: float, size: int) -> None:
+        """`size` bytes took `seconds` more to be written out, until now."""
+        self._flushes.append((self._writing + seconds, size))
+        self._writing = 0.0
+        self._at = time.monotonic()
+
+    @property
+    def _drive_per_byte(self) -> float:
+        kept = list(self._flushes)
+        if not kept:
+            return 0.0
+        if len(kept) >= 4:
+            # One that hung for a minute is no measure of the others.
+            most = 3 * statistics.median_low(seconds / size for seconds, size in kept)
+            kept = [(min(seconds, most * size), size) for seconds, size in kept]
+        return sum(seconds for seconds, _ in kept) / sum(size for _, size in kept)
+
+    @property
+    def pace(self) -> Optional[Tuple[float, float]]:
+        """The seconds a byte takes to arrive and to get onto the drive, or
+        None while they cannot be told."""
+        needed = ETA_AFTER_SECONDS if self._flushes else ETA_WITHOUT_FLUSH_SECONDS
+        known = self._measured + sum(seconds for seconds, _ in self._flushes)
+        if known < needed or self._seconds <= 0 or self._bytes <= 0:
+            return None
+        return self._seconds / self._bytes, self._drive_per_byte
 
     @property
     def speed_mbps(self) -> float:
-        if len(self._samples) < 2:
+        if self._seconds <= 0 or self._bytes <= 0:
             return 0.0
-        (t0, b0), (t1, b1) = self._samples[0], self._samples[-1]
-        span = t1 - t0
-        if span <= 0:
-            return 0.0
-        return ((b1 - b0) / span) / (1024 * 1024)
+        return 1 / (self._seconds / self._bytes + self._drive_per_byte) / (1024 * 1024)
 
-    def eta_seconds(self, remaining_bytes: int) -> int:
-        """Damped seconds-remaining estimate, or 0 when it cannot be known."""
-        speed = self.speed_mbps
-        if remaining_bytes <= 0:
+    def eta_seconds(self, remaining_bytes: int, unwritten: int = 0) -> int:
+        """Seconds the rest will take, or 0 when that cannot be known yet.
+        `unwritten` bytes have arrived but are not written out."""
+        if self.pace is None:
             return 0
-        if speed <= 0:
-            # Keep the last estimate rather than flashing "--" during a stall.
-            return int(self._eta) if self._eta else 0
-
-        estimate = remaining_bytes / (speed * 1024 * 1024)
-        if self._eta is None:
-            self._eta = estimate
-        else:
-            self._eta += (estimate - self._eta) * self.smoothing
-        return max(0, int(self._eta))
+        arriving, writing = self.pace
+        return max(0, int(remaining_bytes * (arriving + writing) + unwritten * writing))
 
 
 # The fields of DownloadTask.about that the sidecar records.
@@ -721,6 +760,8 @@ class DownloadTask:
         self.total_bytes = 0
         self.speed_mbps = 0.0
         self.eta_seconds = 0
+        # As RateMeter.pace, for an estimate of several downloads.
+        self.pace: Optional[Tuple[float, float]] = None
         # SHA-256 of the image on the drive, once it is there. For an archive
         # this is the unpacked image, not the file that was downloaded.
         self.digest = ""
@@ -942,6 +983,7 @@ class DownloadTask:
         if note or phase:
             self.speed_mbps = 0.0
             self.eta_seconds = 0
+            self.pace = None
         self._last_report = time.monotonic()
         if self._progress_cb and not self.halted:
             try:
@@ -1405,7 +1447,7 @@ class DownloadTask:
 
     def _store(self, chunks: Iterable[bytes], offset: int) -> None:
         """Append `chunks` to .part from `offset` on, and flush it."""
-        self._meter.reset(offset)
+        self._meter.reset()
         self.downloaded_bytes = self._started_at = offset
         with self._open_part(offset) as f:
             if offset == 0:
@@ -1418,22 +1460,27 @@ class DownloadTask:
                 self._hashed = 0
             self._save_meta(offset)
             self._report()
-            unflushed = 0
+            unflushed, flush_at = 0, min(FIRST_FLUSH_BYTES, FLUSH_EVERY_BYTES)
             try:
                 for chunk in chunks:
                     self._check_halted()
                     if chunk:
+                        self._meter.update(self.downloaded_bytes + len(chunk))
+                        began = time.monotonic()
                         with self._on_drive():
                             f.write(chunk)
+                        self._meter.wrote(time.monotonic() - began)
                         if self._hash is not None:
                             self._hash.update(chunk)
                             self._hashed += len(chunk)
                         self.downloaded_bytes += len(chunk)
                         unflushed += len(chunk)
-                        if unflushed >= FLUSH_EVERY_BYTES:
+                        if unflushed >= flush_at:
+                            began = time.monotonic()
                             self._flush(f)
-                            unflushed = 0
-                        self._measure()
+                            self._meter.flushed(time.monotonic() - began, unflushed)
+                            unflushed, flush_at = 0, FLUSH_EVERY_BYTES
+                        self._measure(unflushed)
             except (_Halted, requests.exceptions.RequestException):
                 if not self.is_cancelled:
                     self._flush(f)      # the next attempt builds on these
@@ -1467,15 +1514,15 @@ class DownloadTask:
             size = f.tell()
         self._save_meta(size)
 
-    def _measure(self) -> None:
-        self._meter.update(self.downloaded_bytes)
+    def _measure(self, unflushed: int) -> None:
         if time.monotonic() - self._last_report < PROGRESS_INTERVAL_SECONDS:
             return
         left = self.total_bytes - self.downloaded_bytes
         self.speed_mbps = self._meter.speed_mbps
+        self.pace = self._meter.pace
         if self.total_bytes > 0:
             reserve(self, left)
-            self.eta_seconds = self._meter.eta_seconds(left)
+            self.eta_seconds = self._meter.eta_seconds(left, unflushed)
         self._report()
 
     def _already_complete(self, size: int) -> None:

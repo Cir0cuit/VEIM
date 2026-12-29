@@ -43,7 +43,7 @@ def behind(installed, monkeypatch):
 
 def moved_on(task, done, total, speed=10.0):
     task.downloaded_bytes, task.total_bytes = done * MB, total * MB
-    task.speed_mbps = speed
+    task.speed_mbps, task.pace = speed, (1 / speed / MB, 0.0)
 
 
 def test_the_title_and_the_taskbar_follow(installed, outside, awake):
@@ -124,10 +124,10 @@ def test_the_sidebar_counts_them_and_leads_to_them(installed, qapp):
     lib._on_catalog_install_request(registry().get_recipe("tails"), "standard")
     installed.go_to("catalog")
     land(installed, ARCH, task)
-    assert summary.accessibleName() == "1 of 3 done" and summary.bar.value() == 33
+    assert summary.accessibleName() == "1 of 3 done  ·  less than a minute left" and summary.bar.value() == 33
     lib._on_error_slot(DEBIAN, "mirror timed out")
-    assert summary.accessibleName() == "1 of 3 done  ·  1 failed"
-    assert summary.label.text().replace("\u00a0", " ") == summary.accessibleName()
+    assert summary.accessibleName() == "1 of 3 done  ·  1 failed  ·  less than a minute left"
+    assert summary.label.text().replace("\u00a0", " ").replace("\n", "  ·  ") == summary.accessibleName()
 
     summary.click()
     assert installed.stack.currentWidget() is lib

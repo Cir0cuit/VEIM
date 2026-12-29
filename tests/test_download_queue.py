@@ -17,8 +17,10 @@ from tests.open_drive import (  # noqa: F401 - fixtures
 MB = 1024 ** 2
 
 
-def task(done, total, speed=0.0):
-    return SimpleNamespace(downloaded_bytes=done * MB, total_bytes=total * MB, speed_mbps=speed)
+def task(done, total, network=0.0, stick=0.0):
+    """`network` and `stick` in MB/s, as this download gets them now."""
+    return SimpleNamespace(downloaded_bytes=done * MB, total_bytes=total * MB, pace=(
+        1 / network / MB, 1 / stick / MB if stick else 0.0) if network else None)
 
 
 @pytest.fixture
@@ -140,11 +142,57 @@ def test_the_time_left_counts_those_that_wait(queue):
     queue.put("c", expected=300 * MB)
     queue.put("d")
     assert queue.seconds_left is None
-    queue.attach("a", task(100, 200, speed=5))
-    queue.attach("b", task(0, 400, speed=5))
+    queue.attach("a", task(100, 200, 5))
+    queue.attach("b", task(0, 400, 5))
     queue._on_tick()
-    # 100 + 400 of the running ones, 300, and the average of what is known.
+    # 100 + 400 of the running ones, 300, and the average of what is known,
+    # through a connection of 10 MB/s; the last one has it for itself.
     assert queue.seconds_left == pytest.approx((100 + 400 + 300 + 300) / 10)
+
+
+def test_downloads_to_one_stick_speed_up_when_others_end(queue):
+    queue.put("a")
+    queue.put("b")
+    queue.attach("a", task(0, 1000, 1e6, stick=5))
+    queue.attach("b", task(0, 6000, 1e6, stick=5))
+    queue._on_tick()
+    assert queue.seconds_left == pytest.approx(7000 / 10, rel=0.01)
+
+
+def test_a_slow_mirror_stays_slow_when_others_end(queue):
+    """Regression: all bytes by all speeds promised the end long before it."""
+    queue.put("a")
+    queue.put("b")
+    queue.attach("a", task(0, 4000, 1))
+    queue.attach("b", task(0, 100, 10))
+    queue._on_tick()
+    assert queue.seconds_left == pytest.approx(4000)
+
+
+def test_the_time_left_waits_until_the_drive_is_known_and_then_stays(queue):
+    """Regression: minutes, from the speed of the network alone, for a quarter
+    of an hour; and again with every file of the round."""
+    queue.put("a")
+    queue.attach("a", task(0, 1000))
+    queue._on_tick()
+    assert queue.seconds_left is None
+    queue.attach("a", task(500, 1000, 20, stick=5))
+    queue.put("b", expected=1000 * MB)
+    queue._on_tick()
+    assert queue.seconds_left is not None
+    queue.end("a", DONE)
+    queue.attach("b", task(0, 1000))
+    queue._on_tick()
+    assert queue.seconds_left is not None, "nothing is told while the next one starts"
+
+
+def test_one_that_is_being_verified_keeps_its_place(queue):
+    for name in "abc":
+        queue.put(name, expected=100 * MB)
+    queue.attach("a", task(100, 100))
+    queue.attach("b", task(0, 100, 10))
+    queue._on_tick()
+    assert queue.seconds_left == pytest.approx(20), "both through a connection of 10 MB/s"
 
 
 @pytest.mark.parametrize("seconds, says", [

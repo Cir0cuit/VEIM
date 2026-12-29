@@ -6,7 +6,7 @@ only listens. Nothing in here touches the drive or the network.
 """
 import contextlib
 from dataclasses import dataclass
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Tuple
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
@@ -80,6 +80,8 @@ class DownloadQueue(QObject):
         self.done = 0
         self.failed = 0
         self._sizes: List[int] = []         # of what the round has fetched so far
+        # What a byte took last, for downloads that have just started.
+        self._pace: Optional[Tuple[float, float]] = None
         self._left: Optional[float] = None
         self._round = False         # one is under way
         self._advancing = False
@@ -98,6 +100,7 @@ class DownloadQueue(QObject):
             self._round = True
             self.done = self.failed = 0
             self._sizes = []
+            self._pace = None
         self._entries[ck] = _Entry(begin, expected=expected, unattended=unattended)
         self.advance()
 
@@ -261,18 +264,46 @@ class DownloadQueue(QObject):
         return min(ALMOST, task.downloaded_bytes / task.total_bytes)
 
     def _estimate(self) -> Optional[float]:
-        tasks = [e.task for e in self._in(RUNNING) if e.task is not None]
-        speed = sum(t.speed_mbps for t in tasks if not is_stalled(t)) * 1024 ** 2
-        if speed <= 0:
+        """Plays the rest of the round through. The time to write is shared by
+        all that run, so it shrinks as fewer do. A connection is shared by those
+        that get about as much of it as the fastest; one that gets less than
+        half of that is held back by its mirror, and will not speed up."""
+        running = [(e, e.task) for e in self._in(RUNNING)]
+        paces = {id(t): t.pace for _, t in running if t is not None and t.pace and not is_stalled(t)}
+        if paces:
+            self._pace = tuple(sum(part) / len(paces) for part in zip(*paces.values()))
+        elif self._pace is None or any(t is not None and is_stalled(t) for _, t in running):
             return None
-        sizes = self._sizes + [t.total_bytes for t in tasks if t.total_bytes > 0]
-        left = 0.0
+        sizes = self._sizes + [t.total_bytes for _, t in running if t is not None and t.total_bytes > 0]
+
+        active, in_line = [], []        # [bytes left, seconds to arrive, to write, shares]
+        fastest = min((arriving for arriving, _ in paces.values()), default=0.0)
         for entry in self._entries.values():
             task = entry.task
             if task is not None and task.total_bytes > 0:
-                left += task.total_bytes - task.downloaded_bytes
+                left = task.total_bytes - task.downloaded_bytes
             elif entry.expected or sizes:
-                left += entry.expected or sum(sizes) / len(sizes)
+                left = entry.expected or sum(sizes) / len(sizes)
             else:
                 return None
-        return left / speed
+            arriving, writing = paces.get(id(task), self._pace)
+            shares = id(task) not in paces or arriving <= 2 * fastest
+            (active if entry.state == RUNNING else in_line).append([left, arriving, writing, shares])
+
+        places = len(active)
+        active = [one for one in active if one[0] > 0]
+        writers = len(active) or 1
+        sharers = sum(one[3] for one in active) or 1
+        seconds = 0.0
+        while active or in_line:
+            while in_line and len(active) < max(1, places):
+                active.append(in_line.pop(0))
+            sharing = sum(one[3] for one in active)
+            per_byte = [one[1] * (sharing / sharers if one[3] else 1) + one[2] * len(active) / writers
+                        for one in active]
+            step = min(one[0] * each for one, each in zip(active, per_byte))
+            for one, each in zip(active, per_byte):
+                one[0] -= step / each
+            active = [one for one in active if one[0] > 1]
+            seconds += step
+        return seconds
