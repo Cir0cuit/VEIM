@@ -768,6 +768,9 @@ class Transfers:
             # Without a message: the user knows, and it is not a failure.
             self.download_ended.emit(target[0], target[1], False, "")
         failure = self._failures.pop(ck, None)
+        if failure is not None and isinstance(failure.task, EsdTask):
+            # What it keeps is on this computer, where no row would tell of it.
+            failure.task.cancel()
         if failure is not None and failure.kept:
             # It is told about again when the drive is opened.
             self._dismissed.add(failure.part)

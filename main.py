@@ -17,6 +17,7 @@ import platform
 import shutil
 import sys
 import tempfile
+import threading
 
 from src import __version__
 from src.core import definitions, logger, paths
@@ -222,7 +223,9 @@ def main():
     definitions.start()
     app = create_application()
 
+    from src.core import windows_image
     from src.ui.app import VEIMMainWindow
+    threading.Thread(target=windows_image.tidy, daemon=True).start()
     window = VEIMMainWindow()
     window.show()
     sys.exit(app.exec())

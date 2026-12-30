@@ -57,6 +57,8 @@ jobs:
       # Not in every system's packages. Without it the tests of it are skipped.
       - name: Get wimlib
         run: python packaging/wimlib.py
+        # Its site being down is no fault of a change here.
+        continue-on-error: true
 
       # The suite excludes network-marked tests by default, so a distro mirror
       # being down never breaks the build.

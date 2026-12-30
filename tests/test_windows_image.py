@@ -9,6 +9,7 @@ import pytest
 
 from src.core import cab, downloader, recipe_base, wim, windows_image
 from src.core.windows_image import EsdTask, unpack_esd, write_iso
+from src.ui.verifier import look_up as LOOK_UP      # before conftest replaces it
 from tests.test_unpacking import Server
 
 needs_wimlib = pytest.mark.skipif(not wim.can_make_iso(), reason="wimlib is not installed")
@@ -199,6 +200,122 @@ def test_what_was_left_long_ago_is_removed(server, tmp_path, esd, quick):
         os.utime(quick / "windows" / name / "windows.esd", (then, then))
     assert run(task_for(server, tmp_path, esd))[0]
     assert os.listdir(quick / "windows") == ["new"]
+
+
+@needs_wimlib
+def test_what_was_begun_just_now_stays(server, tmp_path, esd, quick):
+    """Its folder has Microsoft's date, weeks ago."""
+    run(task_for(server, tmp_path, esd), lambda t: t.note == "Making the ISO" and t.stop())
+    work, = os.listdir(quick / "windows")
+    then = time.time() - 30 * 86400
+    os.utime(quick / "windows" / work / "disc", (then, then))
+    windows_image.tidy()
+    assert (quick / "windows" / work / "disc.ready").exists()
+
+
+@needs_wimlib
+def test_half_a_disc_is_not_taken_for_a_whole_one(server, tmp_path, esd, quick):
+    task = task_for(server, tmp_path, esd)
+    run(task, lambda t: t.note == "Making the ISO" and t.stop())
+    work, = os.listdir(quick / "windows")
+    folder = quick / "windows" / work
+    # Removing it was cut short: the mark goes first.
+    os.remove(folder / "disc.ready")
+    os.remove(folder / "disc" / "sources" / "install.esd")
+    assert run(task_for(server, tmp_path, esd))[0]
+    assert "sources/install.esd" in read_iso(tmp_path / "ISOs" / "Win11.iso")[0]
+
+
+@needs_wimlib
+def test_a_pause_does_not_skip_the_check(server, tmp_path, esd):
+    """Windows 10's files have a SHA-1 only, and come over plain HTTP."""
+    wrong = dict(sha256="", sha1="0" * 40)
+    run(task_for(server, tmp_path, esd, **wrong),
+        lambda t: t.note == "Verifying the download" and t.stop())
+    ok, said = run(task_for(server, tmp_path, esd, **wrong))
+    assert not ok and "checksum" in said
+
+
+@needs_wimlib
+def test_a_full_disk_costs_no_download(server, tmp_path, esd, quick, monkeypatch):
+    def full(*args, **kw):
+        raise wim.WimError("Failed to write data to a file", bad_input=False)
+    real = windows_image.unpack_esd
+    monkeypatch.setattr(windows_image, "unpack_esd", full)
+    ok, said = run(task_for(server, tmp_path, esd))
+    assert not ok and "is kept" in said
+    monkeypatch.setattr(windows_image, "unpack_esd", real)
+    before = len(server.asked)
+    assert run(task_for(server, tmp_path, esd))[0] and len(server.asked) == before
+
+
+@needs_wimlib
+def test_an_unwritable_place_is_no_fault_of_the_file(tmp_path, esd):
+    (tmp_path / "x.esd").write_bytes(esd)
+    with wim.Wim(str(tmp_path / "x.esd")) as source, pytest.raises(wim.WimError) as told:
+        source.export([2], str(tmp_path / "no" / "such" / "folder.wim"), wim.LZX)
+    assert not told.value.bad_input
+
+
+@needs_wimlib
+def test_one_at_a_time_makes_it(server, tmp_path, esd):
+    """For two drives, from one folder on the computer."""
+    said = []
+
+    def meanwhile(task):
+        if task.note == "Unpacking Windows" and not said:
+            other = EsdTask(server.url, str(tmp_path / "other" / "Win11.iso"))
+            said.append(run(other))
+            other.cancel()          # nor is what is in there thrown away
+    assert run(task_for(server, tmp_path, esd), meanwhile)[0]
+    assert not said[0][0] and "another drive" in said[0][1]
+
+
+@needs_wimlib
+def test_what_has_arrived_needs_no_room_again(server, tmp_path, esd, monkeypatch):
+    task = task_for(server, tmp_path, esd)
+    run(task, lambda t: t.note == "Verifying the download" and t.stop())
+    room = int(len(esd) * (windows_image.ROOM_FACTOR - 0.9))
+    monkeypatch.setattr(windows_image.shutil, "disk_usage", lambda path: (10 ** 12, 0, room))
+    again = task_for(server, tmp_path, esd)
+    again._check_room()
+    again._claim.release()
+
+
+@needs_wimlib
+def test_an_old_iso_is_not_given_up_for_one_that_cannot_be_made(server, tmp_path, esd, monkeypatch):
+    task = task_for(server, tmp_path, esd)
+    assert task.try_out() == ""
+    monkeypatch.setattr(windows_image.shutil, "disk_usage", lambda path: (10, 9, 1))
+    assert "on this computer" in task.try_out()
+    monkeypatch.setattr(wim, "can_make_iso", lambda: False)
+    assert "came without" in task.try_out()
+
+
+def test_room_is_counted_for_each_disk_apart(tmp_path, monkeypatch):
+    disks = {str(tmp_path / "usb"): 1, str(tmp_path / "pc"): 2}
+    monkeypatch.setattr(downloader, "_device", lambda folder: disks.get(str(folder)))
+    usb, pc = (downloader.DownloadTask("", os.path.join(d, "x.iso")) for d in disks)
+    downloader.reserve(usb, 100)
+    downloader.reserve(pc, 7000)
+    try:
+        assert downloader.reserved_bytes(folder=str(tmp_path / "usb")) == 100
+        assert downloader.reserved_bytes(folder=str(tmp_path / "pc")) == 7000
+        assert downloader.reserved_bytes(folder=str(tmp_path / "unknown")) == 7100
+    finally:
+        usb.cancel()
+        pc.cancel()
+
+
+def test_verify_does_not_take_the_esds_checksum_for_the_isos(monkeypatch):
+    from src.core.recipe_base import DownloadInfo
+    from src.ui import verifier
+    info = DownloadInfo("26H2", "http://x/y.esd", "a" * 64, "Win11.iso", esd=True)
+    recipe = type("R", (), {"fetch_download_info": lambda self, flavor: info})()
+    job = verifier.Job("ck", "p", "Win11.iso", "26H2", "", recipe, "en-us")
+    assert LOOK_UP(job).published == ""
+    info.esd = False
+    assert LOOK_UP(job).published == "a" * 64
 
 
 @needs_wimlib

@@ -12,8 +12,11 @@ import contextlib
 import hashlib
 import os
 import shutil
+import threading
 import time
 from typing import Callable, Optional
+
+from PySide6.QtCore import QLockFile
 
 from src.core import downloader, paths, wim
 from src.core.downloader import DownloadError, DownloadTask, LocalFileTask, probe_size
@@ -35,13 +38,55 @@ def _remove(folder: str) -> None:
     shutil.rmtree(folder, ignore_errors=True)
 
 
-def _tidy(keep: str) -> None:
+# The work folders in use here. Another VEIM's are told by their lock.
+_busy: set = set()
+_lock = threading.Lock()
+
+
+class _Claim:
+    """The right to work in a folder: one for each address, whatever drive the
+    ISO is for."""
+
+    def __init__(self, work: str):
+        self.work, self._file, self.held = work, None, False
+
+    def take(self) -> bool:
+        with _lock:
+            if self.held or self.work in _busy:
+                return self.held
+            lock = downloader._process_lock(downloader._path_key(self.work))
+            if lock is not None and not lock.tryLock(0) \
+                    and lock.error() == QLockFile.LockError.LockFailedError:
+                return False
+            _busy.add(self.work)
+            self._file, self.held = lock, True
+            return True
+
+    def release(self) -> None:
+        with _lock:
+            if self.held:
+                _busy.discard(self.work)
+                if self._file is not None:
+                    self._file.unlock()
+                self.held = False
+
+
+def tidy() -> None:
     """Remove what was begun long ago and never gone on with."""
-    with contextlib.suppress(OSError):
-        for entry in os.scandir(work_folder()):
-            newest = max((f.stat().st_mtime for f in os.scandir(entry.path)), default=0)
-            if entry.path != keep and time.time() - newest > KEPT_DAYS * 86400:
-                _remove(entry.path)
+    try:
+        entries = [entry.path for entry in os.scandir(work_folder())]
+    except OSError:
+        return
+    for path in entries:
+        claim = _Claim(path)
+        try:
+            newest = max((f.stat().st_mtime for f in os.scandir(path)), default=0)
+            if time.time() - newest > KEPT_DAYS * 86400 and claim.take():
+                _remove(path)
+        except OSError as e:
+            log.info(f"Could not look into {path}: {e}")
+        finally:
+            claim.release()
 
 
 def unpack_esd(esd: str, folder: str, step: Callable[[float], None]) -> None:
@@ -107,22 +152,49 @@ class EsdTask(LocalFileTask):
         self._iso = os.path.join(self._work, "windows.iso")
         self.source_path = self._iso
         self._disc = os.path.join(self._work, "disc")
+        # There once all of it is unpacked, and gone before any of it is.
+        self._disc_ready = os.path.join(self._work, "disc.ready")
+        self._unchecked = os.path.join(self._work, "windows.esd.new")
+        self._claim = _Claim(self._work)
+        self._inner: Optional[DownloadTask] = None
 
     @property
     def can_pause(self) -> bool:
         return True
+
+    @property
+    def stalled_seconds(self) -> float:
+        inner = self._inner
+        return inner.stalled_seconds if inner is not None else 0.0
+
+    def try_out(self) -> str:
+        """Also whether it can be made here: the old ISO may go for this."""
+        try:
+            self._check_tools()
+            if not (os.path.exists(self._iso) or os.path.exists(self._disc_ready)):
+                self._check_room()
+        except DownloadError as e:
+            return str(e)
+        return super().try_out()
+
+    @staticmethod
+    def _check_tools() -> None:
+        if not wim.can_make_iso():
+            raise DownloadError("This copy of VEIM came without what it takes to make a "
+                                "Windows ISO.")
 
     def size(self) -> int:
         """About how large the ISO will be."""
         return int(probe_size(self.url, session=self.session) * ISO_FACTOR)
 
     def _receive(self) -> None:
-        if not wim.can_make_iso():
-            raise DownloadError("This copy of VEIM came without what it takes to make a "
-                                "Windows ISO.")
-        _tidy(keep=self._work)
+        self._check_tools()
+        if not self._claim.take():
+            raise DownloadError("This ISO is being made for another drive right now. Start it "
+                                "again when that is done.")
+        tidy()
         if not os.path.exists(self._iso):
-            if not os.path.exists(self._disc):
+            if not os.path.exists(self._disc_ready):
                 if not os.path.exists(self._esd):
                     self._check_room()
                     self._fetch_esd()
@@ -137,6 +209,10 @@ class EsdTask(LocalFileTask):
         except OSError as e:
             raise DownloadError(f"Could not write to {self._work}: {e.strerror or e}") from e
         needed = int(probe_size(self.url, session=self.session) * ROOM_FACTOR)
+        for there in (self._unchecked, self._unchecked + downloader.PART_SUFFIX, self._esd):
+            with contextlib.suppress(OSError):
+                needed -= os.path.getsize(there)
+        free -= downloader.reserved_bytes(except_task=self, folder=self._work)
         if free < needed:
             raise downloader.InsufficientSpaceError(
                 f"Making this ISO takes {downloader._gb(needed)} on this computer for a while, "
@@ -144,7 +220,17 @@ class EsdTask(LocalFileTask):
                 f"{downloader._gb(free)} free.")
 
     def _fetch_esd(self) -> None:
-        inner = DownloadTask(self.url, self._esd, session=self.session, sha256=self._published)
+        if not os.path.exists(self._unchecked):
+            self._download()
+        if self._sha1 and self._sha1_of_esd() != self._sha1:
+            os.remove(self._unchecked)
+            raise DownloadError("The download does not match Microsoft's checksum, so it was "
+                                "discarded. Try again.")
+        os.replace(self._unchecked, self._esd)
+
+    def _download(self) -> None:
+        inner = self._inner = DownloadTask(self.url, self._unchecked, session=self.session,
+                                           sha256=self._published)
         ended = []
 
         def mirror(task: DownloadTask) -> None:
@@ -157,20 +243,17 @@ class EsdTask(LocalFileTask):
         while not inner.done.wait(0.1):
             if self.halted:
                 inner.stop()
+        self._inner = None
         self._check_halted()
         ok, said = ended[0]
         if not ok:
             raise DownloadError(said.replace("the drive", "this computer's disk")
                                 .replace("The drive", "This computer's disk"))
-        if self._sha1 and self._sha1_of_esd() != self._sha1:
-            os.remove(self._esd)
-            raise DownloadError("The download does not match Microsoft's checksum, so it was "
-                                "discarded. Try again.")
 
     def _sha1_of_esd(self) -> str:
         digest, done = hashlib.sha1(), 0
-        step = self._phase_steps("Verifying the download", "verifying", os.path.getsize(self._esd))
-        with open(self._esd, "rb") as f:
+        step = self._phase_steps("Verifying the download", "verifying", os.path.getsize(self._unchecked))
+        with open(self._unchecked, "rb") as f:
             for block in iter(lambda: f.read(downloader.BLOCK_BYTES), b""):
                 digest.update(block)
                 done += len(block)
@@ -179,15 +262,21 @@ class EsdTask(LocalFileTask):
 
     def _unpack_esd(self) -> None:
         unfinished = self._disc + ".tmp"
+        self._remove_disc()
         _remove(unfinished)
         try:
             step = self._phase_steps("Unpacking Windows", "unpacking", 1000)
             unpack_esd(self._esd, unfinished, lambda fraction: step(int(fraction * 1000)))
             os.replace(unfinished, self._disc)
+            with open(self._disc_ready, "wb"):
+                pass
             # All of it is in there, and the ISO needs the room.
             os.remove(self._esd)
         except wim.WimError as e:
             log.warning(f"{self.url} cannot be unpacked: {e}")
+            if not e.bad_input:
+                raise DownloadError("Could not make the ISO on this computer. Its disk may be "
+                                    "full: what was downloaded is kept.") from e
             with contextlib.suppress(OSError):
                 os.remove(self._esd)
             raise DownloadError("What Microsoft sent could not be unpacked, so it was discarded. "
@@ -203,8 +292,10 @@ class EsdTask(LocalFileTask):
             step = self._phase_steps("Making the ISO", "unpacking", 1000)
             write_iso(self._disc, unfinished, "WINDOWS",
                       lambda fraction: step(int(fraction * 1000)))
+            with open(unfinished, "r+b") as f:
+                downloader.flush_to_drive(f)
             os.replace(unfinished, self._iso)
-            _remove(self._disc)
+            self._remove_disc()
         except OSError as e:
             raise self._could_not(e) from e
         finally:
@@ -217,12 +308,29 @@ class EsdTask(LocalFileTask):
 
     # ------------------------------------------------- what is left behind
 
+    def _remove_disc(self) -> None:
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(self._disc_ready)
+        _remove(self._disc)
+
+    def _remove_work(self) -> None:
+        """Unless another task is at work in there."""
+        if not self._claim.take():
+            return
+        with contextlib.suppress(OSError):
+            self._remove_disc()
+        _remove(self._work)
+
     def _leave_path(self, success: bool) -> None:
-        if success or self.is_cancelled:
-            _remove(self._work)
+        try:
+            if (success or self.is_cancelled) and self._claim.held:
+                self._remove_work()
+        finally:
+            self._claim.release()
         super()._leave_path(success)
 
     def _give_up(self) -> None:
         super()._give_up()
         if not self._refused:
-            _remove(self._work)
+            self._remove_work()
+            self._claim.release()

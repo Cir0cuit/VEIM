@@ -481,10 +481,9 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
         # A path of any length would not fit where this is said.
         return f"{label} ({path})" if len(path) <= 24 else label
 
-    @staticmethod
-    def reserved_gb() -> float:
-        """What the transfers in flight have still to write, in GB."""
-        return reserved_bytes() / (1024 ** 3)
+    def reserved_gb(self) -> float:
+        """What the transfers in flight have still to write to this drive, in GB."""
+        return reserved_bytes(folder=self.drive_path) / (1024 ** 3)
 
     def written_gb(self) -> float:
         """What downloads have written that is no ISO yet, in GB: the running

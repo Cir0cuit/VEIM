@@ -109,10 +109,26 @@ _reservations: Dict["DownloadTask", int] = {}
 _writing: Dict[str, "DownloadTask"] = {}
 
 
-def reserved_bytes(except_task=None) -> int:
-    """What the transfers in flight are still going to write."""
+def _device(folder: str) -> Optional[int]:
+    """Which disk `folder` is on, or would be. None when that cannot be told."""
+    while folder:
+        try:
+            return os.stat(folder).st_dev
+        except OSError:
+            parent = os.path.dirname(folder)
+            if parent == folder:
+                break
+            folder = parent
+    return None
+
+
+def reserved_bytes(except_task=None, folder: str = "") -> int:
+    """What the transfers in flight are still going to write; with `folder`,
+    to the disk that is on. A Windows image is made on this computer first."""
+    device = _device(folder) if folder else None
     with _lock:
-        return sum(n for t, n in _reservations.items() if t is not except_task)
+        return sum(n for t, n in _reservations.items() if t is not except_task
+                   and (None in (device, t.device) or t.device == device))
 
 
 def reserve(task: "DownloadTask", n_bytes: int) -> None:
@@ -181,7 +197,7 @@ def probe_size(url: str, session: Optional[requests.Session] = None) -> int:
 def free_for_download(dest_dir: str) -> int:
     """Free space on the drive, less what running transfers still need."""
     total, used, free = shutil.disk_usage(dest_dir)
-    return free - reserved_bytes()
+    return free - reserved_bytes(folder=dest_dir)
 
 
 def _gb(n: int) -> str:
@@ -768,6 +784,7 @@ class DownloadTask:
         self.digest = ""
 
         self._folder = os.path.dirname(os.path.abspath(dest_path))
+        self.device = _device(self._folder)
         # Gone means that the drive is. The image's folder may not exist yet.
         self._landmark = os.path.dirname(self._folder)
         self._meter = RateMeter()
@@ -1086,7 +1103,7 @@ class DownloadTask:
         with self._on_drive("read from"):
             free = shutil.disk_usage(self._folder)[2] + max(on_drive - offset, 0)
         remaining = size - offset if size > 0 else 1024 ** 3
-        others = reserved_bytes(except_task=self)
+        others = reserved_bytes(except_task=self, folder=self._folder)
         if free - others < remaining:
             spoken_for = (f", of which {_gb(others)} is spoken for by downloads already running"
                           if others else "")

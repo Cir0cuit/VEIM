@@ -61,8 +61,9 @@ def look_up(job: Job) -> Verdict:
         return Verdict()
     if (info.version, info.filename) != (job.version, job.filename):
         return Verdict()
-    # That of an archive says nothing about the image that was in it.
-    return Verdict(published="" if info.archive else checksum(info.sha256))
+    # That of an archive says nothing about the image that was in it, and that
+    # of an .esd nothing about the one made of it.
+    return Verdict(published="" if info.archive or info.esd else checksum(info.sha256))
 
 
 class Verifier(QObject):

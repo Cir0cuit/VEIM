@@ -29,8 +29,18 @@ _library: Optional[ctypes.CDLL] = None
 _failed = False
 
 
+# wimlib's codes for a file that is no good, as opposed to a disk that is not:
+# damaged, of an unknown kind, or incomplete.
+_BAD_INPUT = {2, 10, 13, 15, 16, 17, 18, 19, 20, 21, 25, 26, 27, 28, 33, 36, 43, 55, 56, 62, 65, 67,
+              69, 73, 74, 84}
+
+
 class WimError(Exception):
-    pass
+    """`bad_input`: another attempt with the same file ends the same way."""
+
+    def __init__(self, reason: str, bad_input: bool = True):
+        super().__init__(reason)
+        self.bad_input = bad_input
 
 
 def _text(value: str):
@@ -128,7 +138,8 @@ class Wim:
             raise raised
         if code:
             said = self._lib.wimlib_get_error_string(code)
-            raise WimError(said if isinstance(said, str) else (said or b"").decode("utf-8", "replace"))
+            raise WimError(said if isinstance(said, str) else (said or b"").decode("utf-8", "replace"),
+                           bad_input=code in _BAD_INPUT)
 
     @property
     def images(self) -> List[str]:
