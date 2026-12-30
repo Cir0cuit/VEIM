@@ -72,6 +72,17 @@ ICON_URLS = {
     # this particular file. 500px is the largest pre-rendered width.
     "slackware": "https://upload.wikimedia.org/wikipedia/commons/thumb/3/34/Slackware_logo.svg/500px-Slackware_logo.svg.png",
 
+    # Appliances and more tools
+    "batocera": "https://raw.githubusercontent.com/homarr-labs/dashboard-icons/main/png/batocera-linux.png",
+    "lakka": "https://raw.githubusercontent.com/libretro/retroarch-assets/master/xmb/flatui/png/lakka.png",
+    "libreelec": "https://raw.githubusercontent.com/homarr-labs/dashboard-icons/main/png/libreelec.png",
+    "truenas": "https://raw.githubusercontent.com/homarr-labs/dashboard-icons/main/svg/truenas.svg",
+    "openmediavault": "https://raw.githubusercontent.com/homarr-labs/dashboard-icons/main/svg/openmediavault.svg",
+    "ghostbsd": "https://avatars.githubusercontent.com/ghostbsd?s=460",
+    "hirens": "https://www.hirensbootcd.org/favicon.svg",
+    "memtest86": "https://www.memtest86.com/apple-touch-icon.png",
+    "finnix": "https://avatars.githubusercontent.com/finnix?s=460",
+
     # Windows
     "windows11": "https://commons.wikimedia.org/wiki/Special:FilePath/Windows_logo_-_2021.svg",
     "windows10": "https://commons.wikimedia.org/wiki/Special:FilePath/Windows_logo_-_2012.svg",
