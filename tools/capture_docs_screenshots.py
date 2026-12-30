@@ -89,7 +89,7 @@ def make_task(total_mb: int, fraction: float, speed: float, eta: int) -> Downloa
     task = DownloadTask("https://example.invalid/x.iso", "x.iso")
     task.total_bytes = total_mb * 1024 ** 2
     task.downloaded_bytes = int(task.total_bytes * fraction)
-    task.speed_mbps, task.eta_seconds = speed, eta
+    task.speed_mbps, task.eta_seconds, task.pace = speed, eta, (0.0, 1 / speed / 1024 ** 2)
     return task
 
 

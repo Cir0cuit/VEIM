@@ -15,7 +15,7 @@ USB drive, and keep every one of them up to date — all from one window.
 [![Latest release](https://img.shields.io/github/v/release/Cir0cuit/VEIM)](https://github.com/Cir0cuit/VEIM/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/Cir0cuit/VEIM/total)](https://github.com/Cir0cuit/VEIM/releases)
 
-[**Download**](https://github.com/Cir0cuit/VEIM/releases/latest) · 68 distributions and tools · 409 editions
+[**Download**](https://github.com/Cir0cuit/VEIM/releases/latest) · 68 distributions and tools · 401 editions
 
 Project page: https://cir0cuit.dev/veim
 
@@ -27,7 +27,7 @@ Project page: https://cir0cuit.dev/veim
 
 ## What VEIM does
 
-**Builds your drive.** Browse a catalog of 68 distributions and tools — 409
+**Builds your drive.** Browse a catalog of 68 distributions and tools — 401
 editions between them, 95 for ARM64 — and download any of them straight onto the drive. No
 download pages, no mirror lists, no copying files around afterwards.
 
@@ -123,7 +123,7 @@ That's the whole workflow. The rest of this page is detail.
 
 </div>
 
-68 distributions and tools, 409 editions, in nine categories: Beginner
+68 distributions and tools, 401 editions, in nine categories: Beginner
 Friendly, General Purpose, Rolling Release, Enthusiast, Gaming & Performance,
 Security & Privacy, Server & Enterprise, Rescue & Diagnostics, and Lightweight.
 
@@ -214,7 +214,7 @@ Security & Privacy, Server & Enterprise, Rescue & Diagnostics, and Lightweight.
 - **CachyOS** — Desktop Edition, Handheld Edition
 - **Garuda Linux** — Dr460nized (KDE), Dr460nized Gaming Edition, GNOME Edition, KDE Lite, Xfce Edition, Cinnamon Edition, Mokka (KDE), Hyprland Edition, Sway Edition, i3 Edition, COSMIC
 - **Nobara Project** — Desktop (KDE Plasma, Tessel or GNOME), Steam HTPC, Steam Handheld
-- **PikaOS** — KDE Plasma, GNOME, Hyprland, COSMIC, Niri, KDE Plasma (NVIDIA), GNOME (NVIDIA), NVIDIA COSMIC, NVIDIA Hyprland, NVIDIA Niri
+- **PikaOS** — Full (Zoolander or KDE Plasma), Minimal (text installer)
 
 **Security & Privacy**
 
