@@ -15,7 +15,7 @@ USB drive, and keep every one of them up to date — all from one window.
 [![Latest release](https://img.shields.io/github/v/release/Cir0cuit/VEIM)](https://github.com/Cir0cuit/VEIM/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/Cir0cuit/VEIM/total)](https://github.com/Cir0cuit/VEIM/releases)
 
-[**Download**](https://github.com/Cir0cuit/VEIM/releases/latest) · 68 distributions and tools · 401 editions
+[**Download**](https://github.com/Cir0cuit/VEIM/releases/latest) · 99 distributions and tools · 512 editions
 
 Project page: https://cir0cuit.dev/veim
 
@@ -27,8 +27,8 @@ Project page: https://cir0cuit.dev/veim
 
 ## What VEIM does
 
-**Builds your drive.** Browse a catalog of 68 distributions and tools — 401
-editions between them, 95 for ARM64 — and download any of them straight onto the drive. No
+**Builds your drive.** Browse a catalog of 99 distributions and tools — 512
+editions between them, 123 for ARM64 — and download any of them straight onto the drive. No
 download pages, no mirror lists, no copying files around afterwards.
 
 **Keeps it current.** One click checks every ISO VEIM manages against the
@@ -123,9 +123,10 @@ That's the whole workflow. The rest of this page is detail.
 
 </div>
 
-68 distributions and tools, 401 editions, in nine categories: Beginner
+99 distributions and tools, 512 editions, in eleven categories: Beginner
 Friendly, General Purpose, Rolling Release, Enthusiast, Gaming & Performance,
-Security & Privacy, Server & Enterprise, Rescue & Diagnostics, and Lightweight.
+Media & Retro Gaming, Security & Privacy, Server & Enterprise, Rescue &
+Diagnostics, Lightweight, and Windows.
 
 - **x86-64 or ARM64.** An ISO starts only on computers with the processor it is
   for, so there are two catalogs: blue for PCs with Intel or AMD, orange for
@@ -157,21 +158,24 @@ Security & Privacy, Server & Enterprise, Rescue & Diagnostics, and Lightweight.
 
 | Category | Distributions |
 |---|---|
-| **Beginner Friendly** | elementary OS, FydeOS, Linux Lite, Linux Mint, Pop!_OS, TUXEDO OS, Ubuntu, Ubuntu LTS, Zorin OS |
-| **General Purpose** | Debian, Fedora, Fedora Atomic Desktops, Fedora Labs, Fedora Spins, KDE Neon, Mageia, MX Linux, openSUSE Leap, openSUSE Tumbleweed |
-| **Rolling Release** | Arch Linux, Artix Linux, Artix Linux (dinit, runit, s6), EndeavourOS, Manjaro, Omarchy |
-| **Enthusiast** | Devuan, Gentoo, NixOS, Slackware, Void Linux |
+| **Beginner Friendly** | AnduinOS, elementary OS, FydeOS, Linux Lite, Linux Mint, Pop!_OS, TUXEDO OS, Ubuntu, Ubuntu LTS, Zorin OS |
+| **General Purpose** | Debian, deepin, Fedora, Fedora Atomic Desktops, Fedora Labs, Fedora Spins, GhostBSD, KDE Neon, Mageia, MX Linux, openSUSE Leap, openSUSE Tumbleweed, Pardus, Solus, Ultramarine Linux, Vanilla OS |
+| **Rolling Release** | Arch Linux, Artix Linux, Artix Linux (dinit, runit, s6), EndeavourOS, KaOS, Manjaro, Omarchy |
+| **Enthusiast** | Chimera Linux, Devuan, Gentoo, GNU Guix System, NixOS, Slackware, Void Linux |
 | **Gaming & Performance** | Bazzite, CachyOS, Garuda Linux, Nobara Project, PikaOS |
-| **Security & Privacy** | CAINE, HackerOS, Kali Linux, Parrot OS, Qubes OS, Tails |
-| **Server & Enterprise** | AlmaLinux OS, CentOS Stream, FreeBSD, IPFire, openEuler, Oracle Linux, Proxmox, Rocky Linux, Talos Linux, XCP-ng |
-| **Rescue & Diagnostics** | Clonezilla, GParted Live, Grml, hrmpf, Memtest86+, netboot.xyz, Rescuezilla, ShredOS, Super GRUB2 Disk, SystemRescue |
-| **Lightweight** | Alpine Linux, antiX, Puppy Linux, Q4OS, SparkyLinux, SparkyLinux Rolling, Tiny Core Linux |
+| **Media & Retro Gaming** | Batocera.linux, Lakka, LibreELEC |
+| **Security & Privacy** | CAINE, HackerOS, Kali Linux, Parrot OS, PureOS, Qubes OS, Tails |
+| **Server & Enterprise** | AlmaLinux OS, CentOS Stream, FreeBSD, IPFire, openEuler, openmediavault, OPNsense, Oracle Linux, Proxmox, Rocky Linux, Talos Linux, TrueNAS, Univention Corporate Server, XCP-ng |
+| **Rescue & Diagnostics** | Clonezilla, Finnix, Foxclone, FreeDOS, GParted Live, Grml, Hiren's BootCD PE, hrmpf, MemTest86 (PassMark), Memtest86+, netboot.xyz, Rescuezilla, ShredOS, Super GRUB2 Disk, SystemRescue, UEFI Shell |
+| **Lightweight** | Alpine Linux, antiX, BunsenLabs Linux, MiniOS, Puppy Linux, Q4OS, Slax, SparkyLinux, SparkyLinux Rolling, Tiny Core Linux |
+| **Windows** | Windows 10, Windows 11, Windows 11 Evaluation, Windows Server Evaluation |
 
 <details>
 <summary>Every edition, by entry</summary>
 
 **Beginner Friendly**
 
+- **AnduinOS** — LTS, Latest · also for ARM64
 - **elementary OS** — Standard 64-bit Edition · ARM64: Standard Edition
 - **FydeOS** — Intel Modern (6th - 14th Gen), AMD Graphics & APUs, Intel Slim (Celeron & Pentium), Surface Go, Surface Go 2, Surface Go 3, Surface Go 4, Surface Pro 4, Surface Pro 5, Surface Pro 6, Surface Pro 7, Surface Pro 7+, Surface Pro 8
 - **Linux Lite** — 64-bit (Xfce)
@@ -185,15 +189,21 @@ Security & Privacy, Server & Enterprise, Rescue & Diagnostics, and Lightweight.
 **General Purpose**
 
 - **Debian** — Net Install, Live GNOME, Live KDE Plasma, Live Xfce, Live Cinnamon, Live MATE, Live LXQt, Live LXDE, Live Standard (Console), DVD-1 (offline installer), Debian Edu netinst, Live Debian Junior · ARM64: Net Install, DVD-1 (offline installer)
+- **deepin** — Desktop · also for ARM64
 - **Fedora** — Workstation (GNOME), KDE Plasma Desktop, Server (DVD), Server (Net Install), IoT, Everything (Net Install), IoT Simplified Provisioner, CoreOS · also for ARM64
 - **Fedora Atomic Desktops** — Silverblue (GNOME), Kinoite (KDE Plasma), Sway Atomic, Budgie Atomic, COSMIC Atomic · ARM64: Silverblue (GNOME), Kinoite (KDE Plasma), COSMIC Atomic
 - **Fedora Labs** — Astronomy, Design Suite, Games, Jam, Python Classroom, Robotics Suite, Scientific, Security Lab · ARM64: Python Classroom, Scientific
 - **Fedora Spins** — Xfce, Cinnamon, Budgie, COSMIC, MATE-Compiz, LXQt, LXDE, i3, Sway, Miracle, KDE Plasma Mobile, Sugar on a Stick · ARM64: Xfce, COSMIC, LXQt, i3, Miracle, KDE Plasma Mobile, Sugar on a Stick
+- **GhostBSD** — MATE, Xfce
 - **KDE Neon** — User Edition, Mobile Edition
 - **Mageia** — Classic Installer (DVD), Live Edition (KDE Plasma), Live Edition (GNOME), Live Edition (Xfce), Network installer
 - **MX Linux** — Xfce, Xfce AHS, KDE Plasma, Fluxbox
 - **openSUSE Leap** — Leap (DVD), Leap (Net Install), Leap OEM self-install (KDE), Leap OEM self-install (GNOME), Leap Immutable (self-install) · ARM64: Leap (DVD), Leap (Net Install), Leap Immutable (self-install)
 - **openSUSE Tumbleweed** — Tumbleweed (DVD), Tumbleweed Live (KDE Plasma), Tumbleweed Live (GNOME), Tumbleweed (Net Install), Tumbleweed Live (Xfce), Tumbleweed Rescue CD, MicroOS, Tumbleweed OEM self-install (KDE), Tumbleweed OEM self-install (GNOME) · ARM64: Tumbleweed (DVD), Tumbleweed Live (KDE Plasma), Tumbleweed Live (GNOME), Tumbleweed (Net Install), Tumbleweed Live (Xfce), Tumbleweed Rescue CD, MicroOS
+- **Pardus** — Xfce, GNOME, Server
+- **Solus** — Budgie, GNOME, Plasma, Xfce
+- **Ultramarine Linux** — Plasma, GNOME, Xfce, Niri · also for ARM64
+- **Vanilla OS** — Stable · also for ARM64
 
 **Rolling Release**
 
@@ -201,13 +211,16 @@ Security & Privacy, Server & Enterprise, Rescue & Diagnostics, and Lightweight.
 - **Artix Linux** — KDE Plasma (OpenRC), Xfce Edition (OpenRC), Base Edition (OpenRC), Cinnamon Edition (OpenRC), MATE Edition (OpenRC), LXQt Edition (OpenRC), LXDE Edition (OpenRC), Community GTK (OpenRC), Community Qt (OpenRC)
 - **Artix Linux (dinit, runit, s6)** — Base Edition (runit), Base Edition (dinit), KDE Plasma (dinit), Xfce Edition (dinit), Cinnamon Edition (dinit), MATE Edition (dinit), LXQt Edition (dinit), LXDE Edition (dinit), Base Edition (s6)
 - **EndeavourOS** — Standard
+- **KaOS** — Plasma
 - **Manjaro** — KDE Plasma, GNOME, Xfce, KDE Plasma Minimal, GNOME Minimal, Xfce Minimal
 - **Omarchy** — Standard · also for ARM64
 
 **Enthusiast**
 
+- **Chimera Linux** — GNOME, Plasma, Base · also for ARM64
 - **Devuan** — Desktop Live, Net Install, Server, Minimal Live, Desktop (offline installer) · ARM64: Netboot Installer
 - **Gentoo** — Minimal Install CD, LiveGUI · ARM64: Minimal Install CD
+- **GNU Guix System** — Installer · also for ARM64
 - **NixOS** — Graphical Live Installer (GNOME), Minimal Console Edition · also for ARM64
 - **Slackware** — Install DVD (64-bit)
 - **Void Linux** — Base (glibc), Xfce (glibc), Base (musl), Xfce (musl) · also for ARM64
@@ -220,12 +233,19 @@ Security & Privacy, Server & Enterprise, Rescue & Diagnostics, and Lightweight.
 - **Nobara Project** — Desktop (KDE Plasma, Tessel or GNOME), Steam HTPC, Steam Handheld
 - **PikaOS** — Full (Zoolander or KDE Plasma), Minimal (text installer)
 
+**Media & Retro Gaming**
+
+- **Batocera.linux** — x86-64
+- **Lakka** — Generic PC
+- **LibreELEC** — Generic PC
+
 **Security & Privacy**
 
 - **CAINE** — Live 64-bit
 - **HackerOS** — LTS Edition, Official Edition, Cybersecurity Edition, Gaming Edition, Official: GNOME, Official: Xfce, NVIDIA
-- **Kali Linux** — Installer, Net Install, Kali Purple · ARM64: Installer, Net Install
+- **Kali Linux** — Installer, Net Install, Kali Purple, Live, Installer Everything, Live Everything · ARM64: Installer, Net Install, Live
 - **Parrot OS** — Security Edition, Home Edition, Hack The Box Edition, Hyprland, LXQt, MATE · ARM64: Security Edition, Home Edition
+- **PureOS** — GNOME, Plasma
 - **Qubes OS** — Installer
 - **Tails** — Standard ISO
 
@@ -236,34 +256,54 @@ Security & Privacy, Server & Enterprise, Rescue & Diagnostics, and Lightweight.
 - **FreeBSD** — Installer (disc1), Installer with packages (dvd1), Net Install (bootonly) · also for ARM64
 - **IPFire** — Installer x86_64 · ARM64: Installer
 - **openEuler** — LTS (DVD), LTS (Net Install), Innovation (DVD), Innovation (Net Install), DevStation, Edge (LTS), Embedded (UEFI) · ARM64: LTS (DVD), LTS (Net Install), Innovation (DVD), Innovation (Net Install), DevStation, Edge (LTS)
+- **openmediavault** — Installer
+- **OPNsense** — Live and Installer
 - **Oracle Linux** — Full DVD, Boot · also for ARM64
 - **Proxmox** — Virtual Environment, Backup Server, Mail Gateway, Datacenter Manager · ARM64: Virtual Environment
 - **Rocky Linux** — DVD, Minimal, Boot, Live Workstation, Live Workstation Lite, Live KDE · also for ARM64
 - **Talos Linux** — Bare metal (amd64) · ARM64: Bare metal
+- **TrueNAS** — Community Edition
+- **Univention Corporate Server** — Installer
 - **XCP-ng** — Installer, Net Install
 
 **Rescue & Diagnostics**
 
 - **Clonezilla** — Alternative Stable (Ubuntu Base), Standard Stable (Debian Base)
+- **Finnix** — Live
+- **Foxclone** — Live
+- **FreeDOS** — LiveCD (legacy BIOS)
 - **GParted Live** — Live AMD64
 - **Grml** — Full, Small · also for ARM64
+- **Hiren's BootCD PE** — PE x64
 - **hrmpf** — x86_64 · ARM64: Standard
+- **MemTest86 (PassMark)** — Free
 - **Memtest86+** — 64-bit, 64-bit (GRUB) · ARM64: Standard, GRUB
 - **netboot.xyz** — Standard ISO, Secure Boot ISO, UEFI (.efi), UEFI SNP (.efi), Legacy ISO (no USB NIC drivers), Multiarch ISO (x86-64 and ARM64) · ARM64: Standard ISO, Secure Boot ISO, UEFI (.efi), UEFI SNP (.efi)
 - **Rescuezilla** — Standard 64-bit
 - **ShredOS** — Standard x86-64, Lite x86-64
 - **Super GRUB2 Disk** — Hybrid (BIOS and UEFI), 64-bit UEFI, Legacy BIOS, 32-bit UEFI, Multiarch USB image (Secure Boot)
 - **SystemRescue** — Live AMD64
+- **UEFI Shell** — Shell
 
 **Lightweight**
 
 - **Alpine Linux** — Standard x86_64, Extended x86_64, Virtual x86_64, Xen x86_64 · ARM64: Standard, Virtual
 - **antiX** — Full, Core
+- **BunsenLabs Linux** — Openbox
+- **MiniOS** — Standard, Toolbox, Ultra, Minimum
 - **Puppy Linux** — BookwormPup64, FossaPup64, TrixiePup64, ResolutePup64 (Ubuntu 26.04), S15Pup64 (Slackware 15), VoidPup64, TrixiePup64 Retro (X11)
 - **Q4OS** — KDE Plasma Live, Trinity Live, Install CD
+- **Slax** — 64-bit
 - **SparkyLinux** — Xfce Edition, KDE Plasma Edition, LXQt Edition, MATE Edition, MinimalGUI (Openbox), MinimalCLI
 - **SparkyLinux Rolling** — Xfce, KDE Plasma, LXQt, MATE, MinimalGUI (Openbox), MinimalCLI, GameOver, Multimedia, Rescue, MinimalGUI (Labwc)
 - **Tiny Core Linux** — CorePlus (x86), TinyCore (x86), CorePure64 (x86_64), TinyCorePure64 (x86_64), Core (x86)
+
+**Windows**
+
+- **Windows 10** — English (United States), English (International), Chinese (Simplified), Dutch, French, German, Italian, Japanese, Korean, Polish, Portuguese (Brazil), Russian, Spanish, Turkish, Ukrainian
+- **Windows 11** — English (United States), English (International), Chinese (Simplified), Dutch, French, German, Italian, Japanese, Korean, Polish, Portuguese (Brazil), Russian, Spanish, Turkish, Ukrainian · also for ARM64
+- **Windows 11 Evaluation** — Enterprise Evaluation, Enterprise LTSC Evaluation, IoT Enterprise LTSC Evaluation · ARM64: IoT Enterprise LTSC Evaluation
+- **Windows Server Evaluation** — 2025 Evaluation, 2022 Evaluation, 2019 Evaluation
 
 </details>
 

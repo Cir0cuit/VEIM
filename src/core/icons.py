@@ -82,6 +82,26 @@ ICON_URLS = {
     "hirens": "https://www.hirensbootcd.org/favicon.svg",
     "memtest86": "https://www.memtest86.com/apple-touch-icon.png",
     "finnix": "https://avatars.githubusercontent.com/finnix?s=460",
+    "opnsense": "https://raw.githubusercontent.com/homarr-labs/dashboard-icons/main/svg/opnsense.svg",
+    "foxclone": "https://foxclone.org/images/mirrorfox_transp.png",
+    "freedos": "https://commons.wikimedia.org/wiki/Special:FilePath/FreeDOS_logo4_2010.svg",
+    "uefi_shell": "https://commons.wikimedia.org/wiki/Special:FilePath/Uefi_logo.svg",
+
+    # More desktops
+    "anduinos": "https://www.anduinos.com/apple-touch-icon.png",
+    "bunsenlabs": "https://avatars.githubusercontent.com/BunsenLabs?s=460",
+    "chimera": "https://avatars.githubusercontent.com/chimera-linux?s=460",
+    "deepin": "https://commons.wikimedia.org/wiki/Special:FilePath/Deepin_logo.svg",
+    "guix": "bundled:guix.svg",
+    "kaos": "https://avatars.githubusercontent.com/KaOSx?s=460",
+    "minios": "https://minios.dev/assets/svg/minios_icon.svg",
+    "pardus": "https://avatars.githubusercontent.com/pardus?s=460",
+    "pureos": "https://pureos.net/images/favicon-192x192.png",
+    "slax": "https://www.slax.org/favicon.ico",
+    "solus": "https://commons.wikimedia.org/wiki/Special:FilePath/Solus.svg",
+    "ucs": "https://avatars.githubusercontent.com/univention?s=460",
+    "ultramarine": "https://avatars.githubusercontent.com/Ultramarine-Linux?s=460",
+    "vanilla": "https://avatars.githubusercontent.com/Vanilla-OS?s=460",
 
     # Windows
     "windows11": "https://commons.wikimedia.org/wiki/Special:FilePath/Windows_logo_-_2021.svg",
