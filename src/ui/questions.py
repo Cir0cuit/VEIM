@@ -64,6 +64,14 @@ def ask_leave(parent: QWidget, downloads: int, copies: int, waiting: int, withou
                text, detail, yes, "Keep Downloading" if downloads else "Keep Copying")
 
 
+def ask_bittorrent(parent: QWidget, name: str) -> bool:
+    return ask(parent, "BitTorrent", f"Download {name} by BitTorrent?",
+               "The project shares this ISO by BitTorrent only. While it is being downloaded, "
+               "others who share it can see your IP address, and VEIM passes parts of it on to "
+               "them. That ends with the download. Some networks do not allow BitTorrent.\n\n"
+               "VEIM asks this once.", "Download", icon=QMessageBox.Icon.Question)
+
+
 def in_full(lines: List[str], shown: int = 12) -> str:
     """One line each, with no more of them than a message box has room for."""
     more = len(lines) - shown

@@ -15,6 +15,7 @@ from PySide6.QtWidgets import QMessageBox
 from src.core.downloader import (
     DISCONNECTED, REPLACES, DownloadTask, describe_failure, free_for_download, probe_size,
     reserve, too_large_for)
+from src.core import settings
 from src.core.definitions import registry
 from src.core.inventory import MANAGED_DIRNAME
 from src.core.logger import log
@@ -506,7 +507,8 @@ class Transfers:
             return describe_failure(e)
 
     def _on_ready_slot(self, ck: str, token: object, task: DownloadTask):
-        if not self._may_start(ck, token, task) or self._ask_if_kept(ck, token, task):
+        if (not self._may_start(ck, token, task) or self._ask_if_kept(ck, token, task)
+                or self._ask_to_share(ck, token, task)):
             return
         needed = getattr(task, "needed_bytes", 0)
         # Another transfer may have been let in since the worker looked.
@@ -517,6 +519,29 @@ class Transfers:
             self._on_error_slot(ck, plan)
         else:
             self._on_space_slot(ck, token, task, plan)
+
+    def _ask_to_share(self, ck: str, token: object, task: DownloadTask) -> bool:
+        """BitTorrent shows strangers the user's address and has them give
+        parts of the image on, which is asked about before the first time.
+        True when the transfer is not to go on for now."""
+        if not isinstance(task, TorrentTask) or settings.get("bittorrent", False):
+            return False
+        self._ask_in_turn(lambda: self._settle_sharing(ck, token, task))
+        return True
+
+    def _settle_sharing(self, ck: str, token: object, task: DownloadTask):
+        if not self._may_start(ck, token, task):
+            return
+        # Another one may have asked while this waited for its turn.
+        yes = settings.get("bittorrent", False) or questions.ask_bittorrent(
+            self, task.about.get("display_name") or "This ISO")
+        if yes:
+            settings.set("bittorrent", True)
+        if self._may_start(ck, token, task):
+            if yes:
+                self._on_ready_slot(ck, token, task)
+            else:
+                self._cancel_download(ck)
 
     def _start(self, ck: str, task: DownloadTask, needed: int):
         self._stop_verifying_file(task.dest_path)

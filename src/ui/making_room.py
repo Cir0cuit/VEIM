@@ -30,7 +30,7 @@ class MakingRoom:
     def _on_space_slot(self, ck: str, token: object, task: DownloadTask,
                        plan: Union[str, SpacePlan]):
         """The new release does not fit beside the old one."""
-        if self._ask_if_kept(ck, token, task):
+        if self._ask_if_kept(ck, token, task) or self._ask_to_share(ck, token, task):
             return
         if ck in self._agreed:
             if self._may_start(ck, token, task):
