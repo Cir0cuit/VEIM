@@ -55,6 +55,7 @@ class Server:
     def __init__(self):
         self.body, self.ranges, self.tag = b"", True, '"one"'
         self.cuts, self.asked, self.on_get = [], [], None
+        self.headers, self.drop_range = {}, 0       # ranges after the first to hang up on
         mine = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -67,6 +68,10 @@ class Server:
                 asked = self.headers.get("Range")
                 mine.asked.append(asked)
                 body, total = mine.body, len(mine.body)
+                if asked and asked != "bytes=0-0" and mine.drop_range:
+                    mine.drop_range -= 1
+                    self.close_connection = True
+                    return
                 if asked and mine.ranges:
                     first, _, last = asked[6:].partition("-")
                     first, last = int(first), int(last or total - 1)
@@ -76,6 +81,8 @@ class Server:
                 else:
                     self.send_response(200)
                 self.send_header("ETag", mine.tag)
+                for header in mine.headers.items():
+                    self.send_header(*header)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 if mine.cuts and len(body) > 100_000:
@@ -143,6 +150,38 @@ def test_one_of_several_in_a_zip_is_named(server, tmp_path):
     server.body = _zip({"boot.img": b"small", "live.img": IMAGE})
     task, ok, said = run(server, tmp_path, "zip", name="other.img")
     assert not ok and "2 of them" in said
+
+
+def test_without_ranges_the_named_one_is_taken_too(server, tmp_path):
+    server.ranges = False
+    server.body = _zip({"boot.img": b"small", "live.bin": IMAGE})
+    task, ok, said = run(server, tmp_path, "zip", member=r"live\.bin")
+    assert ok, said
+    assert (tmp_path / "ISOs" / "disk-1.0.img").read_bytes() == IMAGE
+
+
+def test_a_connection_lost_while_a_zip_is_looked_into_is_no_damage(server, tmp_path):
+    server.body, server.drop_range = _zip({"disk.img": IMAGE}), 1
+    task, ok, said = run(server, tmp_path, "zip")
+    assert ok, said
+
+
+@pytest.mark.parametrize("called", ["gzip", "x-gzip"])
+def test_a_gz_that_is_called_encoded_is_still_the_file(server, tmp_path, called):
+    server.body, server.headers = gzip.compress(IMAGE), {"Content-Encoding": called}
+    server.cuts = [200_001]
+    task, ok, said = run(server, tmp_path, "gz", sha256=hashlib.sha256(server.body).hexdigest())
+    assert ok, said
+    assert (tmp_path / "ISOs" / "disk-1.0.img").read_bytes() == IMAGE
+
+
+@pytest.mark.parametrize("kind", ["gz", "xz", "bz2", "zip"])
+def test_the_room_it_needs_is_the_images(server, tmp_path, kind):
+    """An old ISO is deleted for it on the strength of this."""
+    server.body = _zip({"disk.img": IMAGE}) if kind == "zip" else PACK[kind](IMAGE)
+    assert UnpackingTask(server.url, str(tmp_path / "x.img"), archive=kind).size() == len(IMAGE)
+    server.body = _zip({"readme": b"x"}) if kind == "zip" else PACK[kind](b"says nothing" * 9000)
+    assert UnpackingTask(server.url, str(tmp_path / "x.img"), archive=kind).size() == 0
 
 
 def test_a_server_that_sends_no_ranges_has_its_zip_stored_first(server, tmp_path):

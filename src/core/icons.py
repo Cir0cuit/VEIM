@@ -93,7 +93,6 @@ ICON_URLS = {
     "chimera": "https://avatars.githubusercontent.com/chimera-linux?s=460",
     "deepin": "https://commons.wikimedia.org/wiki/Special:FilePath/Deepin_logo.svg",
     "guix": "bundled:guix.svg",
-    "kaos": "https://avatars.githubusercontent.com/KaOSx?s=460",
     "minios": "https://minios.dev/assets/svg/minios_icon.svg",
     "pardus": "https://avatars.githubusercontent.com/pardus?s=460",
     "pureos": "https://pureos.net/images/favicon-192x192.png",

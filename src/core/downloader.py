@@ -520,7 +520,8 @@ def _image_in(archive: zipfile.ZipFile) -> zipfile.ZipInfo:
 
 
 def extract_iso_from_zip(zip_path: str, dest_path: str,
-                         on_block: Optional[Callable[[int], None]] = None) -> str:
+                         on_block: Optional[Callable[[int], None]] = None,
+                         choose: Callable[[zipfile.ZipFile], zipfile.ZipInfo] = _image_in) -> str:
     """Unpack the single bootable image inside `zip_path` to `dest_path`, and
     return its SHA-256.
 
@@ -532,7 +533,7 @@ def extract_iso_from_zip(zip_path: str, dest_path: str,
     digest = hashlib.sha256()
     written = unflushed = 0
     with _open(zip_path, "rb") as packed, zipfile.ZipFile(packed) as archive:
-        with archive.open(_image_in(archive)) as src, _open(dest_path, "wb") as out:
+        with archive.open(choose(archive)) as src, _open(dest_path, "wb") as out:
             for block in iter(lambda: src.read(BLOCK_BYTES), b""):
                 out.write(block)
                 digest.update(block)
@@ -1596,16 +1597,19 @@ class DownloadTask:
                 log.warning(error)
         log.info(f"Successfully finished: {self.dest_path}")
 
+    def _choose(self, archive: zipfile.ZipFile) -> zipfile.ZipInfo:
+        return _image_in(archive)
+
     def _unpack(self, target: str) -> None:
         def unpacked_size() -> int:
             with _open(self.part_path, "rb") as f, zipfile.ZipFile(f) as archive:
-                return _image_in(archive).file_size
+                return self._choose(archive).file_size
         try:
             size = self._when_free(unpacked_size, "read from")
             self._check_space(size)
             step = self._phase_steps("Unpacking", "unpacking", size)
             self.digest = self._when_free(
-                lambda: extract_iso_from_zip(self.part_path, target, on_block=step))
+                lambda: extract_iso_from_zip(self.part_path, target, step, self._choose))
         except ArchiveError:
             self._discard()         # it will not get better
             raise
@@ -1634,7 +1638,8 @@ class DownloadTask:
 
         which = "old" if os.path.exists(self.dest_path) else "new"
         self._when_free(rename, in_use=f"The {which} ISO is in use by another program. Close "
-                                       f"it and start again: what was downloaded is kept.")
+                                       f"it and start again" + (": what was downloaded is kept."
+                                                                if self._resumes else "."))
         with _lock:
             # A cancel() that came during the rename came too late, and must
             # not hide that the image is there.

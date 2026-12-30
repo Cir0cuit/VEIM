@@ -152,7 +152,7 @@ def self_test() -> bool:
     try:
         app = create_application()
         from PySide6.QtGui import QFontDatabase
-        from src.core import app_update, torrent
+        from src.core import app_update, bt_library
         from src.core.branding import FONT_FAMILY
         from src.core.drive import DriveDetector
         from src.core.icons import icon_manager
@@ -171,7 +171,7 @@ def self_test() -> bool:
             problems.append(f"the typeface {FONT_FAMILY} did not load")
         # Left out by a build without a word, and then missed by nobody: VEIM
         # does without it where it cannot be had.
-        if paths.is_frozen() and not torrent.available() and not old_macos():
+        if paths.is_frozen() and not bt_library.available() and not old_macos():
             problems.append("BitTorrent support did not load")
         if app.windowIcon().isNull():
             problems.append("the window icon did not load")

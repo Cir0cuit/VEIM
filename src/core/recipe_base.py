@@ -57,8 +57,8 @@ def can(feature: str) -> bool:
     of. They ask before they list an edition that needs it; a VEIM that has no
     such function can do none of it."""
     if feature == "torrent":
-        from src.core import torrent
-        return torrent.available()
+        from src.core import bt_library
+        return bt_library.available()
     return feature in ("resolve", "unpack")
 
 

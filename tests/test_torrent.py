@@ -11,7 +11,7 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 
-from src.core import downloader, recipe_base, torrent
+from src.core import bt_library, downloader, recipe_base, torrent
 from src.core.downloader import find_partials
 from src.core.torrent import TorrentTask
 
@@ -234,6 +234,30 @@ def test_nothing_is_written_far_ahead(swarm, tmp_path, image, monkeypatch):
     assert ahead and max(ahead) <= 17 * PIECE       # the window may move in between
 
 
+def test_the_window_moves_when_checks_come_after_the_bytes(swarm, tmp_path, image, monkeypatch):
+    """With no byte more to count until it does, it would stand still for good."""
+    monkeypatch.setattr(torrent, "AHEAD_BYTES", 8 * PIECE)
+    monkeypatch.setattr(torrent, "STEP_SECONDS", 0.2)
+    assert run(task_for(swarm, tmp_path, image))[0]
+    assert (tmp_path / "ISOs" / NAME).read_bytes() == image
+
+
+def test_a_bad_last_piece_is_no_success(tmp_path, image, monkeypatch):
+    """Its bytes have arrived, but it has not been checked."""
+    monkeypatch.setattr(torrent, "STEP_SECONDS", 0.001)
+    monkeypatch.setattr(torrent, "PATIENCE_SECONDS", 1)
+    bad = Swarm(str(tmp_path / "seed"), {NAME: image})
+    try:
+        with open(tmp_path / "seed" / NAME, "r+b") as f:
+            f.seek(-100, os.SEEK_END)
+            f.write(b"\0" * 100)
+        ok, _said = run(task_for(bad, tmp_path))
+    finally:
+        bad.close()
+    assert not ok
+    assert not (tmp_path / "ISOs" / NAME).exists()
+
+
 def test_no_port_is_opened(swarm, tmp_path, image, monkeypatch):
     listening, real = [], TorrentTask._open_session
 
@@ -271,8 +295,8 @@ def test_addresses_in_the_local_network_are_not_taken_from_a_tracker():
 
 def test_a_veim_without_the_library_offers_none_and_says_why(swarm, tmp_path, monkeypatch):
     assert recipe_base.can("torrent") and not recipe_base.can("teleport")
-    monkeypatch.setattr(torrent, "_lt", None)
-    monkeypatch.setattr(torrent, "_import_failed", True)
+    monkeypatch.setattr(bt_library, "_lt", None)
+    monkeypatch.setattr(bt_library, "_failed", True)
     assert not recipe_base.can("torrent")
     ok, said = run(task_for(swarm, tmp_path))
     assert not ok and "BitTorrent" in said

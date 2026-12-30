@@ -15,7 +15,7 @@ USB drive, and keep every one of them up to date — all from one window.
 [![Latest release](https://img.shields.io/github/v/release/Cir0cuit/VEIM)](https://github.com/Cir0cuit/VEIM/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/Cir0cuit/VEIM/total)](https://github.com/Cir0cuit/VEIM/releases)
 
-[**Download**](https://github.com/Cir0cuit/VEIM/releases/latest) · 99 distributions and tools · 512 editions
+[**Download**](https://github.com/Cir0cuit/VEIM/releases/latest) · 98 distributions and tools · 510 editions
 
 Project page: https://cir0cuit.dev/veim
 
@@ -27,8 +27,8 @@ Project page: https://cir0cuit.dev/veim
 
 ## What VEIM does
 
-**Builds your drive.** Browse a catalog of 99 distributions and tools — 512
-editions between them, 123 for ARM64 — and download any of them straight onto the drive. No
+**Builds your drive.** Browse a catalog of 98 distributions and tools — 510
+editions between them, 122 for ARM64 — and download any of them straight onto the drive. No
 download pages, no mirror lists, no copying files around afterwards.
 
 **Keeps it current.** One click checks every ISO VEIM manages against the
@@ -123,7 +123,7 @@ That's the whole workflow. The rest of this page is detail.
 
 </div>
 
-99 distributions and tools, 512 editions, in eleven categories: Beginner
+98 distributions and tools, 510 editions, in eleven categories: Beginner
 Friendly, General Purpose, Rolling Release, Enthusiast, Gaming & Performance,
 Media & Retro Gaming, Security & Privacy, Server & Enterprise, Rescue &
 Diagnostics, Lightweight, and Windows.
@@ -160,7 +160,7 @@ Diagnostics, Lightweight, and Windows.
 |---|---|
 | **Beginner Friendly** | AnduinOS, elementary OS, FydeOS, Linux Lite, Linux Mint, Pop!_OS, TUXEDO OS, Ubuntu, Ubuntu LTS, Zorin OS |
 | **General Purpose** | Debian, deepin, Fedora, Fedora Atomic Desktops, Fedora Labs, Fedora Spins, GhostBSD, KDE Neon, Mageia, MX Linux, openSUSE Leap, openSUSE Tumbleweed, Pardus, Solus, Ultramarine Linux, Vanilla OS |
-| **Rolling Release** | Arch Linux, Artix Linux, Artix Linux (dinit, runit, s6), EndeavourOS, KaOS, Manjaro, Omarchy |
+| **Rolling Release** | Arch Linux, Artix Linux, Artix Linux (dinit, runit, s6), EndeavourOS, Manjaro, Omarchy |
 | **Enthusiast** | Chimera Linux, Devuan, Gentoo, GNU Guix System, NixOS, Slackware, Void Linux |
 | **Gaming & Performance** | Bazzite, CachyOS, Garuda Linux, Nobara Project, PikaOS |
 | **Media & Retro Gaming** | Batocera.linux, Lakka, LibreELEC |
@@ -211,7 +211,6 @@ Diagnostics, Lightweight, and Windows.
 - **Artix Linux** — KDE Plasma (OpenRC), Xfce Edition (OpenRC), Base Edition (OpenRC), Cinnamon Edition (OpenRC), MATE Edition (OpenRC), LXQt Edition (OpenRC), LXDE Edition (OpenRC), Community GTK (OpenRC), Community Qt (OpenRC)
 - **Artix Linux (dinit, runit, s6)** — Base Edition (runit), Base Edition (dinit), KDE Plasma (dinit), Xfce Edition (dinit), Cinnamon Edition (dinit), MATE Edition (dinit), LXQt Edition (dinit), LXDE Edition (dinit), Base Edition (s6)
 - **EndeavourOS** — Standard
-- **KaOS** — Plasma
 - **Manjaro** — KDE Plasma, GNOME, Xfce, KDE Plasma Minimal, GNOME Minimal, Xfce Minimal
 - **Omarchy** — Standard · also for ARM64
 
@@ -220,7 +219,7 @@ Diagnostics, Lightweight, and Windows.
 - **Chimera Linux** — GNOME, Plasma, Base · also for ARM64
 - **Devuan** — Desktop Live, Net Install, Server, Minimal Live, Desktop (offline installer) · ARM64: Netboot Installer
 - **Gentoo** — Minimal Install CD, LiveGUI · ARM64: Minimal Install CD
-- **GNU Guix System** — Installer · also for ARM64
+- **GNU Guix System** — Installer
 - **NixOS** — Graphical Live Installer (GNOME), Minimal Console Edition · also for ARM64
 - **Slackware** — Install DVD (64-bit)
 - **Void Linux** — Base (glibc), Xfce (glibc), Base (musl), Xfce (musl) · also for ARM64
@@ -533,8 +532,7 @@ row. When it is refused, the row says so.
 You can always download the ISO in a browser from
 [Microsoft's page](https://www.microsoft.com/software-download/) and drop it on
 the VEIM window. It is recognised by its name and checked for updates like one
-VEIM has downloaded. While its release is the current one, **Verify** compares it
-with Microsoft's checksum.
+VEIM has downloaded.
 
 ## On the drive
 

@@ -27,6 +27,7 @@ from urllib.parse import quote, urlparse
 import requests
 
 from src.core import downloader
+from src.core.bt_library import library
 from src.core.downloader import (
     ABOUT_FIELDS, PROGRESS_INTERVAL_SECONDS, REPLACES, DownloadError, DownloadTask, TIMEOUTS,
     describe_failure, flush_to_drive, read_meta)
@@ -49,30 +50,6 @@ STEP_SECONDS = 0.25
 # that never delivers to be noticed before the others run out of work.
 AHEAD_BYTES = 128 * 1024 * 1024
 CLOSING_SECONDS = 10
-
-_import_lock = threading.Lock()
-_lt = None
-_import_failed = False
-
-
-def library():
-    """libtorrent, or None where it is not installed or does not load."""
-    global _lt, _import_failed
-    with _import_lock:
-        if _lt is None and not _import_failed:
-            try:
-                import libtorrent
-                if "disk_write_mode" not in libtorrent.default_settings():
-                    raise ImportError(f"libtorrent {libtorrent.__version__} is too old")
-                _lt = libtorrent
-            except Exception as e:      # a missing DLL is an OSError or ImportError
-                _import_failed = True
-                log.info(f"No BitTorrent downloads: {e}")
-        return _lt
-
-
-def available() -> bool:
-    return library() is not None
 
 
 class Answer(NamedTuple):
@@ -360,16 +337,20 @@ class TorrentTask(DownloadTask):
             status = handle.status()
             done = status.total_done
             now = time.monotonic()
-            if done > seen or status.download_payload_rate > 0:
+            if done > seen:             # not what comes again after a failed check
                 last_arrival = now
+            # Also without news: a piece can pass its check long after its last
+            # bytes were counted, and only that moves the window.
+            window.move()
             if done > seen:
-                window.move()
                 seen = self.downloaded_bytes = done
                 self._meter.update(done)
                 if now - self._last_report >= PROGRESS_INTERVAL_SECONDS or not told:
                     told = True
                     self._measure_or_show()
-            if done >= total:
+            # Not `done`: that counts what has arrived and not been checked.
+            if status.is_seeding:
+                done = total
                 break
             if done - flushed >= downloader.FLUSH_EVERY_BYTES:
                 self._flush_and_pace(handle, done - flushed)

@@ -9,6 +9,7 @@ drops does not matter, because the decompressor outlives it; after a pause or
 a restart the download starts over, and nothing unfinished is kept.
 """
 import bz2
+import contextlib
 import hashlib
 import io
 import lzma
@@ -106,6 +107,10 @@ class Unpacker:
 
 # -------------------------------------------------------------- what is there
 
+# An image says how large it is within that many bytes.
+STATED_WITHIN = 40 * 1024
+
+
 def image_size(start: bytes) -> int:
     """How large the image is that begins with `start`, as far as it says: by
     its partition table or, for an ISO, its volume descriptor. 0 if it does not.
@@ -126,6 +131,7 @@ class _Remote(io.RawIOBase):
 
     def __init__(self, task: "UnpackingTask"):
         self._task, self._at = task, 0
+        self.error = None           # zipfile makes a damaged archive of it
         with task._range(0, 0) as resp:
             span = task._content_range(resp)
         if not span or not span[1]:
@@ -149,10 +155,14 @@ class _Remote(io.RawIOBase):
         count = min(len(buffer), self.size - self._at)
         if count <= 0:
             return 0
-        with self._task._range(self._at, self._at + count - 1) as resp:
-            data = resp.content
-        if len(data) != count:
-            raise OSError("a range of another length")
+        try:
+            with self._task._range(self._at, self._at + count - 1) as resp:
+                data = resp.content
+            if len(data) != count:
+                raise OSError("a range of another length")
+        except OSError as e:        # requests' errors are among them
+            self.error = e
+            raise
         buffer[:count] = data
         self._at += count
         return count
@@ -211,17 +221,20 @@ class UnpackingTask(DownloadTask):
     def _find_member(self) -> Optional[Member]:
         """Where in the archive the image is, or None when the server sends
         whole files only."""
+        remote = None
         try:
             remote = _Remote(self)
             with zipfile.ZipFile(io.BufferedReader(remote, 64 * 1024)) as archive:
                 info = member_of(archive, self._wanted)
             with self._range(info.header_offset, info.header_offset + 29) as resp:
                 name, extra = struct.unpack("<HH", resp.content[26:30])
-        except requests.exceptions.RequestException:
-            raise
-        except zipfile.BadZipFile as e:
-            raise ArchiveError(DAMAGED) from e
-        except OSError as e:
+        except (OSError, zipfile.BadZipFile) as e:
+            cause = getattr(remote, "error", None) or e
+            if isinstance(cause, requests.exceptions.RequestException):
+                raise cause
+            if isinstance(cause, zipfile.BadZipFile):
+                raise ArchiveError(DAMAGED) from e
+            e = cause
             log.info(f"{self.url} is stored before it is unpacked: {e}")
             return None
         kind = {zipfile.ZIP_DEFLATED: "deflate", zipfile.ZIP_STORED: "stored"}.get(info.compress_type)
@@ -229,6 +242,37 @@ class UnpackingTask(DownloadTask):
             raise ArchiveError("The archive is packed in a way VEIM cannot unpack.")
         return Member(info.header_offset + 30 + name + extra, info.compress_size, info.file_size,
                       info.CRC, kind)
+
+    def _choose(self, archive: zipfile.ZipFile) -> zipfile.ZipInfo:
+        return member_of(archive, self._wanted)
+
+    @staticmethod
+    def _is_encoded(resp) -> bool:
+        """Never: some servers name the compression of a .gz itself here. What
+        comes is taken as it is."""
+        return False
+
+    def size(self) -> int:
+        """How much room the image needs, 0 when that cannot be learnt: its
+        archive says little about it. Not while the transfer runs."""
+        try:
+            if self.archive == "zip":
+                member = self._find_member()
+                return member.size if member else 0
+            unpacker, start = Unpacker(self.archive), b""
+            with contextlib.closing(self._request(0)) as resp:
+                resp.raise_for_status()
+                self._refuse_web_page(resp)
+                for chunk in self._body(resp):
+                    for block in unpacker.feed(chunk):
+                        start += block
+                        if len(start) >= STATED_WITHIN:
+                            return image_size(start)
+            return image_size(start)
+        except (requests.exceptions.RequestException, downloader.DownloadError,
+                *Unpacker.ERRORS) as e:
+            log.warning(f"Could not learn the size of the image in {self.url}: {e}")
+            return 0
 
     # ------------------------------------------------------ the transfer
 

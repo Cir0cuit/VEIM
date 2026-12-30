@@ -76,6 +76,7 @@ src/
 │   ├── downloader.py      resumable transfers and copies: space, checksums, archives,
 │   │                      writing out, partial files
 │   ├── torrent.py         images published by BitTorrent only, with libtorrent
+│   ├── bt_library.py      whether libtorrent is there
 │   ├── unpacking.py       compressed images, unpacked while they are downloaded
 │   ├── readback.py        reading an image back from the drive to verify it
 │   ├── inventory.py       what is on the drive, reconciled against the filesystem;

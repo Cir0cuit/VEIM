@@ -151,6 +151,8 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
         # to write, and those whose old ISO the user has said may go first.
         self._aside: Dict[str, int] = {}
         self._agreed: set = set()
+        # Downloads that start over when they fail: see UnpackingTask.
+        self._from_zero: set = set()
         # Downloads of a release that is on the drive already, because its file
         # is not right, and those the user lets replace a version kept or for
         # one that was skipped.

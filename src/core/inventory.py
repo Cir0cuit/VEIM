@@ -1723,6 +1723,9 @@ class InventoryManager:
         """
         if self._is_awaiting(item.filename):
             return ""
+        if not is_bootable(item.filename):
+            # FydeOS, as VEIM up to 1.5 downloaded it: still in its archive.
+            return f"Ventoy does not list {item.filename}. Download it again to get an image it does."
         try:
             size = os.path.getsize(os.path.join(self.managed_dir, item.filename))
         except FileNotFoundError:

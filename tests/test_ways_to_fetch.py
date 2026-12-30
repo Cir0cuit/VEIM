@@ -34,6 +34,7 @@ def look_up(installed, monkeypatch):  # noqa: F811
     library, started = installed.library, []
     monkeypatch.setattr(transfers, "probe_size", lambda url, session=None: 1000)
     monkeypatch.setattr(TorrentTask, "size", lambda self: 1000)
+    monkeypatch.setattr(UnpackingTask, "size", lambda self: 1000)
     for kind in (transfers.DownloadTask, TorrentTask, UnpackingTask):
         monkeypatch.setattr(kind, "start_async", lambda self, **kw: started.append(self))
 
@@ -69,6 +70,53 @@ def test_without_a_yes_nothing_is_fetched_and_it_is_asked_again(look_up, install
     assert not settings.get("bittorrent", False)
     assert look_up(torrent=True) is None
     assert len([q for q in asked if "BitTorrent" in q]) == 2
+
+
+def test_an_answer_that_cannot_be_saved_holds_all_the_same(look_up, asked, monkeypatch):  # noqa: F811
+    asked.answer = True
+    monkeypatch.setattr(settings, "set", lambda name, value: None)
+    assert look_up(torrent=True) is not None
+    assert len([q for q in asked if "BitTorrent" in q]) == 1
+
+
+def test_room_is_made_for_the_image_and_not_for_its_archive(look_up, installed, asked, monkeypatch):  # noqa: F811
+    old = os.path.join(installed.library.inventory_mgr.managed_dir, "archlinux-2026.09.01-x86_64.iso")
+    monkeypatch.setattr(transfers, "free_for_download", lambda d: 800)
+    monkeypatch.setattr(UnpackingTask, "try_out", lambda self: "")
+    # Not even without the old one.
+    monkeypatch.setattr(UnpackingTask, "size", lambda self: 5000)
+    assert look_up(archive="gz") is None
+    assert os.path.exists(old) and not [q for q in asked if "Delete" in q]
+    # In its place.
+    monkeypatch.setattr(UnpackingTask, "size", lambda self: 1500)
+    look_up(archive="gz")
+    question, = [q for q in asked if "Delete" in q]
+    assert "starts over" in question and "resumes" not in question
+
+
+def test_an_image_still_in_its_archive_is_to_be_downloaded_again(installed):  # noqa: F811
+    manager = installed.library.inventory_mgr
+    item = manager.items[ARCH]
+    assert manager.size_problem(item) == ""
+    item.filename = "FydeOS_for_PC_iris_v23.2-io.bin.zip"
+    assert "Ventoy does not list" in manager.size_problem(item)
+
+
+def test_a_download_called_off_while_it_waits_asks_for_no_address(look_up, installed):  # noqa: F811
+    calls = []
+
+    class Lock:
+        def __enter__(self):
+            installed.library._cancel_download(ARCH)
+
+        def __exit__(self, *error):
+            pass
+    real, transfers._resolving = transfers._resolving, Lock()
+    try:
+        assert look_up(url="", resolve=lambda: calls.append(1)) is None
+    finally:
+        transfers._resolving = real
+    assert calls == []
 
 
 def test_other_downloads_are_not_asked_about(look_up, asked):  # noqa: F811

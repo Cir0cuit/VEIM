@@ -102,8 +102,10 @@ class MakingRoom:
             f"The update needs {_gb(plan.needed)} and the drive has {_gb(max(plan.free, 0))} "
             f"free. Deleting {item.filename} ({_gb(plan.old_size)}) first would make room.\n\n"
             "If the download then fails or is cancelled, neither the old ISO nor the "
-            "new one will be on the drive. A failed download keeps its partial file "
-            "and resumes when started again; a cancelled one is discarded.",
+            "new one will be on the drive. " +
+            ("A failed download keeps its partial file and resumes when started again; "
+             "a cancelled one is discarded." if plan.resumes else
+             "This image comes compressed, so a failed download starts over."),
             "Delete Old ISO and Download")
 
     # -- the ones set aside ---------------------------------------------------

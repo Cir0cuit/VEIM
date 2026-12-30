@@ -45,6 +45,7 @@ class SpacePlan:
     free: int           # free bytes, less what other transfers will take
     old_path: str       # the ISO on the drive now
     old_size: int
+    resumes: bool = True    # whether a failed download can be gone on with
 
 
 class NoRoom(str):
@@ -295,7 +296,7 @@ class Transfers:
         then checks itself once it knows. A SpacePlan when it fits only with
         the ISO it replaces deleted first. A message when it fits either way not.
         """
-        size = (task.size() if isinstance(task, TorrentTask)
+        size = (task.size() if isinstance(task, (TorrentTask, UnpackingTask))
                 else probe_size(task.url, session=task.session))
         if size <= 0:
             return None
@@ -304,6 +305,7 @@ class Transfers:
         if too_large:
             return too_large
         already = os.path.getsize(task.part_path) if os.path.exists(task.part_path) else 0
+        (self._from_zero.discard if task.can_pause else self._from_zero.add)(ck)
         # What the UI thread then plans again with, and reserves.
         task.needed_bytes = size - already
         return self._plan_now(ck, task.needed_bytes)
@@ -318,7 +320,8 @@ class Transfers:
         old_path = os.path.join(self.inventory_mgr.managed_dir, item.filename) if item else ""
         old_size = os.path.getsize(old_path) if old_path and os.path.exists(old_path) else 0
         if old_size and needed <= free + old_size:
-            return SpacePlan(needed=needed, free=free, old_path=old_path, old_size=old_size)
+            return SpacePlan(needed=needed, free=free, old_path=old_path, old_size=old_size,
+                             resumes=ck not in self._from_zero)
         problem = (f"Not enough space on the drive: {_gb(needed)} needed, "
                    f"{_gb(max(free, 0))} free.")
         return NoRoom(problem) if old_size else problem
@@ -372,10 +375,10 @@ class Transfers:
                 self._report_setup_error(ck, token, problem)
                 return
             if info.resolve is not None:
-                if self._download_tokens.get(ck) is not token:
-                    return          # called off: nothing is asked for it
                 try:
                     with _resolving:
+                        if self._download_tokens.get(ck) is not token:
+                            return      # called off meanwhile: nothing is asked for it
                         info.url = info.resolve()
                 except ScrapeError as e:
                     log.warning(f"No address for {recipe.name}: {e.reason}")
@@ -520,11 +523,16 @@ class Transfers:
         else:
             self._on_space_slot(ck, token, task, plan)
 
+    _shares = False         # agreed to, also where that could not be saved
+
+    def _agreed_to_share(self) -> bool:
+        return self._shares or settings.get("bittorrent", False)
+
     def _ask_to_share(self, ck: str, token: object, task: DownloadTask) -> bool:
         """BitTorrent shows strangers the user's address and has them give
         parts of the image on, which is asked about before the first time.
         True when the transfer is not to go on for now."""
-        if not isinstance(task, TorrentTask) or settings.get("bittorrent", False):
+        if not isinstance(task, TorrentTask) or self._agreed_to_share():
             return False
         self._ask_in_turn(lambda: self._settle_sharing(ck, token, task))
         return True
@@ -533,9 +541,10 @@ class Transfers:
         if not self._may_start(ck, token, task):
             return
         # Another one may have asked while this waited for its turn.
-        yes = settings.get("bittorrent", False) or questions.ask_bittorrent(
+        yes = self._agreed_to_share() or questions.ask_bittorrent(
             self, task.about.get("display_name") or "This ISO")
         if yes:
+            self._shares = True
             settings.set("bittorrent", True)
         if self._may_start(ck, token, task):
             if yes:
