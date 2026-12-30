@@ -48,7 +48,7 @@ standard library modules they list in `STDLIB`, which the frozen build bundles
 (`packaging/veim.spec`): an installed VEIM holds nothing else.
 
 What a VEIM learnt after the first contract, it answers for in
-`recipe_base.can(feature)`: `"torrent"`, `"unpack"`, `"resolve"`. A recipe names
+`recipe_base.can(feature)`: `"torrent"`, `"unpack"`, `"resolve"`, `"esd"`. A recipe names
 the feature an edition needs in `NEEDS`, and a VEIM without it is not shown that
 edition, so `MIN_APP` can stay as it is.
 
@@ -78,6 +78,9 @@ src/
 │   ├── torrent.py         images published by BitTorrent only, with libtorrent
 │   ├── bt_library.py      whether libtorrent is there
 │   ├── unpacking.py       compressed images, unpacked while they are downloaded
+│   ├── windows_image.py   a Windows ISO made of the file Microsoft's media tool downloads
+│   ├── wim.py             wimlib, which reads that file
+│   ├── cab.py             small cabinet files, for the definitions
 │   ├── readback.py        reading an image back from the drive to verify it
 │   ├── inventory.py       what is on the drive, reconciled against the filesystem;
 │   │                      adoption, updates, everything that moves or deletes files
@@ -205,7 +208,8 @@ starts and lists no torrent-only images. The licences of what is bundled are in
 PySide6 decides the oldest macOS VEIM starts on; the spec takes it from there into
 the app, and the README states it.
 
-Everything starts from PyInstaller: `pyinstaller packaging/veim.spec` produces
+Everything starts from PyInstaller. `python packaging/wimlib.py` puts the library for
+Windows ISOs in `build/wimlib`, then `pyinstaller packaging/veim.spec` produces
 `dist/VEIM` (`dist/VEIM.app` on macOS), and the per-platform scripts under
 `packaging/` wrap that. Building
 locally needs [Inno Setup](https://jrsoftware.org/isdl.php) on Windows and

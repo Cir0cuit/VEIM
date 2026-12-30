@@ -1711,23 +1711,18 @@ def discard_partial(partial: Partial) -> str:
     return discard_files(partial.dest_path, infix=COPY_INFIX if partial.is_copy else "")
 
 
-class CopyTask(DownloadTask):
-    """Bring in an image that is already on this computer.
+class LocalFileTask(DownloadTask):
+    """Put an image on the drive that is on this computer, at `source_path`.
 
     It is flushed and put in place like a download. Reading the source again
     costs little, so an unfinished copy is not kept and nothing resumes. The
     copy is always read back and compared with what was read from the source.
-    A paused download of the same image gives way to it once it is there.
     """
     _resumes = False
     _infix = COPY_INFIX
     _disconnected = DISCONNECTED
     _verifying = "Verifying the copy"
-
-    def __init__(self, source_path: str, dest_path: str, about: Optional[dict] = None):
-        super().__init__("", dest_path, about=about)
-        self.source_path = source_path
-        self.overwrites = False
+    source_path = ""
 
     def _receive(self) -> None:
         name = os.path.basename(self.source_path)
@@ -1768,3 +1763,13 @@ class CopyTask(DownloadTask):
     def _mismatch(self, expected: str, actual: str) -> str:
         return ("The copy on the drive differs from the original, so it was discarded. "
                 "The drive may be damaged.")
+
+
+class CopyTask(LocalFileTask):
+    """Bring in an image of the user's. A paused download of the same image
+    gives way to it once it is there."""
+
+    def __init__(self, source_path: str, dest_path: str, about: Optional[dict] = None):
+        super().__init__("", dest_path, about=about)
+        self.source_path = source_path
+        self.overwrites = False

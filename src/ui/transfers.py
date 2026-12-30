@@ -22,6 +22,7 @@ from src.core.logger import log
 from src.core.recipe_base import DistroRecipe, ScrapeError, is_older
 from src.core.torrent import TorrentTask
 from src.core.unpacking import UnpackingTask
+from src.core.windows_image import EsdTask
 from src.ui import download_queue, questions, workers
 from src.ui.components import is_stalled, take_away
 from src.ui.distro_card import DistroCard
@@ -296,7 +297,7 @@ class Transfers:
         then checks itself once it knows. A SpacePlan when it fits only with
         the ISO it replaces deleted first. A message when it fits either way not.
         """
-        size = (task.size() if isinstance(task, (TorrentTask, UnpackingTask))
+        size = (task.size() if isinstance(task, (TorrentTask, UnpackingTask, EsdTask))
                 else probe_size(task.url, session=task.session))
         if size <= 0:
             return None
@@ -398,6 +399,7 @@ class Transfers:
                            dest_path=os.path.join(self.inventory_mgr.managed_dir, fname),
                            sha256=info.sha256, archive=info.archive, about=about)
             task = (TorrentTask(**details) if info.torrent
+                    else EsdTask(sha1=info.sha1, **details) if info.esd
                     else UnpackingTask(member=info.member, **details) if info.archive
                     else DownloadTask(**details))
             task._distro_meta = {**about, "filename": fname, "url": info.url,

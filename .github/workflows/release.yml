@@ -81,6 +81,12 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt pyinstaller -c packaging/constraints.txt
 
+      - name: Get wimlib
+        run: python packaging/wimlib.py
+        env:
+          # As old as Qt allows, not as new as the runner.
+          MACOSX_DEPLOYMENT_TARGET: "14.0"
+
       # PyInstaller bundles the libraries Qt's xcb plugin links against only
       # when it finds them on the build host; a missing one is skipped with a
       # warning and the AppImage then aborts on desktops that lack it too.

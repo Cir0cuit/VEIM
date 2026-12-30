@@ -105,8 +105,8 @@ ICON_URLS = {
     # Windows
     "windows11": "https://commons.wikimedia.org/wiki/Special:FilePath/Windows_logo_-_2021.svg",
     "windows10": "https://commons.wikimedia.org/wiki/Special:FilePath/Windows_logo_-_2012.svg",
-    "windows_eval": "https://commons.wikimedia.org/wiki/Special:FilePath/Windows_logo_-_2021.svg",
-    "windows_server_eval": "https://commons.wikimedia.org/wiki/Special:FilePath/Windows_logo_-_2021.svg",
+    "windows11_business": "https://commons.wikimedia.org/wiki/Special:FilePath/Windows_logo_-_2021.svg",
+    "windows10_business": "https://commons.wikimedia.org/wiki/Special:FilePath/Windows_logo_-_2012.svg",
 
     # Enterprise / virtualisation / high security
     "rocky": "https://commons.wikimedia.org/wiki/Special:FilePath/Rocky_Linux_logo.svg",

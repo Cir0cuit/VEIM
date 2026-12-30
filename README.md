@@ -15,7 +15,7 @@ USB drive, and keep every one of them up to date — all from one window.
 [![Latest release](https://img.shields.io/github/v/release/Cir0cuit/VEIM)](https://github.com/Cir0cuit/VEIM/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/Cir0cuit/VEIM/total)](https://github.com/Cir0cuit/VEIM/releases)
 
-[**Download**](https://github.com/Cir0cuit/VEIM/releases/latest) · 98 distributions and tools · 510 editions
+[**Download**](https://github.com/Cir0cuit/VEIM/releases/latest) · 98 distributions and tools · 578 editions
 
 Project page: https://cir0cuit.dev/veim
 
@@ -27,8 +27,8 @@ Project page: https://cir0cuit.dev/veim
 
 ## What VEIM does
 
-**Builds your drive.** Browse a catalog of 98 distributions and tools — 510
-editions between them, 122 for ARM64 — and download any of them straight onto the drive. No
+**Builds your drive.** Browse a catalog of 98 distributions and tools — 578
+editions between them, 166 for ARM64 — and download any of them straight onto the drive. No
 download pages, no mirror lists, no copying files around afterwards.
 
 **Keeps it current.** One click checks every ISO VEIM manages against the
@@ -123,7 +123,7 @@ That's the whole workflow. The rest of this page is detail.
 
 </div>
 
-98 distributions and tools, 510 editions, in eleven categories: Beginner
+98 distributions and tools, 578 editions, in eleven categories: Beginner
 Friendly, General Purpose, Rolling Release, Enthusiast, Gaming & Performance,
 Media & Retro Gaming, Security & Privacy, Server & Enterprise, Rescue &
 Diagnostics, Lightweight, and Windows.
@@ -146,9 +146,8 @@ Diagnostics, Lightweight, and Windows.
   and whether it fits on the drive.
 - **Download** starts right there and shows progress on the row, so you can
   keep browsing and start the next one.
-- **Windows** comes from Microsoft and nowhere else: Windows 11 and 10 in 15
-  languages, and the free, time-limited evaluation images of Windows 11
-  Enterprise and Windows Server. See
+- **Windows** comes from Microsoft and nowhere else: Windows 11 and 10, Home to
+  Enterprise, in 15 languages, for x86-64 and ARM64. See
   [Windows 11 and 10](#windows-11-and-10).
 - An edition that is already on the drive shows **Installed**; its updates
   come from its row in the library. One that is on the drive but not managed by
@@ -168,7 +167,7 @@ Diagnostics, Lightweight, and Windows.
 | **Server & Enterprise** | AlmaLinux OS, CentOS Stream, FreeBSD, IPFire, openEuler, openmediavault, OPNsense, Oracle Linux, Proxmox, Rocky Linux, Talos Linux, TrueNAS, Univention Corporate Server, XCP-ng |
 | **Rescue & Diagnostics** | Clonezilla, Finnix, Foxclone, FreeDOS, GParted Live, Grml, Hiren's BootCD PE, hrmpf, MemTest86 (PassMark), Memtest86+, netboot.xyz, Rescuezilla, ShredOS, Super GRUB2 Disk, SystemRescue, UEFI Shell |
 | **Lightweight** | Alpine Linux, antiX, BunsenLabs Linux, MiniOS, Puppy Linux, Q4OS, Slax, SparkyLinux, SparkyLinux Rolling, Tiny Core Linux |
-| **Windows** | Windows 10, Windows 11, Windows 11 Evaluation, Windows Server Evaluation |
+| **Windows** | Windows 10, Windows 10 Enterprise, Windows 11, Windows 11 Enterprise |
 
 <details>
 <summary>Every edition, by entry</summary>
@@ -299,10 +298,10 @@ Diagnostics, Lightweight, and Windows.
 
 **Windows**
 
-- **Windows 10** — English (United States), English (International), Chinese (Simplified), Dutch, French, German, Italian, Japanese, Korean, Polish, Portuguese (Brazil), Russian, Spanish, Turkish, Ukrainian
+- **Windows 10** — English (United States), English (International), Chinese (Simplified), Dutch, French, German, Italian, Japanese, Korean, Polish, Portuguese (Brazil), Russian, Spanish, Turkish, Ukrainian · also for ARM64
+- **Windows 10 Enterprise** — English (United States), English (International), Chinese (Simplified), Dutch, French, German, Italian, Japanese, Korean, Polish, Portuguese (Brazil), Russian, Spanish, Turkish, Ukrainian · also for ARM64
 - **Windows 11** — English (United States), English (International), Chinese (Simplified), Dutch, French, German, Italian, Japanese, Korean, Polish, Portuguese (Brazil), Russian, Spanish, Turkish, Ukrainian · also for ARM64
-- **Windows 11 Evaluation** — Enterprise Evaluation, Enterprise LTSC Evaluation, IoT Enterprise LTSC Evaluation · ARM64: IoT Enterprise LTSC Evaluation
-- **Windows Server Evaluation** — 2025 Evaluation, 2022 Evaluation, 2019 Evaluation
+- **Windows 11 Enterprise** — English (United States), English (International), Chinese (Simplified), Dutch, French, German, Italian, Japanese, Korean, Polish, Portuguese (Brazil), Russian, Spanish, Turkish, Ukrainian · also for ARM64
 
 </details>
 
@@ -523,16 +522,25 @@ release.
 
 ### Windows 11 and 10
 
-VEIM reads the current release and its SHA-256 from Microsoft's download page.
-The address of the image is another matter: Microsoft makes one up for whoever
-asks, and refuses for a day or more whoever asks too often. VEIM therefore asks
-only when you press **Download**, never for an update check, and never twice in a
-row. When it is refused, the row says so.
+| Entry | Editions in the ISO |
+|---|---|
+| **Windows 11**, **Windows 10** | Home, Pro, Education |
+| **Windows 11 Enterprise**, **Windows 10 Enterprise** | Enterprise, Education, Pro, for volume licences |
 
-You can always download the ISO in a browser from
-[Microsoft's page](https://www.microsoft.com/software-download/) and drop it on
-the VEIM window. It is recognised by its name and checked for updates like one
-VEIM has downloaded.
+Setup asks which edition to install. Activating it takes a licence for it, as
+always.
+
+VEIM makes the ISO out of the files that Microsoft's own Media Creation Tool
+downloads, and checks them against Microsoft's checksum. Those for Windows 11 are
+renewed every month with that month's updates, and then VEIM offers an update.
+
+That happens on your computer before the ISO goes onto the drive. It takes a few
+minutes, and for Windows 11 about 16 GB of free space for as long as it lasts. If you
+pause it or close VEIM, what has been downloaded stays for a week.
+
+A Windows ISO you downloaded from
+[Microsoft's page](https://www.microsoft.com/software-download/) can be dropped on
+the VEIM window. It is recognised by its name and kept up to date as well.
 
 ## On the drive
 
@@ -577,10 +585,11 @@ fully spoken for. Wait for them to finish, or cancel one. For an update that
 would fit only in the old ISO's place, VEIM offers to delete the old one
 first — read that dialog before accepting it.
 
-**"Microsoft's download check could not be reached."** Before Microsoft gives out
-an image, its page contacts `vlscppe.microsoft.com` and `ov-df.microsoft.com`.
-DNS filters and ad blockers often block these. Allow them, or download the ISO in
-a browser and [add it yourself](#windows-11-and-10).
+**Microsoft refuses the download, or its download check cannot be reached.** Run
+from source without [wimlib](https://wimlib.net/), VEIM asks Microsoft's download
+page for the finished ISO. Microsoft refuses whoever asks too often for a day or
+more, and needs `vlscppe.microsoft.com` and `ov-df.microsoft.com`, which DNS filters
+often block. Installing wimlib avoids both.
 
 **"Nobody who shares this ISO is sending it right now."** A download by
 BitTorrent found nobody to get it from, or your network does not allow BitTorrent.
@@ -664,6 +673,10 @@ source .venv/bin/activate        # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 python main.py
 ```
+
+Windows ISOs need the C library [wimlib](https://wimlib.net/). `python
+packaging/wimlib.py` puts it in place; on Linux and macOS it builds it, which takes a
+C compiler, `make` and `pkg-config`.
 
 A source checkout runs the definitions in its `definitions/` submodule rather
 than downloading them. `git submodule update --remote definitions` brings them

@@ -62,7 +62,14 @@ def definitions_stdlib():
         exec(handle.read(), namespace)
     return list(namespace["STDLIB"])
 
+# What makes Windows ISOs. packaging/wimlib.py puts it there; without it VEIM
+# lists none that need it, which its self-test calls a failure.
+WIMLIB = os.path.join(ROOT, "build", "wimlib")
+if not os.path.isdir(WIMLIB):
+    raise SystemExit("build/wimlib is missing: run `python packaging/wimlib.py` first")
+
 datas = [
+    (WIMLIB, "wimlib"),
     (BRANDING, os.path.join("src", "assets", "branding")),
     # The distribution logos and the dropdown chevron. Without the chevron the
     # stylesheet draws every QComboBox with no arrow; without the logos every
@@ -80,7 +87,7 @@ datas = [
 # Nothing in the app imports what only the definitions use.
 hiddenimports = [
     # Imported inside a function, by whoever first needs it.
-    "libtorrent",
+    "libtorrent", "pycdlib",
     "src.core.recipe_base", "src.core.logger", "requests.adapters", "urllib3.util.retry",
     *definitions_stdlib(),
 ]

@@ -9,7 +9,7 @@ definitions.API, and changing one is a change to that version.
 import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Callable, List, Optional
+from typing import Callable, Dict, List, Optional
 
 
 class ScrapeError(Exception):
@@ -42,6 +42,11 @@ class DownloadInfo:
     # Whether `url` is a .torrent file, for an image published in no other
     # way. Only for a VEIM that can("torrent").
     torrent: bool = False
+    # Whether `url` is a Windows .esd, of which VEIM makes the ISO. `sha256`
+    # or, where there is none, `sha1` is that of the .esd. Only for a VEIM that
+    # can("esd").
+    esd: bool = False
+    sha1: str = ""
     # For an image without a lasting address: returns one, or raises
     # ScrapeError with a reason that is shown as it is. Asking may be counted
     # against the user, so VEIM does it once, when a download begins, and
@@ -59,7 +64,33 @@ def can(feature: str) -> bool:
     if feature == "torrent":
         from src.core import bt_library
         return bt_library.available()
+    if feature == "esd":
+        from src.core import wim
+        return wim.can_make_iso()
     return feature in ("resolve", "unpack")
+
+
+def unpack_cab(data: bytes) -> Dict[str, bytes]:
+    """{name: content} of a small cabinet file. Raises ValueError. With
+    can("esd"), as is trusting()."""
+    from src.core import cab
+    try:
+        return cab.unpack(data)
+    except cab.BadCabinet as e:
+        raise ValueError(str(e)) from e
+
+
+def trusting(session, url: str, pem: str) -> None:
+    """Have `session` accept, for addresses that begin with `url`, certificates
+    signed by this authority only: some hosts have one of their own."""
+    import ssl
+    from requests.adapters import HTTPAdapter
+
+    class Adapter(HTTPAdapter):
+        def init_poolmanager(self, *args, **kwargs):
+            kwargs["ssl_context"] = ssl.create_default_context(cadata=pem)
+            return super().init_poolmanager(*args, **kwargs)
+    session.mount(url, Adapter())
 
 
 def clean_version(version: str) -> str:

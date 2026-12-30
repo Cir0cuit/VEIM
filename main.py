@@ -152,7 +152,7 @@ def self_test() -> bool:
     try:
         app = create_application()
         from PySide6.QtGui import QFontDatabase
-        from src.core import app_update, bt_library
+        from src.core import app_update, bt_library, wim
         from src.core.branding import FONT_FAMILY
         from src.core.drive import DriveDetector
         from src.core.icons import icon_manager
@@ -173,6 +173,8 @@ def self_test() -> bool:
         # does without it where it cannot be had.
         if paths.is_frozen() and not bt_library.available() and not old_macos():
             problems.append("BitTorrent support did not load")
+        if paths.is_frozen() and not wim.can_make_iso():
+            problems.append("wimlib did not load")
         if app.windowIcon().isNull():
             problems.append("the window icon did not load")
 
