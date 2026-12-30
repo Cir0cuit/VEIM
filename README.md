@@ -6,7 +6,7 @@
 
 **Ventoy Easy ISO Manager**
 
-Download Linux, BSD and rescue-tool ISOs straight onto your [Ventoy](https://www.ventoy.net/)
+Download Linux, BSD, Windows and rescue-tool ISOs straight onto your [Ventoy](https://www.ventoy.net/)
 USB drive, and keep every one of them up to date — all from one window.
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue.svg)
@@ -145,6 +145,10 @@ Security & Privacy, Server & Enterprise, Rescue & Diagnostics, and Lightweight.
   and whether it fits on the drive.
 - **Download** starts right there and shows progress on the row, so you can
   keep browsing and start the next one.
+- **Windows** comes from Microsoft and nowhere else: Windows 11 and 10 in 15
+  languages, and the free, time-limited evaluation images of Windows 11
+  Enterprise and Windows Server. See
+  [Windows 11 and 10](#windows-11-and-10).
 - An edition that is already on the drive shows **Installed**; its updates
   come from its row in the library. One that is on the drive but not managed by
   VEIM shows **Adopt**. The **On this drive** filter lists both.
@@ -358,8 +362,8 @@ On macOS, use Command instead of Ctrl.
 
 Drop image files on the VEIM window, or choose **Add File…** in the **⋯** menu.
 VEIM copies ISO, WIM, IMG, VHD(X), `.vtoy` and `.efi` files onto the drive. An ISO
-it recognises joins the list and is kept up to date; anything else, a Windows
-ISO for example, goes to the root of the drive, where Ventoy boots it. Your
+it recognises joins the list and is kept up to date; anything else goes to the
+root of the drive, where Ventoy boots it. Your
 original stays where it is, and nothing on the drive is overwritten.
 
 ### Already on the drive
@@ -467,8 +471,30 @@ release.
   pointed at its release (NixOS, Garuda), VEIM follows it to the versioned file
   and records that version. That is what stops a
   "latest" ISO quietly being two years old.
-- **Bootable as delivered.** Memtest86+ ships its image inside a `.zip`; VEIM
-  unpacks the ISO and drops the archive.
+- **Bootable as delivered.** Some projects publish their image compressed
+  (`.zip`, `.gz`, `.xz` or `.bz2`). VEIM unpacks it in memory while it arrives,
+  so the drive needs room for the image only. Such a download survives a lost
+  connection, but cannot be paused, and starts over after VEIM was closed.
+- **BitTorrent where there is no other way.** Kali Linux publishes its Live and
+  Everything images by BitTorrent only. VEIM asks before the first such
+  download: while it runs, others who share the image can see your IP address,
+  and VEIM passes parts of it on to them. That ends with the download. VEIM opens
+  no port for it. The finished image is checked against the project's SHA-256
+  like any other. On macOS this needs version 15 or newer.
+
+### Windows 11 and 10
+
+VEIM reads the current release and its SHA-256 from Microsoft's download page.
+The address of the image is another matter: Microsoft makes one up for whoever
+asks, and refuses for a day or more whoever asks too often. VEIM therefore asks
+only when you press **Download**, never for an update check, and never twice in a
+row. When it is refused, the row says so.
+
+You can always download the ISO in a browser from
+[Microsoft's page](https://www.microsoft.com/software-download/) and drop it on
+the VEIM window. It is recognised by its name and checked for updates like one
+VEIM has downloaded. While its release is the current one, **Verify** compares it
+with Microsoft's checksum.
 
 ## On the drive
 
@@ -512,6 +538,15 @@ already running still have to write, so a drive that looks half empty can be
 fully spoken for. Wait for them to finish, or cancel one. For an update that
 would fit only in the old ISO's place, VEIM offers to delete the old one
 first — read that dialog before accepting it.
+
+**"Microsoft's download check could not be reached."** Before Microsoft gives out
+an image, its page contacts `vlscppe.microsoft.com` and `ov-df.microsoft.com`.
+DNS filters and ad blockers often block these. Allow them, or download the ISO in
+a browser and [add it yourself](#windows-11-and-10).
+
+**"Nobody who shares this ISO is sending it right now."** A download by
+BitTorrent found nobody to get it from, or your network does not allow BitTorrent.
+What has arrived is kept; try again later, or on another network.
 
 **A download failed its checksum.** The file was deleted on purpose: what
 arrived did not match what the project published, and a corrupt ISO fails at

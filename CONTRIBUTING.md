@@ -47,6 +47,11 @@ changing it means a new `API` in both. The definitions may import only the
 standard library modules they list in `STDLIB`, which the frozen build bundles
 (`packaging/veim.spec`): an installed VEIM holds nothing else.
 
+What a VEIM learnt after the first contract, it answers for in
+`recipe_base.can(feature)`: `"torrent"`, `"unpack"`, `"resolve"`. A recipe names
+the feature an edition needs in `NEEDS`, and a VEIM without it is not shown that
+edition, so `MIN_APP` can stay as it is.
+
 A source checkout runs its own `definitions/` and downloads nothing, so an edit
 there is what runs. Run `python tools/readme_catalog.py --write` after moving
 the submodule forward: the README's catalog is generated from it.
@@ -70,6 +75,8 @@ src/
 │   ├── taskbar.py         progress on the Windows taskbar button
 │   ├── downloader.py      resumable transfers and copies: space, checksums, archives,
 │   │                      writing out, partial files
+│   ├── torrent.py         images published by BitTorrent only, with libtorrent
+│   ├── unpacking.py       compressed images, unpacked while they are downloaded
 │   ├── readback.py        reading an image back from the drive to verify it
 │   ├── inventory.py       what is on the drive, reconciled against the filesystem;
 │   │                      adoption, updates, everything that moves or deletes files
@@ -191,6 +198,9 @@ already wrote. Whichever way the tag arrives, the release ends up with two
 Windows files, two AppImages, two disk images and `SHA256SUMS.txt` attached.
 
 The versions a release is built with are pinned in `packaging/constraints.txt`.
+libtorrent's macOS wheels need a newer system than PySide6's; on an older one VEIM
+starts and lists no torrent-only images. The licences of what is bundled are in
+`packaging/licenses/`.
 PySide6 decides the oldest macOS VEIM starts on; the spec takes it from there into
 the app, and the README states it.
 
