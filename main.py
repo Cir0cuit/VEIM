@@ -13,6 +13,7 @@ up to date.
 import ctypes
 import logging
 import os
+import platform
 import shutil
 import sys
 import tempfile
@@ -124,6 +125,11 @@ def report_error() -> None:
         show_error("VEIM could not start.")
 
 
+def old_macos() -> bool:
+    """Whether this is a macOS the bundled libtorrent does not start on."""
+    return sys.platform == "darwin" and int(platform.mac_ver()[0].split(".")[0] or 0) < 15
+
+
 def self_test() -> bool:
     """Whether this build can do what every start needs.
 
@@ -146,7 +152,7 @@ def self_test() -> bool:
     try:
         app = create_application()
         from PySide6.QtGui import QFontDatabase
-        from src.core import app_update
+        from src.core import app_update, torrent
         from src.core.branding import FONT_FAMILY
         from src.core.drive import DriveDetector
         from src.core.icons import icon_manager
@@ -163,6 +169,10 @@ def self_test() -> bool:
                 problems.append(f"no logo for {recipe.name}")
         if FONT_FAMILY not in QFontDatabase.families():
             problems.append(f"the typeface {FONT_FAMILY} did not load")
+        # Left out by a build without a word, and then missed by nobody: VEIM
+        # does without it where it cannot be had.
+        if paths.is_frozen() and not torrent.available() and not old_macos():
+            problems.append("BitTorrent support did not load")
         if app.windowIcon().isNull():
             problems.append("the window icon did not load")
 

@@ -279,9 +279,9 @@ class DistroCard(Row):
         self._waiting = True
         self._render()
 
-    def begin_transfer(self):
+    def begin_transfer(self, can_pause: bool = True):
         """The release is known, and is being fetched."""
-        self._can_pause = True
+        self._can_pause = can_pause
         self._render()
 
     def pause(self, text: str, percent: int):

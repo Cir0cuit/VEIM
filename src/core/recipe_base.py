@@ -9,7 +9,7 @@ definitions.API, and changing one is a change to that version.
 import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import List
+from typing import Callable, List, Optional
 
 
 class ScrapeError(Exception):
@@ -33,11 +33,34 @@ class DownloadInfo:
     sha256: str = ""
     filename: str = ""
     # "zip" when upstream publishes the ISO only inside an archive, which
-    # the downloader unpacks - Ventoy cannot boot a .zip.
+    # the downloader unpacks - Ventoy cannot boot a .zip. "gz", "xz" and "bz2"
+    # only for a VEIM that can("unpack"). `sha256` is the archive's then.
     archive: str = ""
+    # The image's name in a zip that holds several, as a regular expression.
+    # Only for a VEIM that can("unpack").
+    member: str = ""
+    # Whether `url` is a .torrent file, for an image published in no other
+    # way. Only for a VEIM that can("torrent").
+    torrent: bool = False
+    # For an image without a lasting address: returns one, or raises
+    # ScrapeError with a reason that is shown as it is. Asking may be counted
+    # against the user, so VEIM does it once, when a download begins, and
+    # leaves `url` empty until then. Only for a VEIM that can("resolve").
+    resolve: Optional[Callable[[], str]] = None
 
     def __post_init__(self):
         self.version = clean_version(self.version)
+
+
+def can(feature: str) -> bool:
+    """Whether this VEIM can do something definitions may only then make use
+    of. They ask before they list an edition that needs it; a VEIM that has no
+    such function can do none of it."""
+    if feature == "torrent":
+        from src.core import torrent
+        return torrent.available()
+    return feature in ("resolve", "unpack")
+
 
 def clean_version(version: str) -> str:
     """Normalise a scraped version string for display.

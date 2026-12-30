@@ -72,6 +72,12 @@ ICON_URLS = {
     # this particular file. 500px is the largest pre-rendered width.
     "slackware": "https://upload.wikimedia.org/wikipedia/commons/thumb/3/34/Slackware_logo.svg/500px-Slackware_logo.svg.png",
 
+    # Windows
+    "windows11": "https://commons.wikimedia.org/wiki/Special:FilePath/Windows_logo_-_2021.svg",
+    "windows10": "https://commons.wikimedia.org/wiki/Special:FilePath/Windows_logo_-_2012.svg",
+    "windows_eval": "https://commons.wikimedia.org/wiki/Special:FilePath/Windows_logo_-_2021.svg",
+    "windows_server_eval": "https://commons.wikimedia.org/wiki/Special:FilePath/Windows_logo_-_2021.svg",
+
     # Enterprise / virtualisation / high security
     "rocky": "https://commons.wikimedia.org/wiki/Special:FilePath/Rocky_Linux_logo.svg",
     "proxmox": "https://raw.githubusercontent.com/walkxcode/dashboard-icons/main/svg/proxmox.svg",

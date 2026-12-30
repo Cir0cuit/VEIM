@@ -314,7 +314,7 @@ class Workspace(QWidget):
         library, copies = self.library, len(self.library.running_copies())
         return questions.ask_leave(self, running - copies, copies,
                                    len(library.active_tasks) - running,
-                                   library.without_old_iso(), yes)
+                                   library.without_old_iso(), yes, library.from_scratch())
 
     def _change_drive(self):
         if self.leave("Stop and Change Drive"):

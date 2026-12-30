@@ -6,6 +6,7 @@ thread, which is the only one that knows what the user has said meanwhile.
 """
 import contextlib
 import os
+import threading
 from dataclasses import dataclass
 from typing import Callable, List, Optional, Set, Tuple, Union
 
@@ -18,6 +19,8 @@ from src.core.definitions import registry
 from src.core.inventory import MANAGED_DIRNAME
 from src.core.logger import log
 from src.core.recipe_base import DistroRecipe, ScrapeError, is_older
+from src.core.torrent import TorrentTask
+from src.core.unpacking import UnpackingTask
 from src.ui import download_queue, questions, workers
 from src.ui.components import is_stalled, take_away
 from src.ui.distro_card import DistroCard
@@ -27,6 +30,9 @@ from src.ui.editions import catalog_name, offered
 from src.ui.explain import explain_lookup
 from src.ui.library_summary import landed
 from src.ui.unfinished import Failure
+
+# Whoever gives addresses out one at a time is asked one at a time.
+_resolving = threading.Lock()
 
 ASIDE_TEXT = "Waiting for the others, needs the space of the old ISO"
 
@@ -288,7 +294,8 @@ class Transfers:
         then checks itself once it knows. A SpacePlan when it fits only with
         the ISO it replaces deleted first. A message when it fits either way not.
         """
-        size = probe_size(task.url, session=task.session)
+        size = (task.size() if isinstance(task, TorrentTask)
+                else probe_size(task.url, session=task.session))
         if size <= 0:
             return None
         # Before any talk of making room: none would help.
@@ -359,13 +366,23 @@ class Transfers:
             self._report_setup_error(ck, token, explain_lookup(e))
             return
         try:
-            if not info.url:
-                self._report_setup_error(ck, token,
-                                         f"Could not resolve download URL for {recipe.name}")
-                return
             problem = self._not_newer(ck, info.version)
             if problem:
                 self._report_setup_error(ck, token, problem)
+                return
+            if info.resolve is not None:
+                if self._download_tokens.get(ck) is not token:
+                    return          # called off: nothing is asked for it
+                try:
+                    with _resolving:
+                        info.url = info.resolve()
+                except ScrapeError as e:
+                    log.warning(f"No address for {recipe.name}: {e.reason}")
+                    self._report_setup_error(ck, token, str(e.reason))
+                    return
+            if not info.url:
+                self._report_setup_error(ck, token,
+                                         f"Could not resolve download URL for {recipe.name}")
                 return
 
             fname = info.filename or f"{recipe.key}_{flavor_id}.iso"
@@ -373,9 +390,12 @@ class Transfers:
                      "version": info.version}
             # Pass the published checksum through so the finished file is
             # verified before it is promoted to a bootable .iso.
-            task = DownloadTask(url=info.url,
-                                dest_path=os.path.join(self.inventory_mgr.managed_dir, fname),
-                                sha256=info.sha256, archive=info.archive, about=about)
+            details = dict(url=info.url,
+                           dest_path=os.path.join(self.inventory_mgr.managed_dir, fname),
+                           sha256=info.sha256, archive=info.archive, about=about)
+            task = (TorrentTask(**details) if info.torrent
+                    else UnpackingTask(member=info.member, **details) if info.archive
+                    else DownloadTask(**details))
             task._distro_meta = {**about, "filename": fname, "url": info.url,
                                  "sha256": info.sha256}
             plan = self._space_plan(ck, task)
@@ -436,7 +456,7 @@ class Transfers:
             return
         card = self._add_download_card(recipe, flavor_id, ck)
         if self.active_tasks[ck] is not None:
-            card.begin_transfer()
+            card.begin_transfer(self.active_tasks[ck].can_pause)
         elif ck in self._aside:
             self._show_waiting(ck, ASIDE_TEXT)
         self._show_turns()
@@ -512,7 +532,7 @@ class Transfers:
         self._threads[task] = task.about[REPLACES] = self._replaces.get(ck, "")
         row = self._row_of(ck)
         if row is not None:
-            row.begin_transfer()
+            row.begin_transfer(task.can_pause)
 
         def _completed(success: bool, msg: str):
             with self._ends:

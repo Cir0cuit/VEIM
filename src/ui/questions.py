@@ -30,9 +30,10 @@ def ask(parent: QWidget, title: str, text: str, detail: str, yes: str, no: str =
 
 
 def ask_leave(parent: QWidget, downloads: int, copies: int, waiting: int, without_old: List[str],
-              yes: str) -> bool:
+              yes: str, from_scratch: int = 0) -> bool:
     """Whether to give up the drive with this many running, and `waiting` more in
-    line. `without_old` are those whose old ISO is deleted already."""
+    line. `without_old` are those whose old ISO is deleted already. Of the
+    downloads `from_scratch` cannot be gone on with."""
     many = [f"{n} {what if n == 1 else plural}" for n, what, plural in
             ((downloads, "download", "downloads"), (copies, "copy", "copies")) if n]
     text = f"{' and '.join(many)} {'is' if downloads + copies == 1 else 'are'} running."
@@ -47,6 +48,12 @@ def ask_leave(parent: QWidget, downloads: int, copies: int, waiting: int, withou
                   if downloads else "")
         detail += (f"What has been copied so far is discarded; the original"
                    f"{'s stay' if copies > 1 else ' stays'} where {'they are' if copies > 1 else 'it is'}.")
+    if downloads and from_scratch == downloads:
+        detail = detail.replace("resumes from where it stopped", "starts over").replace(
+            "resume from where they stopped", "start over")
+    elif from_scratch:
+        detail += (f" {from_scratch} of them {'starts' if from_scratch == 1 else 'start'} over: "
+                   "a compressed image cannot be resumed.")
     if waiting:
         detail += f" {waiting} more {'is' if waiting == 1 else 'are'} waiting and will not start."
     if without_old:

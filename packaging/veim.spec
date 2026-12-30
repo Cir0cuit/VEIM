@@ -71,12 +71,16 @@ datas = [
      os.path.join("src", "assets", "icons")),
     (os.path.join(ROOT, "src", "assets", "fonts"),
      os.path.join("src", "assets", "fonts")),
+    # The licences of what is bundled and asks to be named in it.
+    (os.path.join(SPECPATH, "licenses"), "licenses"),
     *definitions_files(),
     (definitions_version_file(), "definitions"),
 ]
 
 # Nothing in the app imports what only the definitions use.
 hiddenimports = [
+    # Imported inside a function, by whoever first needs it.
+    "libtorrent",
     "src.core.recipe_base", "src.core.logger", "requests.adapters", "urllib3.util.retry",
     *definitions_stdlib(),
 ]

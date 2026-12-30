@@ -792,6 +792,11 @@ class DownloadTask:
     # ----------------------------------------------------------- control
 
     @property
+    def can_pause(self) -> bool:
+        """Whether stopping keeps what has arrived."""
+        return self._resumes
+
+    @property
     def halted(self) -> bool:
         return self.is_cancelled or self.is_stopped
 

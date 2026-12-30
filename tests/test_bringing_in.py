@@ -19,7 +19,7 @@ from tests.open_drive import (  # noqa: F401 - fixtures
 
 FEDORA_ISO = "Fedora-Workstation-Live-44-1.7.x86_64.iso"
 FEDORA = "fedora::workstation"
-WINDOWS_ISO = "Win11_25H2_English_x64.iso"
+WINDOWS_ISO = "Win7_Pro_SP1_English_x64.iso"
 
 
 IMAGE = b"\0" * 32769 + b"CD001" + b"image " * 5000

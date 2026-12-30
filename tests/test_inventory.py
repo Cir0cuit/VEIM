@@ -185,7 +185,7 @@ def test_customised_iso_is_never_a_candidate(drive_root, make_iso):
     image as the official release, with the version "Live" - so it was always
     offered an update, and taking it overwrote the customisation."""
     make_iso("clonezilla-live-galaxybook-20260808.iso")
-    make_iso("Win11_25H2_English_x64.iso")
+    make_iso("Win7_Pro_SP1_English_x64.iso")
     make_iso("netboot.xyz.iso")             # official, but names no version
 
     inv = InventoryManager(drive_root)
@@ -238,7 +238,7 @@ def test_inventory_from_an_older_version_is_cleaned_up_on_load(drive_root, make_
     records = {
         "clonezilla::alternative": record("clonezilla", "alternative", "Live",
                                           "clonezilla-live-galaxybook-20260808.iso"),
-        "custom::default": record("custom", "default", "Manual", "Win11_25H2_English_x64.iso"),
+        "custom::default": record("custom", "default", "Manual", "Win7_Pro_SP1_English_x64.iso"),
         "zorin::core": record("zorin", "core", "Latest", "Zorin-OS-18-Core-64-bit-r3.iso"),
         # Downloaded by VEIM: kept whatever it is called.
         "netboot::standard": record("netboot", "standard", "3.0.3", "netboot.xyz.iso",
@@ -380,7 +380,7 @@ def test_unmanaged_images_lists_what_ventoy_boots_and_veim_does_not_track(drive_
                       url="https://example.invalid/a.iso")
     _put(managed_dir, "debian-13.4.0-amd64-netinst.iso", 30)
     _put(drive_root, "tools/shellx64.efi", 20)
-    _put(drive_root, "Win11_25H2_English_x64.iso")
+    _put(drive_root, "Win7_Pro_SP1_English_x64.iso")
     _put(managed_dir, "old/" + tracked)            # same name, different file: untracked
     _put(drive_root, "deep/er/clonezilla-live-20260705-resolute-amd64.iso")
     _put(drive_root, "ignored/.ventoyignore")
@@ -393,7 +393,7 @@ def test_unmanaged_images_lists_what_ventoy_boots_and_veim_does_not_track(drive_
     assert sorted(images) == [
         "/Managed_ISOs/debian-13.4.0-amd64-netinst.iso",
         "/Managed_ISOs/old/" + tracked,
-        "/Win11_25H2_English_x64.iso",
+        "/Win7_Pro_SP1_English_x64.iso",
         "/deep/er/clonezilla-live-20260705-resolute-amd64.iso",
         "/tools/shellx64.efi",
     ]

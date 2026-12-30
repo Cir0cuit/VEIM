@@ -303,7 +303,7 @@ def found(open_workspace, tmp_path):
     leave_part(managed, TAILS_ISO, 630, 1000, key="tails", flavor_id="standard",
                display_name="Tails", version="7.1")
     leave_part(managed, "debian-13.1.0-amd64-netinst.iso")      # by an older VEIM
-    leave_part(managed, "Win11_25H2_English_x64.iso")
+    leave_part(managed, "Win7_Pro_SP1_English_x64.iso")
     leave_part(managed, "mine-just-now.iso", age=5)             # a browser at work
     return open_workspace()
 
@@ -311,15 +311,15 @@ def found(open_workspace, tmp_path):
 def test_interrupted_downloads_are_listed(found):
     rows = shown(found)
     assert set(rows) == {TAILS_ISO + ".part", "debian-13.1.0-amd64-netinst.iso.part",
-                         "Win11_25H2_English_x64.iso.part"}
+                         "Win7_Pro_SP1_English_x64.iso.part"}
     tails = rows[TAILS_ISO + ".part"]
     assert tails.meta.text() == "Interrupted at 63%  ·  0 of 0 MB  ·  Version 7.1"
     assert tails.progress.value() == 63 and tails.btn_resume.isVisible()
     debian = rows["debian-13.1.0-amd64-netinst.iso.part"]
     assert debian.title.fullText().startswith("Debian") and debian.btn_resume.isVisible()
     assert debian.meta.text() == "Interrupted  ·  0 MB" and debian.progress.isHidden()
-    unknown = rows["Win11_25H2_English_x64.iso.part"]
-    assert unknown.title.fullText() == "Win11_25H2_English_x64.iso"
+    unknown = rows["Win7_Pro_SP1_English_x64.iso.part"]
+    assert unknown.title.fullText() == "Win7_Pro_SP1_English_x64.iso"
     assert unknown.btn_resume.isHidden() and unknown.btn_discard.isVisible()
     assert found.library.lbl_downloads.isVisible() and found.library.empty_container.isHidden()
 

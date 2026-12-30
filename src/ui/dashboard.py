@@ -558,6 +558,11 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
             limit = CANCEL_SECONDS if task.is_cancelled and not hurry else STOP_SECONDS
             task.done.wait(max(0.0, started + limit - time.monotonic()))
 
+    def from_scratch(self) -> int:
+        """How many of the running downloads would start over."""
+        return sum(1 for task in self.active_tasks.values()
+                   if task is not None and not self.is_copy(task) and not task.can_pause)
+
     def without_old_iso(self) -> List[str]:
         """The running updates that have deleted the ISO they replace."""
         items = self.inventory_mgr.items
