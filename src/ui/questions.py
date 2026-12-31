@@ -7,7 +7,9 @@ from typing import List, Tuple
 
 from PySide6.QtWidgets import QMessageBox, QWidget
 
+from src.core.cautions import Caution
 from src.core.inventory import InventoryItem, Tidied
+from src.core.ventoy_config import ERASES_MARK
 
 
 def ask(parent: QWidget, title: str, text: str, detail: str, yes: str, no: str = "",
@@ -70,6 +72,29 @@ def ask_bittorrent(parent: QWidget, name: str) -> bool:
                "others who share it can see your IP address, and VEIM passes parts of it on to "
                "them. That ends with the download. Some networks do not allow BitTorrent.\n\n"
                "VEIM asks this once.", "Download", icon=QMessageBox.Icon.Question)
+
+
+def tell_caution(parent: QWidget, name: str, caution: Caution):
+    box = QMessageBox(parent)
+    box.setIcon(QMessageBox.Icon.Critical if caution.erases else QMessageBox.Icon.Warning)
+    box.setWindowTitle("Automated installer" if caution.erases else "Before you start it")
+    box.setText(name)
+    box.setInformativeText(caution.text)
+    box.exec()
+
+
+def ask_erasing(parent: QWidget, cautions: List[Tuple[str, Caution]]) -> bool:
+    """Whether to download these automated installers, given as (name, caution)."""
+    one = len(cautions) == 1
+    return ask(
+        parent, "Automated installer" if one else "Automated installers",
+        f"{cautions[0][0]} can erase a whole disk." if one
+        else f"{len(cautions)} of these can erase a whole disk.",
+        "\n\n".join(c.text if one else f"{name}: {c.text}" for name, c in cautions)
+        + f"\n\nDownloading changes nothing on your disks; starting {'it' if one else 'one'} from "
+          f"the drive can. In Ventoy's menu {'its name begins' if one else 'their names begin'} "
+          f"with {ERASES_MARK}.",
+        "Download", icon=QMessageBox.Icon.Critical)
 
 
 def in_full(lines: List[str], shown: int = 12) -> str:

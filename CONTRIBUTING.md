@@ -52,6 +52,12 @@ What a VEIM learnt after the first contract, it answers for in
 the feature an edition needs in `NEEDS`, and a VEIM without it is not shown that
 edition, so `MIN_APP` can stay as it is.
 
+What to know before starting an image that can erase a disk is in the
+definitions too (`cautions.py`): `registry.warning(key, edition)` answers with a
+level and a text, or None. `src/core/cautions.py` reads it. `"erases"`, for
+automated installers, gets a red icon in the catalog, a question before the
+download and a mark in Ventoy's menu; anything else gets a yellow icon.
+
 A source checkout runs its own `definitions/` and downloads nothing, so an edit
 there is what runs. Run `python tools/readme_catalog.py --write` after moving
 the submodule forward: the README's catalog is generated from it.
@@ -86,6 +92,7 @@ src/
 │   │                      adoption, updates, everything that moves or deletes files
 │   ├── ventoy_config.py   ventoy.json: menu names, and entries that follow their file
 │   ├── iso_list.py        a saved list of editions
+│   ├── cautions.py        images that can erase a disk
 │   ├── recipe_base.py     the contract with the definitions: DistroRecipe,
 │   │                      DownloadInfo, FlavorInfo, ScrapeError, IsoIdentity,
 │   │                      version_key, is_older

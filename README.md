@@ -15,7 +15,7 @@ USB drive, and keep every one of them up to date — all from one window.
 [![Latest release](https://img.shields.io/github/v/release/Cir0cuit/VEIM)](https://github.com/Cir0cuit/VEIM/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/Cir0cuit/VEIM/total)](https://github.com/Cir0cuit/VEIM/releases)
 
-[**Download**](https://github.com/Cir0cuit/VEIM/releases/latest) · 100 distributions and tools · 582 editions
+[**Download**](https://github.com/Cir0cuit/VEIM/releases/latest) · 100 distributions and tools · 580 editions
 
 Project page: https://cir0cuit.dev/veim
 
@@ -27,8 +27,8 @@ Project page: https://cir0cuit.dev/veim
 
 ## What VEIM does
 
-**Builds your drive.** Browse a catalog of 100 distributions and tools — 582
-editions between them, 166 for ARM64 — and download any of them straight onto the drive. No
+**Builds your drive.** Browse a catalog of 100 distributions and tools — 580
+editions between them, 165 for ARM64 — and download any of them straight onto the drive. No
 download pages, no mirror lists, no copying files around afterwards.
 
 **Keeps it current.** One click checks every ISO VEIM manages against the
@@ -123,7 +123,7 @@ That's the whole workflow. The rest of this page is detail.
 
 </div>
 
-100 distributions and tools, 582 editions, in eleven categories: Beginner
+100 distributions and tools, 580 editions, in eleven categories: Beginner
 Friendly, General Purpose, Rolling Release, Enthusiast, Gaming & Performance,
 Media & Retro Gaming, Security & Privacy, Server & Enterprise, Rescue &
 Diagnostics, Lightweight, and Windows.
@@ -135,6 +135,11 @@ Diagnostics, Lightweight, and Windows.
   ARM64 image is marked **(ARM64)** in the library and in the boot menu; it
   needs an ARM64 computer with UEFI firmware, which most single-board computers
   and Macs do not have.
+- **Warnings.** Some images can erase a disk with little or no confirmation.
+  A red triangle marks automated installers: VEIM asks before it downloads one,
+  and its name in Ventoy's menu begins with `[AUTO INSTALLER - ERASES DISK]`. A
+  yellow triangle marks a dangerous option that is easy to choose by mistake.
+  Point at a triangle, or click it, to read what the image does.
 - **Search** matches names, descriptions and edition names, in any order:
   `fedora kde`, `mint xfce`, `net install`. A row found by an edition's name has
   that edition selected. When only the other catalog has a match, it says so.
@@ -190,7 +195,7 @@ Diagnostics, Lightweight, and Windows.
 
 - **Debian** — Net Install, Live GNOME, Live KDE Plasma, Live Xfce, Live Cinnamon, Live MATE, Live LXQt, Live LXDE, Live Standard (Console), DVD-1 (offline installer), Debian Edu netinst, Live Debian Junior · ARM64: Net Install, DVD-1 (offline installer)
 - **deepin** — Desktop · also for ARM64
-- **Fedora** — Workstation (GNOME), KDE Plasma Desktop, Server (DVD), Server (Net Install), IoT, Everything (Net Install), IoT Simplified Provisioner, CoreOS · also for ARM64
+- **Fedora** — Workstation (GNOME), KDE Plasma Desktop, Server (DVD), Server (Net Install), IoT, Everything (Net Install), CoreOS · also for ARM64
 - **Fedora Atomic Desktops** — Silverblue (GNOME), Kinoite (KDE Plasma), Sway Atomic, Budgie Atomic, COSMIC Atomic · ARM64: Silverblue (GNOME), Kinoite (KDE Plasma), COSMIC Atomic
 - **Fedora Labs** — Astronomy, Design Suite, Games, Jam, Python Classroom, Robotics Suite, Scientific, Security Lab · ARM64: Python Classroom, Scientific
 - **Fedora Spins** — Xfce, Cinnamon, Budgie, COSMIC, MATE-Compiz, LXQt, LXDE, i3, Sway, Miracle, KDE Plasma Mobile, Sugar on a Stick · ARM64: Xfce, COSMIC, LXQt, i3, Miracle, KDE Plasma Mobile, Sugar on a Stick

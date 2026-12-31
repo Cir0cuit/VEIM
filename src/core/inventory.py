@@ -6,6 +6,7 @@ import time
 from dataclasses import asdict, dataclass, replace
 from typing import Callable, Dict, List, Optional, Any, Set, Tuple
 from src.core import definitions
+from src.core.cautions import caution_for
 from src.core.definitions import identify
 from src.core.recipe_base import IsoIdentity, version_key
 from src.core.logger import log
@@ -710,7 +711,9 @@ class InventoryManager:
 
     def _name_in_menu(self) -> str:
         """Give every record its menu name. "" or why that did not work."""
-        problem = self.ventoy_config.sync_aliases([i.to_dict() for i in self.items.values()])
+        problem = self.ventoy_config.sync_aliases([
+            {**i.to_dict(), "erases": bool(c := caution_for(i.key, i.flavor_id)) and c.erases}
+            for i in self.items.values()])
         self._names_due = bool(problem)
         return problem
 

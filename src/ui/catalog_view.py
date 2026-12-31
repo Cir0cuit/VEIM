@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtCore import QObject, Qt, Signal
 
+from src.core.cautions import caution_for
 from src.core.downloader import DownloadTask, probe_size
 from src.core.torrent import TorrentTask
 from src.core.unpacking import UnpackingTask
@@ -23,8 +24,9 @@ from src.core.windows_image import EsdTask
 from src.core.logger import log
 from src.core.recipe_base import X86_64, DistroRecipe, FlavorInfo
 from src.core.definitions import registry
+from src.ui import questions
 from src.ui.components import (
-    Row, FlowLayout, FlavorCombo, StatusLine, SteadyFocus, make_button, EmptyState, restyle,
+    CautionButton, Row, FlowLayout, FlavorCombo, StatusLine, SteadyFocus, make_button, EmptyState, restyle,
     set_button_kind, show_progress, with_key)
 from src.ui.editions import ARCH_MACHINES, ARCH_NAMES, ARCH_STYLES, ARCH_WORDS, catalog_name, default_arch, for_arch
 from src.ui.explain import explain_lookup
@@ -179,6 +181,10 @@ class CatalogRow(Row):
             self.add_action(self.combo)
             self.combo.setHidden(len(self.flavors) < 2)
 
+        self.caution = CautionButton(self._tell_caution)
+        self.add_action(self.caution)
+        self.caution.hide()
+
         # What you already have should stand out in a long list.
         self.badge = QLabel("Installed")
         self.badge.setObjectName("installedBadge")
@@ -286,6 +292,7 @@ class CatalogRow(Row):
 
     def _render(self):
         flavor = self.current_flavor()
+        self.caution.show_for(caution_for(self.recipe.key, flavor))
 
         if flavor in self._downloading:
             task = self._downloading[flavor]
@@ -477,8 +484,17 @@ class CatalogRow(Row):
 
     def _install(self):
         """Download the edition shown."""
+        caution = caution_for(self.recipe.key, self.current_flavor())
+        if caution and caution.erases and not questions.ask_erasing(
+                self, [(self.subject(), caution)]):
+            return
         self._keep_edition()
         self.on_install(self.recipe, self.current_flavor())
+
+    def _tell_caution(self):
+        caution = caution_for(self.recipe.key, self.current_flavor())
+        if caution:
+            questions.tell_caution(self, self.subject(), caution)
 
     def _keep_edition(self):
         """Go back to this edition when the search ends: its progress, and the

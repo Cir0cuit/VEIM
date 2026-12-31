@@ -43,11 +43,17 @@ _PLUGIN_NAMES = {
 }
 
 
+# In front of the names of automated installers. Not a folder of their own:
+# Ventoy's menu is one flat list unless it is told otherwise.
+ERASES_MARK = "[AUTO INSTALLER - ERASES DISK]"
+
+
 def menu_name(item: Dict[str, Any]) -> str:
     """The boot-menu name of a tracked ISO: "Linux Mint Cinnamon 22.3"."""
     name = item.get("display_name") or item.get("filename", "")
     version = item.get("version", "")
-    return f"{name} {version}" if version and version != "Unknown" else name
+    name = f"{name} {version}" if version and version != "Unknown" else name
+    return f"{ERASES_MARK} {name}" if item.get("erases") else name
 
 
 def is_bootable(name: str) -> bool:
@@ -452,7 +458,7 @@ class VentoyConfig:
         """Name every tracked ISO in the boot menu, and leave the rest alone.
 
         managed_items: inventory records, with 'filename', 'display_name' and
-        'version'. A tracked ISO is named for what it is - distro, edition,
+        'version', and 'erases' for an automated installer. A tracked ISO is named for what it is - distro, edition,
         version, "Linux Mint Cinnamon 22.3" - and renamed with every update;
         there is no choosing its name. Every other entry - a name the user
         gave an image VEIM does not track, a "dir" entry, a path outside
