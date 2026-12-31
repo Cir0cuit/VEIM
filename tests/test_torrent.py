@@ -277,7 +277,9 @@ def test_with_little_room_here_what_is_written_is_given_back(swarm, tmp_path, im
         pytest.skip("this file system cannot give a part of a file back")
     assert ok, said
     assert (tmp_path / "ISOs" / NAME).read_bytes() == image
-    assert given_back and all(worked and empty for _, worked, empty in given_back)
+    assert given_back and all(worked for _, worked, _ in given_back)
+    # A block that two have sent can be written again after that.
+    assert sum(size for size, _, empty in given_back if not empty) < SIZE / 4
 
 
 def test_too_little_room_here_is_said_at_once(swarm, tmp_path, image, monkeypatch):
