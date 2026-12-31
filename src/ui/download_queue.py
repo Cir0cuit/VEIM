@@ -14,9 +14,9 @@ from src.core import settings
 from src.core.downloader import CopyTask, DownloadTask
 from src.ui.components import is_stalled
 
-# How many run at once. More share the same link and the same stick, and hours
-# pass before the first of them can be booted.
-PARALLEL_DEFAULT = 2
+# How many run at once. A USB stick that has to switch between files can slow
+# down to a tenth; an SSD does not mind.
+PARALLEL_DEFAULT = 1
 PARALLEL_MAX = 4
 
 # How often progress is looked at. Nothing is reported by a transfer whose

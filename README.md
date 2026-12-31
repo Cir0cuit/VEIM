@@ -480,10 +480,10 @@ release.
 
 ## Downloads you can rely on
 
-- **Queued.** Two downloads run at a time and the rest wait in line; **Options
-  → Downloads at Once** sets one to four. The sidebar and the window's title
-  show how far all of them are together. VEIM asks the system not to go to
-  sleep while they run.
+- **Queued.** One download runs at a time and the rest wait in line; **Options
+  → Downloads at Once** allows up to four, for a drive that is an SSD. The sidebar
+  and the window's title show how far all of them are together. VEIM asks the
+  system not to go to sleep while they run.
 - **Resumable.** Downloads stream to a `.part` file. If the connection drops,
   VEIM waits and reconnects — 2, 5, 10, then 20 seconds, with the countdown
   shown on the row — and resumes from where it stopped. A link that keeps
@@ -575,8 +575,8 @@ folder.
 
 ## Troubleshooting
 
-**Downloads are slow, or get slower and slower.** Set **Options → Downloads at
-Once** to 1 for a USB stick. Several downloads make it switch between files, which
+**Downloads are slow, or get slower and slower.** Leave **Options → Downloads at
+Once** at 1 for a USB stick. Several downloads make it switch between files, which
 can bring it down to 1 or 2 MB/s. More than one at a time is for SSDs. A stick also
 slows down after many gigabytes in a row and when it gets hot: pause the downloads
 and let it cool down. If it is still slow, the mirror may be: VEIM downloads from
