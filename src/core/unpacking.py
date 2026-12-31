@@ -353,7 +353,7 @@ class UnpackingTask(DownloadTask):
                                    "last_modified": resp.headers.get("Last-Modified") or ""})
             self._meter.reset()
             self._report()
-            for chunk in self._body(resp):
+            for chunk in downloader._read_ahead(self._body(resp), self._check_halted):
                 self._check_halted()
                 if skip:
                     passed = min(skip, len(chunk))

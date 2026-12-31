@@ -84,6 +84,10 @@ FLUSH_EVERY_BYTES = 64 * 1024 * 1024
 # With this much received before damaged data ended a connection, the download
 # goes on at once.
 SOME_PROGRESS_BYTES = 1024 * 1024
+# How much a download takes in while the drive is busy with what came before.
+READ_AHEAD_BYTES = 24 * 1024 * 1024
+# A flush that comes this long after the last one does not wait to be larger.
+FLUSH_AT_LEAST_SECONDS = 1.0
 # A file that arrived damaged is compared with the server's in blocks of this
 # size. Each that differs is fetched up to REPAIR_TRIES times more. With more
 # than REPAIR_AT_MOST of them, and a quarter of all, it is another file.
@@ -124,6 +128,123 @@ _reservations: Dict["DownloadTask", int] = {}
 # The task writing each image. A second writer on one .part interleaves two
 # downloads into it, so there is only ever one, whichever view started it.
 _writing: Dict[str, "DownloadTask"] = {}
+
+
+def _read_ahead(pieces: Iterator[bytes], check: Callable[[], None]) -> Iterator[bytes]:
+    """`pieces`, taken in on a thread of their own while the caller is busy
+    writing, in blocks of up to BLOCK_BYTES. What ends them is raised here after
+    the last of what came before it. `check` is called while there is nothing."""
+    waiting: deque = deque()
+    changed = threading.Condition()
+    held, over, unwanted = 0, False, False
+    error: Optional[BaseException] = None
+
+    def take_in():
+        nonlocal held, over, error
+        try:
+            for piece in pieces:
+                with changed:
+                    waiting.append(piece)
+                    held += len(piece)
+                    changed.notify_all()
+                    while held >= READ_AHEAD_BYTES and not unwanted:
+                        changed.wait()
+                    if unwanted:
+                        break
+        except BaseException as e:
+            error = e
+        finally:
+            close = getattr(pieces, "close", None)
+            if close is not None:
+                with contextlib.suppress(Exception):
+                    close()
+            with changed:
+                over = True
+                changed.notify_all()
+
+    thread = threading.Thread(target=take_in, name="read-ahead", daemon=True)
+    thread.start()
+    try:
+        while True:
+            check()
+            block, size = [], 0
+            with changed:
+                if not waiting and not over:
+                    changed.wait(0.2)
+                while waiting and size < BLOCK_BYTES:
+                    block.append(waiting.popleft())
+                    size += len(block[-1])
+                held -= size
+                ended = over and not waiting and not block
+                changed.notify_all()
+            if block:
+                yield block[0] if len(block) == 1 else b"".join(block)
+            elif ended:
+                if error is not None:
+                    raise error
+                return
+    finally:
+        with changed:
+            unwanted = True
+            changed.notify_all()
+        # A read from a silent server ends with its timeout, as ever.
+        thread.join()
+
+
+class _HeldBack:
+    """A file open for writing that gets nothing before flush(). Many systems
+    write straight through to a stick, and it should have its turn first; see
+    _DriveTurns. It then gets pieces of BLOCK_BYTES: given 30 MB at once, a
+    stick can take seconds longer over them."""
+
+    def __init__(self, raw):
+        self._raw, self._held, self._size = raw, [], 0
+        self.name, self.fileno = raw.name, raw.fileno
+        self._at = 0
+
+    def write(self, data: bytes) -> int:
+        self._held.append(data)
+        self._size += len(data)
+        return len(data)
+
+    def tell(self) -> int:
+        return self._at + self._size
+
+    def seek(self, at: int) -> int:
+        self.flush()
+        self._at = self._raw.seek(at)
+        return self._at
+
+    def truncate(self, size: int) -> int:
+        self.flush()
+        return self._raw.truncate(size)
+
+    def read(self, size: int = -1) -> bytes:
+        self.flush()
+        data = b""
+        while size < 0 or len(data) < size:
+            more = self._raw.read(size - len(data) if size >= 0 else BLOCK_BYTES)
+            if not more:
+                break
+            data += more
+        self._at += len(data)
+        return data
+
+    def flush(self) -> None:
+        data = memoryview(b"".join(self._held))
+        self._held, self._size, done = [], 0, 0
+        while done < len(data):
+            until = done + BLOCK_BYTES - self._at % BLOCK_BYTES
+            wrote = self._raw.write(data[done:until])
+            done += wrote
+            self._at += wrote
+
+    def close(self, write: bool = True) -> None:
+        try:
+            if write:
+                self.flush()
+        finally:
+            self._raw.close()
 
 
 class _DriveTurns:
@@ -520,15 +641,15 @@ def _is_in_use(exc: OSError) -> bool:
 _crt = ctypes.CDLL("ucrtbase") if os.name == "nt" else None
 
 
-def _open(path: str, mode: str):
+def _open(path: str, mode: str, buffering: int = -1):
     """open(), with the reason Windows gave when it fails. Python passes on
     only what the C library makes of it, which is "Permission denied" for a
     file in use and for a write-protected drive alike."""
     if _crt is None:
-        return open(path, mode)
+        return open(path, mode, buffering=buffering)
     _crt._set_doserrno(0)
     try:
-        return open(path, mode)
+        return open(path, mode, buffering=buffering)
     except OSError as e:
         code = ctypes.c_ulong()
         if _crt._get_doserrno(ctypes.byref(code)) or not code.value or e.winerror:
@@ -1567,7 +1688,7 @@ class DownloadTask:
             }
         # What this attempt is for, whoever began the file.
         self._meta[REPLACES] = self.about.get(REPLACES)
-        self._store(self._body(resp), offset)
+        self._store(_read_ahead(self._body(resp), self._check_halted), offset)
 
         # The file, not the counter: they part ways when the drive drops out.
         size = self._size_on_drive()
@@ -1600,6 +1721,7 @@ class DownloadTask:
             self._save_meta(offset)
             self._report()
             unflushed, flush_at = 0, min(FIRST_FLUSH_BYTES, FLUSH_EVERY_BYTES)
+            flushed_at = time.monotonic()
             try:
                 for chunk in chunks:
                     self._check_halted()
@@ -1614,13 +1736,14 @@ class DownloadTask:
                             self._hashed += len(chunk)
                         self.downloaded_bytes += len(chunk)
                         unflushed += len(chunk)
-                        if unflushed >= flush_at:
-                            began = time.monotonic()
+                        began = time.monotonic()
+                        if unflushed >= flush_at or began - flushed_at > FLUSH_AT_LEAST_SECONDS:
                             took = self._flush(f)
-                            self._meter.flushed(time.monotonic() - began, unflushed)
+                            flushed_at = time.monotonic()
+                            self._meter.flushed(flushed_at - began, unflushed)
                             unflushed, flush_at = 0, _next_flush(unflushed, took)
                         self._measure(unflushed)
-            except (_Halted, requests.exceptions.RequestException):
+            except (_Halted, _TransferCutShort, requests.exceptions.RequestException):
                 if not self.is_cancelled:
                     self._recorded = (0, 0.0)
                     self._flush(f)      # the next attempt builds on these
@@ -1633,7 +1756,7 @@ class DownloadTask:
         opened = []
 
         def open_it():
-            f = _open(self.part_path, "r+b" if offset else "wb")
+            f = _HeldBack(_open(self.part_path, "r+b" if offset else "wb", 0))
             self._opened_part = True
             opened.append(f)
             if offset:
@@ -1644,9 +1767,9 @@ class DownloadTask:
             yield opened[-1]
         finally:
             # Everything worth keeping was flushed, or its failure is already
-            # on the way to the user.
-            with contextlib.suppress(OSError):
-                opened[-1].close()
+            # on the way to the user. What is not is not written out for nothing.
+            with contextlib.suppress(OSError, ValueError):
+                opened[-1].close(write=not self.is_cancelled)
 
     def _flush(self, f) -> float:
         """Returns how long the drive took, without the wait for its turn."""

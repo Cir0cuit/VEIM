@@ -1036,6 +1036,7 @@ def flushes(monkeypatch):
 def test_the_image_is_on_the_drive_before_it_gets_its_name(tmp_path, flushes, monkeypatch):
     payload = _iso_bytes(100_000)
     monkeypatch.setattr(downloader, "FLUSH_EVERY_BYTES", 40_000)
+    monkeypatch.setattr(downloader, "BLOCK_BYTES", 10_000)
     replace, at_rename = os.replace, []
 
     def rename(src, dst):
@@ -2184,3 +2185,79 @@ def test_a_mirror_that_cannot_resume_is_not_asked_for_ever(tmp_path, quick_retri
     mirror.ranges = False
     assert not _run(_task(mirror, tmp_path / "x.iso"))[0]
     assert len(mirror.asked) < 10
+
+
+# -- receiving while the drive is busy ----------------------------------------
+
+def test_a_download_goes_on_receiving_while_the_drive_is_busy():
+    taken = []
+
+    def pieces():
+        for i in range(8):
+            taken.append(i)
+            yield bytes([i]) * 1000
+    ahead = downloader._read_ahead(pieces(), lambda: None)
+    got = next(ahead)
+    until = time.monotonic() + 5
+    while len(taken) < 8 and time.monotonic() < until:
+        time.sleep(0.01)
+    assert len(taken) == 8, "it waited for the drive"
+    assert got + b"".join(ahead) == b"".join(bytes([i]) * 1000 for i in range(8))
+
+
+def test_only_so_much_is_held_in_memory(monkeypatch):
+    monkeypatch.setattr(downloader, "READ_AHEAD_BYTES", 5000)
+    monkeypatch.setattr(downloader, "BLOCK_BYTES", 1000)
+    taken, closed = [], []
+
+    def pieces():
+        try:
+            while True:
+                taken.append(1)
+                yield b"x" * 1000
+        finally:
+            closed.append(True)
+    ahead = downloader._read_ahead(pieces(), lambda: None)
+    next(ahead)
+    time.sleep(0.2)
+    assert len(taken) <= 7
+    ahead.close()
+    assert closed, "the connection has to be let go of"
+
+
+def test_what_came_before_an_error_is_written_first():
+    def pieces():
+        yield b"good"
+        raise OSError("cut")
+    got = []
+    with pytest.raises(OSError, match="cut"):
+        for piece in downloader._read_ahead(pieces(), lambda: None):
+            got.append(piece)
+    assert got == [b"good"]
+
+
+def test_the_drive_gets_nothing_before_its_turn_and_then_even_pieces(tmp_path, monkeypatch):
+    monkeypatch.setattr(downloader, "BLOCK_BYTES", 1000)
+    path, sizes = str(tmp_path / "x"), []
+
+    class Raw:
+        def __init__(self, f):
+            self._f = f
+
+        def write(self, data):
+            sizes.append(len(data))
+            return self._f.write(data)
+
+        def __getattr__(self, name):
+            return getattr(self._f, name)
+    f = downloader._HeldBack(Raw(open(path, "wb", 0)))
+    f.write(b"a" * 300)
+    f.write(b"b" * 2000)
+    assert f.tell() == 2300 and os.path.getsize(path) == 0
+    f.flush()
+    f.write(b"c" * 1000)
+    f.flush()
+    assert sizes == [1000, 1000, 300, 700, 300]
+    f.write(b"d")
+    f.close(write=False)
+    assert open(path, "rb").read() == b"a" * 300 + b"b" * 2000 + b"c" * 1000
