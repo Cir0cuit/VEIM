@@ -214,7 +214,9 @@ def test_trying_it_out_asks_only_whether_somebody_has_it(swarm, tmp_path, image)
 
 def test_the_tracker_hears_of_the_start_and_the_end(swarm, tmp_path, image):
     assert run(task_for(swarm, tmp_path, image))[0]
-    wait_for(lambda: len(swarm.asked) == 2)
+    deadline = time.monotonic() + 15
+    while len(swarm.asked) < 2 and time.monotonic() < deadline:
+        time.sleep(0.01)
     assert [a["event"] for a in swarm.asked] == [["started"], ["stopped"]]
     raw = swarm.asked[0]["info_hash"][0].encode("latin-1")
     assert raw == lt.torrent_info(lt.bdecode(swarm.torrent)).info_hash().to_bytes()
