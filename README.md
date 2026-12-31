@@ -59,7 +59,7 @@ else is needed.
 
 > **The macOS builds are not tested by hand.** The maintainer has no Mac. The
 > automated tests run on macOS, and every build is started once before it is
-> released, but nobody tries it with a real drive. Problems that occur only on
+> released, but nobody tries it with a real drive. Issues that occur only on
 > macOS stay open until somebody with a Mac fixes them, tests the fix and opens a
 > pull request. [CONTRIBUTING.md](CONTRIBUTING.md#macos) says how.
 
