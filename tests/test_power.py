@@ -139,6 +139,18 @@ def test_the_watch_ends_with_the_process_it_watches():
     assert running.returncode is not None
 
 
+@pytest.mark.parametrize("error", [ProcessLookupError, PermissionError])
+def test_a_helper_that_has_ended_is_no_problem(monkeypatch, error):
+    def gone(*_):
+        raise error
+    monkeypatch.setattr(power.os, "killpg", gone, raising=False)
+    monkeypatch.setattr(power.signal, "SIGTERM", 15, raising=False)
+    helper = MagicMock(pid=1)
+    helper.poll.return_value = None
+    power._stop(helper)
+    helper.wait.assert_called_once()
+
+
 def test_windows_holds_the_system_and_not_the_display(monkeypatch):
     kernel32 = MagicMock()
     kernel32.PowerCreateRequest.return_value = 77

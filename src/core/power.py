@@ -82,8 +82,8 @@ def _hold() -> Callable[[], None]:
 def _ask_to_end(process) -> None:
     try:
         os.killpg(process.pid, signal.SIGTERM)
-    except ProcessLookupError:
-        pass    # already gone
+    except (ProcessLookupError, PermissionError):
+        pass    # already gone; macOS says it in the second way until it is waited for
 
 
 def _stop(process) -> None:
