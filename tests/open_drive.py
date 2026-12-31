@@ -85,6 +85,8 @@ def open_workspace(qapp, tmp_path, monkeypatch, told, asked):
     for ws in opened:
         ws.library.shutdown()
         ws._poll.stop()
+        ws._watch.close()
+        ws._stalls.run(False)
         ws.deleteLater()
 
 

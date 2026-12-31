@@ -17,10 +17,9 @@ KINDS = {
 
 
 def _definitions() -> str:
-    try:
-        used = definitions.get()
-    except RuntimeError:
-        return "none"
+    used = definitions.loaded()
+    if used is None:            # which would take a while, on the window's thread
+        return "none loaded"
     return f"{used.version} ({'downloaded' if used.source == DOWNLOADED else 'came with VEIM'})"
 
 

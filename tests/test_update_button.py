@@ -40,7 +40,7 @@ def test_it_starts_by_offering_a_check(button):
 def test_it_says_which_updates_it_means(button):
     """On a screen about drives, "Check for Updates" alone would be ambiguous."""
     assert "VEIM" in button.text()
-    assert "Installed page" in button.toolTip()
+    assert "Downloaded page" in button.toolTip()
 
 
 # ------------------------------------------------------------------ results

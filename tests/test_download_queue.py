@@ -10,11 +10,13 @@ pytest.importorskip("PySide6")
 from src.core import settings
 from src.core.definitions import registry
 from src.ui.components import time_left
+from src.ui import download_queue
 from src.ui.download_queue import DONE, FAILED, GONE, DownloadQueue, waiting_text
 from tests.open_drive import (  # noqa: F401 - fixtures
     ARCH, ARCH_ISO, DEBIAN, asked, installed, land, new_task, open_workspace, press_update, told)
 
 MB = 1024 ** 2
+SHIPPED_DEFAULT = download_queue.PARALLEL_DEFAULT       # before conftest.py sets its own
 
 
 def task(done, total, network=0.0, stick=0.0):
@@ -47,6 +49,15 @@ def test_two_run_and_the_next_starts_when_one_ends(queue):
     assert queue.started == ["a", "b", "c"] and queue.rounds == []
     queue.end("c", DONE)
     assert queue.rounds == [(2, 1)]
+
+
+def test_one_runs_at_a_time_unless_the_user_chose_more(queue, monkeypatch):
+    monkeypatch.setattr(download_queue, "PARALLEL_DEFAULT", SHIPPED_DEFAULT)
+    queue.put("a")
+    queue.put("b")
+    assert queue.started == ["a"]
+    queue.end("a", DONE)
+    assert queue.started == ["a", "b"]
 
 
 def test_several_go_in_line_together(queue):

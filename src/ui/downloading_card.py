@@ -73,9 +73,9 @@ class DownloadingCard(Row):
         self.progress.setRange(0, 0)     # indeterminate until a size is known
         self.meta.setText("Starting…")
 
-    def begin_transfer(self):
+    def begin_transfer(self, can_pause: bool = True):
         """The release is known, and is being fetched."""
-        self._offer(pause=self._can_pause)
+        self._offer(pause=self._can_pause and can_pause)
 
     def update_progress(self, task: DownloadTask):
         show_progress(self.progress, self.meta, task, lead="")

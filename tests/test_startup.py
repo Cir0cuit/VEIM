@@ -66,6 +66,24 @@ def test_the_version_is_printed_without_starting_anything():
     assert result.stdout.strip() == f"VEIM {__version__}"
 
 
+def test_the_title_bar_is_asked_for_before_there_is_a_window():
+    """Windows gives a window that is being made the one asked for until then."""
+    pytest.importorskip("PySide6")
+
+    result = _run("--self-test", patch="""
+from PySide6.QtWidgets import QApplication
+from src.ui.theme import ThemeManager
+import src.ui.app
+said, whole = [], src.ui.app.VEIMMainWindow.__init__
+ThemeManager.dress_frame = lambda self: said.append(1)
+def init(self):
+    print("asked for in time:", bool(said) and not QApplication.topLevelWidgets()[1:])
+    whole(self)
+src.ui.app.VEIMMainWindow.__init__ = init""")
+
+    assert "asked for in time: True" in result.stdout, result.stdout + result.stderr
+
+
 def test_the_self_test_passes_and_touches_nothing_of_the_users():
     pytest.importorskip("PySide6")
     network = ("import requests\n"

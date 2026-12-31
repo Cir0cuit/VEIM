@@ -1036,6 +1036,7 @@ def flushes(monkeypatch):
 def test_the_image_is_on_the_drive_before_it_gets_its_name(tmp_path, flushes, monkeypatch):
     payload = _iso_bytes(100_000)
     monkeypatch.setattr(downloader, "FLUSH_EVERY_BYTES", 40_000)
+    monkeypatch.setattr(downloader, "BLOCK_BYTES", 10_000)
     replace, at_rename = os.replace, []
 
     def rename(src, dst):
@@ -1046,7 +1047,7 @@ def test_the_image_is_on_the_drive_before_it_gets_its_name(tmp_path, flushes, mo
     ok, _, said = _run(_task(Mirror(payload), tmp_path / "x.iso"))
     assert ok
     assert at_rename[-1] == len(payload)
-    assert len(at_rename) == 3, "and in steps while it arrives, so the last one is short"
+    assert len(at_rename) > 2, "and in steps while it arrives, so the last one is short"
     assert ("Finishing writing to the drive…", "flushing") in said
     assert said[-1] == ("", "")
 
@@ -1354,12 +1355,14 @@ def test_a_slow_transfer_is_neither_silent_nor_deaf(tmp_path, socket_server, mon
     task = DownloadTask(url, str(tmp_path / "x.iso"))
     task.start_async()
     _wait_for(lambda: task.downloaded_bytes)
-    before, silences = task.downloaded_bytes, []
+    before, silences, began = task.downloaded_bytes, [], time.monotonic()
     for _ in range(60):
         silences.append(task.stalled_seconds)
         time.sleep(0.02)
+    # The server sleeps as badly as this does on a computer that is busy.
+    slower = max(1.0, (time.monotonic() - began) / (60 * 0.02))
     assert task.downloaded_bytes > before
-    assert max(silences) < 1.5
+    assert max(silences) < 1.5 * slower
     task.cancel()
     assert task.done.wait(1.5), "the path has to come free for the next attempt"
     assert _left(tmp_path) == []
@@ -1387,7 +1390,7 @@ def test_a_secure_connection_that_breaks_is_named(tmp_path, quick_retries):
         return resp
     mirror.get = broken
     ok, msg, _ = _run(_task(mirror, tmp_path / "x.iso"))
-    assert not ok and msg.startswith("The secure connection to the mirror")
+    assert not ok and msg == downloader.DAMAGED
     assert len(mirror.asked) == 5
 
 
@@ -1682,6 +1685,7 @@ def test_fat_is_recognised_on_every_system(monkeypatch):
         def fileSystemType(self):
             return Volume.name.encode()
     monkeypatch.setattr(drive, "QStorageInfo", Volume)
+    monkeypatch.setattr(drive.os, "name", "posix")
     for name, limit in (("FAT32", 2 ** 32 - 1), ("vfat", 2 ** 32 - 1), ("msdos", 2 ** 32 - 1),
                         ("exFAT", None), ("NTFS", None), ("fuseblk", None), (None, None)):
         Volume.name = name
@@ -2012,3 +2016,250 @@ def test_trying_a_mirror_out(tmp_path, mirror, says):
     said = _task(mirror, tmp_path / "x.iso").try_out()
     assert (says in said) if says else said == ""
     assert mirror.asked == [""] and _left(tmp_path) == []
+
+
+# --------------------------------------------- damaged on its way over http
+
+
+class DamagingMirror(Mirror):
+    """Answers `bytes=a-b` too, and damages what it sends: `damage` says at
+    which bytes, one list for each request."""
+
+    def __init__(self, payload, damage=(), **kw):
+        super().__init__(payload, **kw)
+        self.damage = list(damage)
+
+    def get(self, url, headers=None, **kw):
+        wanted = (headers or {}).get("Range", "")
+        self.asked.append(wanted)
+        step = self.script.pop(0) if self.script else None
+        if isinstance(step, Exception):
+            raise step
+        start, _, end = wanted[6:].partition("-") if wanted else ("0", "", "")
+        start, end = int(start), int(end) + 1 if end else len(self.payload)
+        body = bytearray(self.payload[start:end])
+        for at in self.damage.pop(0) if self.damage else ():
+            if start <= at < end:
+                body[at - start] ^= 0x55
+        out = {"Content-Length": str(len(body)), "ETag": self.etag}
+        if wanted:
+            out["Content-Range"] = f"bytes {start}-{end - 1}/{len(self.payload)}"
+        drop = int(step[5:]) if isinstance(step, str) else None
+        return self._response(url, 206 if wanted else 200, out, bytes(body), drop)
+
+
+@pytest.fixture
+def small_blocks(monkeypatch):
+    monkeypatch.setattr(downloader, "REPAIR_BLOCK_BYTES", 4096)
+
+
+def _over_http(mirror, dest, payload):
+    return DownloadTask("http://mirror.example/x.iso", str(dest), session=mirror,
+                        sha256=_sha(payload))
+
+
+def test_a_file_damaged_on_its_way_over_http_is_repaired(tmp_path, small_blocks):
+    payload, dest = _iso_bytes(), tmp_path / "x.iso"
+    # The second pass is damaged as well: elsewhere, and once in the same block.
+    mirror = DamagingMirror(payload, damage=[[100, 9000, 39_999], [9001, 20_000]])
+    ok, msg, said = _run(_over_http(mirror, dest, payload))
+    assert ok, msg
+    assert dest.read_bytes() == payload
+    assert mirror.asked[:2] == ["", ""]
+    assert sorted(mirror.asked[2:]) == sorted(
+        ["bytes=0-4095", "bytes=8192-12287", "bytes=8192-12287", "bytes=16384-20479",
+         "bytes=36864-39999"]), "only what differed is fetched again"
+    assert any(note == "Repairing the download" for note, _ in said)
+    assert _left(tmp_path) == ["x.iso"]
+
+
+def test_a_repair_goes_on_after_a_lost_connection(tmp_path, small_blocks, quick_retries):
+    payload, dest = _iso_bytes(), tmp_path / "x.iso"
+    mirror = DamagingMirror(payload, damage=[[30_000]], script=[None, "drop:16384"])
+    ok, msg, _ = _run(_over_http(mirror, dest, payload))
+    assert ok and dest.read_bytes() == payload, msg
+    assert mirror.asked[2] == "bytes=16384-"
+
+
+def test_a_wrong_checksum_is_still_refused_over_http(tmp_path, small_blocks):
+    payload = _iso_bytes()
+    mirror = DamagingMirror(payload)
+    ok, msg, _ = _run(_over_http(mirror, tmp_path / "x.iso", b"another release"))
+    assert not ok and "does not match the project's checksum" in msg
+    assert len(mirror.asked) == 2 and _left(tmp_path) == []
+
+
+def test_a_connection_that_damages_everything_is_named(tmp_path, small_blocks):
+    payload = _iso_bytes()
+    mirror = DamagingMirror(payload, damage=[[n] for n in range(50, 70)])
+    ok, msg, _ = _run(_over_http(mirror, tmp_path / "x.iso", payload))
+    assert not ok and "Try another network" in msg
+    assert _left(tmp_path) == []
+
+
+def test_another_file_is_not_put_together_block_by_block(tmp_path, small_blocks, monkeypatch):
+    monkeypatch.setattr(downloader, "REPAIR_AT_MOST", 2)
+    payload, other = _iso_bytes(), _iso_bytes(seed=9)
+    mirror = DamagingMirror(other)
+    task = _over_http(mirror, tmp_path / "x.iso", payload)
+    real = mirror.get
+
+    def get(url, headers=None, **kw):
+        if len(mirror.asked) == 1:
+            mirror.payload = payload[::-1]
+        return real(url, headers=headers, **kw)
+    mirror.get = get
+    ok, _, _ = _run(task)
+    assert not ok and len(mirror.asked) <= 5
+    assert _left(tmp_path) == []
+
+
+def test_over_https_a_wrong_checksum_costs_no_second_download(tmp_path):
+    mirror = DamagingMirror(_iso_bytes())
+    ok, _, _ = _run(_task(mirror, tmp_path / "x.iso", sha256="0" * 64))
+    assert not ok and mirror.asked == [""]
+
+
+def test_a_repair_can_be_paused(tmp_path, small_blocks):
+    payload, dest = _iso_bytes(), tmp_path / "x.iso"
+    mirror = DamagingMirror(payload, damage=[[100]])
+    task = _over_http(mirror, dest, payload)
+    real = mirror.get
+
+    def get(url, headers=None, **kw):
+        if len(mirror.asked) == 1:
+            task.stop()
+        return real(url, headers=headers, **kw)
+    mirror.get = get
+    assert not _run(task)[0]
+    assert (tmp_path / "x.iso.part").exists()
+    mirror.get = real
+    ok, msg, _ = _run(_over_http(mirror, dest, payload))
+    assert ok and dest.read_bytes() == payload, msg
+    assert "bytes=0-4095" in mirror.asked, "repaired, not downloaded again"
+
+
+# ------------------------------------------------ damaged on its way over https
+
+
+class CuttingMirror(Mirror):
+    """Ends each response over damaged data, after as many bytes as `cuts` says."""
+
+    def __init__(self, payload, cuts):
+        super().__init__(payload, script=[f"drop:{n}" for n in cuts])
+
+    def _response(self, url, status, headers, body, drop):
+        resp = super()._response(url, status, headers, body, drop)
+        whole = resp.iter_content
+
+        def pieces(*args, **kw):
+            try:
+                yield from whole(*args, **kw)
+            except requests.exceptions.ConnectionError:
+                raise requests.exceptions.SSLError("[SSL: RECORD_LAYER_FAILURE] record layer failure")
+        resp.iter_content = pieces
+        return resp
+
+
+def test_damaged_data_does_not_hold_a_download_up(tmp_path, monkeypatch):
+    monkeypatch.setattr(downloader, "SOME_PROGRESS_BYTES", 4096)
+    monkeypatch.setattr(downloader, "RETRY_DELAYS_SECONDS", (60,) * 4)
+    monkeypatch.setattr(downloader, "PROGRESS_INTERVAL_SECONDS", 0.0)
+    payload, dest = _iso_bytes(), tmp_path / "x.iso"
+    mirror = CuttingMirror(payload, [4096] * 8)
+    ok, msg, said = _run(_task(mirror, dest, sha256=_sha(payload)), timeout=10)
+    assert ok and dest.read_bytes() == payload, msg
+    assert mirror.asked == [""] + [f"bytes={4096 * n}-" for n in range(1, 9)]
+    assert {note for note, phase in said if not phase} == {""}, "nor is it mentioned"
+
+
+def test_only_a_download_that_gets_nowhere_speaks_of_damage(tmp_path, quick_retries):
+    mirror = CuttingMirror(_iso_bytes(), [0] * 9)
+    ok, msg, said = _run(_task(mirror, tmp_path / "x.iso"))
+    assert not ok and msg == downloader.DAMAGED
+    assert len(mirror.asked) == 5, "and it is not tried for ever"
+    assert any(note.startswith("Damaged data was received, retrying") for note, _ in said)
+
+
+def test_a_mirror_that_cannot_resume_is_not_asked_for_ever(tmp_path, quick_retries, monkeypatch):
+    monkeypatch.setattr(downloader, "SOME_PROGRESS_BYTES", 4096)
+    mirror = CuttingMirror(_iso_bytes(), [8192] * 50)
+    mirror.ranges = False
+    assert not _run(_task(mirror, tmp_path / "x.iso"))[0]
+    assert len(mirror.asked) < 10
+
+
+# -- receiving while the drive is busy ----------------------------------------
+
+def test_a_download_goes_on_receiving_while_the_drive_is_busy():
+    taken = []
+
+    def pieces():
+        for i in range(8):
+            taken.append(i)
+            yield bytes([i]) * 1000
+    ahead = downloader._read_ahead(pieces(), lambda: None)
+    got = next(ahead)
+    until = time.monotonic() + 5
+    while len(taken) < 8 and time.monotonic() < until:
+        time.sleep(0.01)
+    assert len(taken) == 8, "it waited for the drive"
+    assert got + b"".join(ahead) == b"".join(bytes([i]) * 1000 for i in range(8))
+
+
+def test_only_so_much_is_held_in_memory(monkeypatch):
+    monkeypatch.setattr(downloader, "READ_AHEAD_BYTES", 5000)
+    monkeypatch.setattr(downloader, "BLOCK_BYTES", 1000)
+    taken, closed = [], []
+
+    def pieces():
+        try:
+            while True:
+                taken.append(1)
+                yield b"x" * 1000
+        finally:
+            closed.append(True)
+    ahead = downloader._read_ahead(pieces(), lambda: None)
+    next(ahead)
+    time.sleep(0.2)
+    assert len(taken) <= 7
+    ahead.close()
+    assert closed, "the connection has to be let go of"
+
+
+def test_what_came_before_an_error_is_written_first():
+    def pieces():
+        yield b"good"
+        raise OSError("cut")
+    got = []
+    with pytest.raises(OSError, match="cut"):
+        for piece in downloader._read_ahead(pieces(), lambda: None):
+            got.append(piece)
+    assert got == [b"good"]
+
+
+def test_the_drive_gets_nothing_before_its_turn_and_then_even_pieces(tmp_path, monkeypatch):
+    monkeypatch.setattr(downloader, "BLOCK_BYTES", 1000)
+    path, sizes = str(tmp_path / "x"), []
+
+    class Raw:
+        def __init__(self, f):
+            self._f = f
+
+        def write(self, data):
+            sizes.append(len(data))
+            return self._f.write(data)
+
+        def __getattr__(self, name):
+            return getattr(self._f, name)
+    f = downloader._HeldBack(Raw(open(path, "wb", 0)))
+    f.write(b"a" * 300)
+    f.write(b"b" * 2000)
+    assert f.tell() == 2300 and os.path.getsize(path) == 0
+    f.flush()
+    f.write(b"c" * 1000)
+    f.flush()
+    assert sizes == [1000, 1000, 300, 700, 300]
+    f.write(b"d")
+    f.close(write=False)
+    assert open(path, "rb").read() == b"a" * 300 + b"b" * 2000 + b"c" * 1000

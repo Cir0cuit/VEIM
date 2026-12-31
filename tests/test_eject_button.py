@@ -87,7 +87,7 @@ def test_a_listing_under_way_is_waited_for(ejectable, monkeypatch):
     monkeypatch.setattr(ws._ejector, "start", given.append)
     ws.library.refresh_installed_list()
     ws.sidebar.btn_eject.click()
-    [[listed]] = given
+    [[listed, *_others]] = given
     assert not listed.is_set()
     walk.set()
     assert listed.wait(10)
@@ -130,7 +130,7 @@ def test_a_drive_that_was_ejected_is_left_though_its_letter_is_still_there(eject
 def test_the_drive_is_named_as_the_user_knows_it(installed, label, path, name):
     from types import SimpleNamespace
     installed.library.drive_path = path
-    installed.library.drive_info = SimpleNamespace(label=label)
+    installed.library.drive_info = SimpleNamespace(ventoy=None, label=label)
     assert installed.library.drive_name() == name
 
 
@@ -184,7 +184,7 @@ def test_a_crash_while_ejecting_is_an_answer(qapp, monkeypatch):
 def test_a_long_path_is_left_out_of_the_drives_name(ejectable):
     from types import SimpleNamespace
     lib = ejectable.library
-    lib.drive_info = SimpleNamespace(label="VENTOY")
+    lib.drive_info = SimpleNamespace(ventoy=None, label="VENTOY")
     lib.drive_path = "K:\\"
     assert lib.drive_name() == "VENTOY (K:)"
     lib.drive_path = "/run/media/somebody/a-long-name/usb"

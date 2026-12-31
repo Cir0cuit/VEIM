@@ -9,7 +9,7 @@ definitions.API, and changing one is a change to that version.
 import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import List
+from typing import Callable, Dict, List, Optional
 
 
 class ScrapeError(Exception):
@@ -33,11 +33,66 @@ class DownloadInfo:
     sha256: str = ""
     filename: str = ""
     # "zip" when upstream publishes the ISO only inside an archive, which
-    # the downloader unpacks - Ventoy cannot boot a .zip.
+    # the downloader unpacks - Ventoy cannot boot a .zip. "gz", "xz" and "bz2"
+    # only for a VEIM that can("unpack"). `sha256` is the archive's then.
     archive: str = ""
+    # The image's name in a zip that holds several, as a regular expression.
+    # Only for a VEIM that can("unpack").
+    member: str = ""
+    # Whether `url` is a .torrent file, for an image published in no other
+    # way. Only for a VEIM that can("torrent").
+    torrent: bool = False
+    # Of the same file as `sha256`, for one that has no other. Read for an
+    # archive and an .esd.
+    sha1: str = ""
+    # Whether `url` is a Windows .esd, of which VEIM makes the ISO. Only for a
+    # VEIM that can("esd").
+    esd: bool = False
+    # For an image without a lasting address: returns one, or raises
+    # ScrapeError with a reason that is shown as it is. Asking may be counted
+    # against the user, so VEIM does it once, when a download begins, and
+    # leaves `url` empty until then. Only for a VEIM that can("resolve").
+    resolve: Optional[Callable[[], str]] = None
 
     def __post_init__(self):
         self.version = clean_version(self.version)
+
+
+def can(feature: str) -> bool:
+    """Whether this VEIM can do something definitions may only then make use
+    of. They ask before they list an edition that needs it; a VEIM that has no
+    such function can do none of it."""
+    if feature == "torrent":
+        from src.core import bt_library
+        return bt_library.available()
+    if feature == "esd":
+        from src.core import wim
+        return wim.can_make_iso()
+    return feature in ("resolve", "unpack")
+
+
+def unpack_cab(data: bytes) -> Dict[str, bytes]:
+    """{name: content} of a small cabinet file. Raises ValueError. With
+    can("esd"), as is trusting()."""
+    from src.core import cab
+    try:
+        return cab.unpack(data)
+    except cab.BadCabinet as e:
+        raise ValueError(str(e)) from e
+
+
+def trusting(session, url: str, pem: str) -> None:
+    """Have `session` accept, for addresses that begin with `url`, certificates
+    signed by this authority only: some hosts have one of their own."""
+    import ssl
+    from requests.adapters import HTTPAdapter
+
+    class Adapter(HTTPAdapter):
+        def init_poolmanager(self, *args, **kwargs):
+            kwargs["ssl_context"] = ssl.create_default_context(cadata=pem)
+            return super().init_poolmanager(*args, **kwargs)
+    session.mount(url, Adapter())
+
 
 def clean_version(version: str) -> str:
     """Normalise a scraped version string for display.

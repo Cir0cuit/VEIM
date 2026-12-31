@@ -13,9 +13,12 @@ up to date.
 import ctypes
 import logging
 import os
+import platform
 import shutil
 import sys
 import tempfile
+import threading
+from dataclasses import replace
 
 from src import __version__
 from src.core import definitions, logger, paths
@@ -69,6 +72,7 @@ def create_application():
     from PySide6.QtCore import QSysInfo, qVersion
     from PySide6.QtWidgets import QApplication
     from src.core.branding import app_icon, claim_taskbar_identity, load_fonts
+    from src.ui.theme import theme_manager
 
     copy = "installed" if paths.is_frozen() else "checkout" if paths.is_checkout() else "pip"
     log.info(f"Starting VEIM {__version__} ({copy}) with Qt {qVersion()}, Python "
@@ -90,6 +94,9 @@ def create_application():
     app.setApplicationVersion(__version__)
     app.setWindowIcon(app_icon())
     load_fonts()
+    # Before there is a window: Windows gives one that is being made the title
+    # bar that was asked for until then.
+    theme_manager.dress_frame()
     return app
 
 
@@ -124,19 +131,28 @@ def report_error() -> None:
         show_error("VEIM could not start.")
 
 
-def self_test() -> bool:
+def old_macos() -> bool:
+    """Whether this is a macOS the bundled libtorrent does not start on."""
+    return sys.platform == "darwin" and int(platform.mac_ver()[0].split(".")[0] or 0) < 15
+
+
+def self_test(pictures: str = "", real_drive: str = "") -> bool:
     """Whether this build can do what every start needs.
 
     A bundle can lack a module, a logo or a typeface that the source it was
     built from has, and dies only on the machine of whoever installs it. This
     builds each screen, offscreen and without the network, a real drive or
     anything of the user's.
+
+    With a folder for `pictures` it does so on the screen, and with a
+    `real_drive` it uses that; see ui/walkthrough.py.
     """
     folder = tempfile.mkdtemp(prefix="veim_self_test_")
-    drive = os.path.join(folder, "drive")
-    os.makedirs(drive)
+    drive = real_drive or os.path.join(folder, "drive")
+    os.makedirs(drive, exist_ok=True)
     paths.isolate(os.path.join(folder, "user"))
-    os.environ["QT_QPA_PLATFORM"] = "offscreen"
+    if not pictures:
+        os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
     problems = []
     watcher = logging.Handler(logging.CRITICAL)
@@ -146,11 +162,12 @@ def self_test() -> bool:
     try:
         app = create_application()
         from PySide6.QtGui import QFontDatabase
-        from src.core import app_update
+        from src.core import app_update, bt_library, wim
         from src.core.branding import FONT_FAMILY
         from src.core.drive import DriveDetector
         from src.core.icons import icon_manager
         from src.ui.app import VEIMMainWindow
+        from src.ui.walkthrough import Walkthrough
 
         try:
             definitions.get()
@@ -163,19 +180,22 @@ def self_test() -> bool:
                 problems.append(f"no logo for {recipe.name}")
         if FONT_FAMILY not in QFontDatabase.families():
             problems.append(f"the typeface {FONT_FAMILY} did not load")
+        # Left out by a build without a word, and then missed by nobody: VEIM
+        # does without it where it cannot be had.
+        if paths.is_frozen() and not bt_library.available() and not old_macos():
+            problems.append("BitTorrent support did not load")
+        if paths.is_frozen() and not wim.can_make_iso():
+            problems.append("wimlib did not load")
         if app.windowIcon().isNull():
             problems.append("the window icon did not load")
 
         app_update.snooze()     # no question to GitHub, and no dialog
-        DriveDetector.get_drives = staticmethod(lambda: [DriveDetector.inspect_path(drive)])
+        if not real_drive:
+            DriveDetector.get_drives = staticmethod(lambda: [replace(
+                DriveDetector.inspect_path(drive), is_system=False)])
         window = VEIMMainWindow()
         window.show()
-        app.processEvents()
-        window.show_workspace(drive)
-        for _ in range(10):
-            app.processEvents()
-        if window.grab().isNull():
-            problems.append("the window painted nothing")
+        problems += Walkthrough(app, window, drive, pictures, bool(real_drive)).run()
     except Exception as e:
         log.exception(f"The self-test stopped: {e}")
         problems.append(f"{type(e).__name__}: {e}")
@@ -201,16 +221,25 @@ def main():
     logger.open_log_file()
     if "--self-test" in arguments:
         logger.catch_uncaught()
-        sys.exit(0 if self_test() else 1)
+        def value(name: str) -> str:
+            return os.path.abspath(arguments[arguments.index(name) + 1]) if name in arguments else ""
+        sys.exit(0 if self_test(value("--pictures"), value("--drive")) else 1)
     logger.catch_uncaught(report_error)
+    # A thread that is at work lets the window have its turn this often. With
+    # the default of 5 ms, some of them together make it crawl.
+    sys.setswitchinterval(0.001)
 
     # First: the check for newer definitions then has the whole of startup,
     # and the time spent choosing a drive, to finish in. Everything that takes
     # time to import comes after it.
     definitions.start()
+    # Windows is slow to answer this once, and the answer is kept.
+    threading.Thread(target=platform.uname, name="uname", daemon=True).start()
     app = create_application()
 
+    from src.core import windows_image
     from src.ui.app import VEIMMainWindow
+    threading.Thread(target=windows_image.tidy, daemon=True).start()
     window = VEIMMainWindow()
     window.show()
     sys.exit(app.exec())

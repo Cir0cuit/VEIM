@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "veim"
-version = "1.5.0"
+version = "1.6.0"
 description = "Ventoy Easy ISO Manager - manage Linux distributions and rescue tools on a Ventoy USB drive"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -24,6 +24,11 @@ dependencies = [
     # On Linux, 6.12.0 ends VEIM after a few hundred repaints before Python 3.12.
     "PySide6>=6.6.0,!=6.12.0",
     "requests>=2.28.0",
+    # Writes the ISO of a Windows image. It needs wimlib as well, a C library.
+    "pycdlib>=1.23",
+    # For images shared by BitTorrent only. Where it has no wheel VEIM works
+    # without, and does not list those.
+    "libtorrent>=2.0.11; python_version < '3.14' and platform_machine in 'AMD64 x86_64 arm64 aarch64'",
 ]
 
 [project.optional-dependencies]

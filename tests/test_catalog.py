@@ -494,7 +494,7 @@ def test_installed_editions_are_marked_and_counted(make_view):
     second, third = row.flavors[1].id, row.flavors[2].id
     view.installed_lookup = lambda k: {second, third} if k == "debian" else set()
     view.refresh_installed()
-    assert row.note.text() == f"2 of {len(row.flavors)} editions installed"
+    assert row.note.text() == f"2 of {len(row.flavors)} editions downloaded"
 
     def marked(i):
         image = row.combo.itemIcon(i).pixmap(14, 14).toImage()

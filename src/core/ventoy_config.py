@@ -43,11 +43,17 @@ _PLUGIN_NAMES = {
 }
 
 
+# In front of the names of automated installers. Not a folder of their own:
+# Ventoy's menu is one flat list unless it is told otherwise.
+ERASES_MARK = "[AUTO INSTALLER - ERASES DISK]"
+
+
 def menu_name(item: Dict[str, Any]) -> str:
     """The boot-menu name of a tracked ISO: "Linux Mint Cinnamon 22.3"."""
     name = item.get("display_name") or item.get("filename", "")
     version = item.get("version", "")
-    return f"{name} {version}" if version and version != "Unknown" else name
+    name = f"{name} {version}" if version and version != "Unknown" else name
+    return f"{ERASES_MARK} {name}" if item.get("erases") else name
 
 
 def is_bootable(name: str) -> bool:
@@ -145,7 +151,6 @@ class VentoyConfig:
         or an editor may have changed the file since, and writing back what
         was read an hour ago would undo that.
         """
-        self.unreadable = False
         content = ""
         if os.path.exists(self.config_file):
             try:
@@ -155,7 +160,7 @@ class VentoyConfig:
                     data = json.loads(content)
                     if not isinstance(data, dict):
                         raise ValueError("the top level is not an object")
-                    self.data = data
+                    self.data, self.unreadable = data, False
                     log.debug(f"Loaded existing ventoy.json from {self.config_file}")
                     self.dropped_old_defaults |= self._drop_old_defaults()
                     return
@@ -164,7 +169,7 @@ class VentoyConfig:
                 log.warning(f"Could not parse ventoy.json, leaving it untouched: {e}")
                 return
         # Deleted or emptied since it was last read: no settings, not the old ones.
-        self.data = {"menu_alias": []}
+        self.data, self.unreadable = {"menu_alias": []}, False
 
     def _drop_old_defaults(self) -> bool:
         """Take out what VEIM up to 1.1.2 wrote into ventoy.json on its own account.
@@ -317,19 +322,22 @@ class VentoyConfig:
         return bool(self.menu_problem(image_path)) and any(
             not self._lists(key, image_path) for key in self._own_keys("image_list"))
 
-    def show(self, image_path: str) -> str:
-        """Add an image to every image_list the user has. Never starts one:
-        that would hide everything else on the drive. "" when Ventoy lists the
-        image after that, else why not."""
+    def show(self, *image_paths: str) -> str:
+        """Add images to every image_list the user has. Never starts one:
+        that would hide everything else on the drive. "" when Ventoy lists them
+        after that, else why not."""
         self.load()
         if self.unreadable:
             return self._unreadable_text()
         changed = False
         for key in self._own_keys("image_list"):
-            if not self._lists(key, image_path):
-                self.data[key].append(image_path)
-                changed = True
-        return (self.save() if changed else "") or self.menu_problem(image_path)
+            for image_path in image_paths:
+                if not self._lists(key, image_path):
+                    self.data[key].append(image_path)
+                    changed = True
+        problems = [self.save()] if changed else []
+        problems += [self.menu_problem(image_path) for image_path in image_paths]
+        return next(filter(None, problems), "")
 
     def plugins_naming(self, image_path: str) -> List[str]:
         """What ventoy.json sets for this one image, in words ("persistence",
@@ -452,7 +460,7 @@ class VentoyConfig:
         """Name every tracked ISO in the boot menu, and leave the rest alone.
 
         managed_items: inventory records, with 'filename', 'display_name' and
-        'version'. A tracked ISO is named for what it is - distro, edition,
+        'version', and 'erases' for an automated installer. A tracked ISO is named for what it is - distro, edition,
         version, "Linux Mint Cinnamon 22.3" - and renamed with every update;
         there is no choosing its name. Every other entry - a name the user
         gave an image VEIM does not track, a "dir" entry, a path outside

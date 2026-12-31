@@ -6,17 +6,18 @@ where Ventoy starts looking, and is the user's to name.
 """
 import os
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Union
+from typing import Dict, Iterable, List, Optional, Union
 
 from PySide6.QtWidgets import QFileDialog
 
 from src.core.definitions import identify
 from src.core.downloader import (
-    PART_SUFFIX, CopyTask, DownloadTask, looks_like_iso, too_large_for)
+    PART_SUFFIX, CopyTask, DownloadTask, describe_failure, looks_like_iso, too_large_for)
 from src.core.inventory import UNREADABLE
+from src.core.logger import log
 from src.core.recipe_base import IsoIdentity
 from src.core.ventoy_config import BOOTABLE_EXTS, is_bootable
-from src.ui import questions
+from src.ui import questions, workers
 from src.ui.downloading_card import DownloadingCard
 from src.ui.editions import catalog_name, offered
 
@@ -91,17 +92,29 @@ class BringingIn:
         if self._closed or not self._drive_is_there():
             return
         self._next_action()
-        self.inventory_mgr.load()
+        if not self.is_writing:         # else it is read again to record them
+            self.inventory_mgr.load()
         if self.inventory_mgr.unreadable:
             self._refresh_rows()
             self._say("Could not add it", UNREADABLE)
             return
+        if not self.is_writing:
+            self._take_in(map(self._incoming_from, paths))
+            return
+        # The drive takes its time to answer.
+        workers.start(self.bridge, lambda: self.bridge.files_signal.emit(
+            [self._incoming_from(path) for path in paths]))
+
+    def _take_in(self, files: Iterable[Union[Incoming, str]]):
+        """Put what add_files() was given in line."""
+        if self._closed:
+            return
         refused = []
         with self._several():
-            for path in paths:
-                incoming = self._incoming_from(path)
-                if isinstance(incoming, str):
-                    refused.append(incoming)
+            for incoming in files:
+                problem = incoming if isinstance(incoming, str) else self._claimed(incoming)
+                if problem:
+                    refused.append(problem)
                 else:
                     self._enqueue_copy(incoming)
         self._refresh_rows()
@@ -140,7 +153,7 @@ class BringingIn:
         else:
             incoming = Incoming(path, os.path.join(manager.managed_dir, name), size, identity,
                                 catalog_name(recipe, identity.flavor_id))
-        return self._in_the_way(incoming) or incoming
+        return self._claimed(incoming) or self._taken(incoming) or incoming
 
     def _boots_from_menu_root(self) -> bool:
         """Whether Ventoy looks in the folder that is there for the rest. With
@@ -150,8 +163,14 @@ class BringingIn:
         folder = os.path.relpath(manager.menu_root(), manager.ventoy_root).replace(os.sep, "/")
         return not manager.ventoy_config.folder_problem("/" if folder == "." else f"/{folder}")
 
-    def _in_the_way(self, incoming: Incoming) -> str:
-        """Why it cannot be copied now, "" when it can."""
+    @staticmethod
+    def _taken(incoming: Incoming) -> str:
+        """Asks the drive whether there is a file of that name, and says so."""
+        return (f"The drive has a file named {incoming.filename} already, which was not "
+                "replaced." if os.path.lexists(incoming.dest_path) else "")
+
+    def _claimed(self, incoming: Incoming) -> str:
+        """What of VEIM's own keeps it from being copied now, "" for nothing."""
         name, dest = incoming.filename, os.path.normcase(incoming.dest_path)
         if any(os.path.normcase(other.dest_path) == dest for other in self._incoming.values()):
             return f"{name} is being copied already."
@@ -160,8 +179,6 @@ class BringingIn:
             if (found.key, found.flavor_id) in self._unfinished_editions():
                 return (f"{incoming.name} is being downloaded. Cancel that first, or add {name} "
                         "when it has finished.")
-        if os.path.lexists(incoming.dest_path):
-            return f"The drive has a file named {name} already, which was not replaced."
         return ""
 
     def _unfinished_editions(self) -> set:
@@ -202,7 +219,9 @@ class BringingIn:
         if not self._drive_is_there():
             return
         self._next_action()
-        problem = self._in_the_way(incoming)
+        problem = self._claimed(incoming)
+        if not problem and not self.is_writing:     # else asked when its turn comes
+            problem = self._taken(incoming)
         if problem:
             self._say("Not copied to the drive", problem)
             return
@@ -213,15 +232,26 @@ class BringingIn:
         incoming = self._incoming[ck]
         self.download_cards[ck].begin_download()
         # Others have had their turn since it was asked for.
-        problem = (f"The drive has a file named {incoming.filename} already, which was not "
-                   "replaced." if os.path.lexists(incoming.dest_path)
-                   else too_large_for(self.drive_path, incoming.size)
-                   or self._plan_again(ck, incoming.size))
-        task = incoming.task()
+        if self.is_writing:
+            workers.start(self.bridge, lambda: self._prepare_copy(ck, token, incoming))
+        else:
+            self._prepare_copy(ck, token, incoming)
+
+    def _prepare_copy(self, ck: str, token: object, incoming: Incoming):
+        """On either thread; the drive is asked."""
+        problem = self._taken(incoming) or too_large_for(self.drive_path, incoming.size)
         if problem:
-            self._on_error_slot(ck, str(problem))
-        elif self._may_start(ck, token, task):
-            self._start(ck, task, incoming.size)
+            self._report_setup_error(ck, token, problem)
+            return
+        try:
+            task = incoming.task()
+            task.needed_bytes = incoming.size
+            self._look_ahead(task)
+        except Exception as e:
+            log.exception(f"Could not prepare the copy of {incoming.source}: {e}")
+            self._report_setup_error(ck, token, describe_failure(e))
+            return
+        self.bridge.ready_signal.emit(ck, token, task)
 
     @staticmethod
     def is_copy(task: Optional[DownloadTask]) -> bool:

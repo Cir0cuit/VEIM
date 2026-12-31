@@ -91,7 +91,7 @@ class ListDialog(QDialog):
                  free_bytes: Callable[[], int], parent=None):
         super().__init__(parent)
         self._free_bytes = free_bytes
-        self.setWindowTitle("Install from List")
+        self.setWindowTitle("Download from List")
         self.setModal(True)
         self.setMinimumSize(720, 420)
         self.resize(760, 560)
@@ -99,7 +99,7 @@ class ListDialog(QDialog):
         root = QVBoxLayout(self)
         root.setContentsMargins(26, 24, 26, 20)
         root.setSpacing(6)
-        title = QLabel("Install from List")
+        title = QLabel("Download from List")
         title.setObjectName("pageTitle")
         root.addWidget(title)
         subtitle = QLabel("Each is downloaded in its current release.")
@@ -168,10 +168,19 @@ class ListDialog(QDialog):
     def _tick_all(self):
         rows = self._open_rows()
         on = not all(row.box.isChecked() for row in rows)
-        for row in rows:
-            row.box.setChecked(on)
+        self._ticking = True            # and then say once what it comes to
+        try:
+            for row in rows:
+                row.box.setChecked(on)
+        finally:
+            self._ticking = False
+        self._sync()
+
+    _ticking = False
 
     def _sync(self, *_):
+        if self._ticking:
+            return
         chosen, rows = self.chosen(), self._open_rows()
         self.btn_download.setText(f"Download {len(chosen)}" if chosen else "Download")
         self.btn_download.setEnabled(bool(chosen))

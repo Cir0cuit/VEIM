@@ -290,7 +290,7 @@ def test_what_fitted_a_moment_ago_is_not_deleted_for_without_asking(tight, asked
     for ck in tight.order[:3]:
         ready(tight, ck)
     monkeypatch.setattr(lib, "_plan_again",
-                        lambda ck, needed: answers.pop(0) if answers and lib.queue.is_only_aside
+                        lambda ck, needed, *free: answers.pop(0) if answers and lib.queue.is_only_aside
                         else real(ck, needed))
     ready(tight, tight.order[3])
     assert answers == [] and asked == [] and running(tight) == [tight.order[0]]

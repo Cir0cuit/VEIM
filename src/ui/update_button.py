@@ -2,7 +2,7 @@
 
 It lives on the drive picker, where the app itself is what you are looking at
 anyway - not in the workspace, where every other control is about the drive
-and its ISOs. "Check All Updates" on the Installed page is the other question
+and its ISOs. "Check All Updates" on the Downloaded page is the other question
 entirely: fifty mirrors, and files that get rewritten on the stick.
 
 The button is its own status display. It offers the check, says it is running
@@ -25,7 +25,7 @@ CURRENT_TEXT = "No updates found"
 FAILED_TEXT = "Check failed"
 
 TOOLTIP = ("Checks GitHub for a newer version of VEIM itself.\n"
-           "The ISOs on your drive are checked from the Installed page.")
+           "The ISOs on your drive are checked from the Downloaded page.")
 
 # How long a finished check keeps showing its answer before the button goes
 # back to offering another one. Long enough to read, short enough that the

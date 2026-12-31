@@ -12,6 +12,7 @@ from PySide6.QtWidgets import QMenu, QProgressBar
 from src.core.inventory import InventoryItem
 from src.core.downloader import DownloadTask
 from src.core.recipe_base import is_older
+from src.core.ventoy_config import is_bootable
 from src.ui.components import (
     PAUSED, RUNNING, VERIFYING, WAITING, MoreButton, Pill, Row, SteadyFocus, call_off,
     make_button, pop_up, restyle, show_progress)
@@ -162,6 +163,10 @@ class DistroCard(Row):
         """Read back from the drive, it was not what it should be."""
         return self.item.damaged or self._damage_seen
 
+    def set_size_problem(self, problem: str):
+        if problem != self._size_problem:
+            self.set_item(self.item, self._retired, self._menu_problem, problem)
+
     @property
     def size_problem(self) -> str:
         """How its file was not what was recorded, when that was looked at."""
@@ -273,15 +278,17 @@ class DistroCard(Row):
 
     def set_waiting(self, text: str):
         """An update that has been asked for and is not running yet."""
+        if self._waiting and self.meta.text() == text:
+            return
         self.progress.setRange(0, 100)
         self.progress.setValue(0)
         self.meta.setText(text)
         self._waiting = True
         self._render()
 
-    def begin_transfer(self):
+    def begin_transfer(self, can_pause: bool = True):
         """The release is known, and is being fetched."""
-        self._can_pause = True
+        self._can_pause = can_pause
         self._render()
 
     def pause(self, text: str, percent: int):
@@ -502,7 +509,8 @@ class DistroCard(Row):
             return "Damaged", "warn", DAMAGED_TEXT
         if self._size_problem:
             # Not proof of damage: somebody may have put another file there.
-            return "File changed", "warn", self._size_problem
+            listed = is_bootable(self.item.filename)
+            return "File changed" if listed else "Not bootable", "warn", self._size_problem
         if self._verify_problem:
             return "Not verified", "warn", self._verify_problem
         if self._retired:

@@ -1,4 +1,4 @@
-"""Installed-ISO library: the page, its rows and what they do to the drive.
+"""The library of downloaded ISOs: the page, its rows and what they do to the drive.
 
 What is downloaded onto it is in transfers.py.
 """
@@ -20,13 +20,14 @@ from src.core.inventory import (
 from src.core.drive import DriveDetector, DriveInfo
 from src.core.definitions import registry
 from src.core.recipe_base import DistroRecipe, is_older
-from src.core.downloader import DownloadTask, reserved_bytes
+from src.core.downloader import DownloadTask, going_first, reserved_bytes
 from src.ui import questions
 from src.ui.arranging import Arranging, SortButton
 from src.ui.components import (
     DriveMap, EmptyState, MoreButton, StatusLine, SteadyFocus, make_button, open_link, take_away,
     with_key)
 from src.ui.bringing_in import BringingIn
+from src.ui.file_watch import FileWatch
 from src.ui.checking import CHECK_ALL_TEXT, Checking
 from src.ui.distro_card import DistroCard
 from src.ui.downloading_card import DownloadingCard
@@ -59,6 +60,7 @@ class DashboardWorkerBridge(QObject):
     # composite_key, token, DownloadTask, and a SpacePlan or NoRoom: the new
     # release does not fit beside the old one.
     space_signal = Signal(str, object, object, object)
+    files_signal = Signal(object)       # what add_files() was given, looked at
 
 
 ADOPT_TEXT = "Adopt ISOs"
@@ -85,6 +87,9 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
     drive_changed = Signal()          # ask the shell to re-read drive stats
     browse_catalog = Signal()         # ask the shell to switch to the catalog
     check_drive = Signal()            # ask the shell whether the drive is still there
+    all_stopped = Signal()            # the last transfer that was called off has ended
+    tidied = Signal()                 # Managed_ISOs has been sorted just now
+    look_for_news = Signal()          # the same, and refresh() if there is something new
 
     # Download lifecycle, addressed by (distro key, flavor id) rather than
     # the inventory's composite key, so any view can follow a transfer
@@ -120,10 +125,12 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
         # file it set out to replace. A cancelled one is not in active_tasks
         # any more, but may have its files open for a while, or land after all.
         self._threads: Dict[DownloadTask, str] = {}
+        self.files = FileWatch()
+        self.files.seen.connect(self._on_files_seen)
         # Those that have put an image on the drive and whose report is on its
         # way here, by composite key. Guarded, with _closed, by _ends: once
         # the view is closed, the transfer's own thread records the image.
-        self._landed: Dict[DownloadTask, str] = {}
+        self._recorded: Dict[DownloadTask, Tuple[str, str]] = {}
         self._ends = threading.Lock()
         # What the last round of downloads brought, or of verifying, until the
         # next action; and whether it is for now, whatever still runs.
@@ -151,6 +158,8 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
         # to write, and those whose old ISO the user has said may go first.
         self._aside: Dict[str, int] = {}
         self._agreed: set = set()
+        # Downloads that start over when they fail: see UnpackingTask.
+        self._from_zero: set = set()
         # Downloads of a release that is on the drive already, because its file
         # is not right, and those the user lets replace a version kept or for
         # one that was skipped.
@@ -191,6 +200,7 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
         self.bridge.complete_signal.connect(self._on_complete_slot)
         self.bridge.error_signal.connect(self._on_error_slot)
         self.bridge.space_signal.connect(self._on_space_slot)
+        self.bridge.files_signal.connect(self._take_in)
         # As the bridge.
         self.checks = UpdateChecks()
         self.checks.answered.connect(self._on_answer)
@@ -205,7 +215,7 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
         # which is when a file the user dropped in there is new.
         self._tidying = False
         self._stays_reported: set = set()
-        self._tidy_soon = self._timer(0, self.tidy_managed)
+        self._tidy_soon = self._timer(0, self._tidy_when_quiet)
         self._tidy_soon.start()
         # After that, which can bring in more to look for.
         self._check_soon = self._timer(0, self._check_on_open)
@@ -215,7 +225,7 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
         self._age_later.setSingleShot(False)
         self._age_later.start()
         # Once more when a file that was still arriving has had time to settle.
-        self._tidy_later = self._timer((SETTLE_SECONDS + 5) * 1000, self.tidy_managed)
+        self._tidy_later = self._timer((SETTLE_SECONDS + 5) * 1000, self._tidy_when_quiet)
         self._ask_app_later = self._timer(NEEDS_APP_MS, self._refresh_notices)
         self._ask_app_later.start()
         QGuiApplication.instance().applicationStateChanged.connect(self._on_app_state)
@@ -243,7 +253,7 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
         # A nested layout inherits its parent's spacing, and the root is 0.
         header.setSpacing(10)
 
-        title = QLabel("Installed")
+        title = QLabel("Downloaded")
         title.setObjectName("pageTitle")
         header.addWidget(title)
         header.addStretch()
@@ -359,7 +369,7 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
         menu.addSeparator()
         known = not self.inventory_mgr.unreadable
         menu.addAction("Add File…", self._add_file_dialog).setEnabled(known)
-        menu.addAction("Install from List…", self._install_from_list).setEnabled(known)
+        menu.addAction("Download from List…", self._install_from_list).setEnabled(known)
         menu.addAction("Save List…", self._save_list).setEnabled(
             known and bool(self.inventory_mgr.items))
         menu.addSeparator()
@@ -404,42 +414,47 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
         return sum(1 for i in self.listing.images
                    if i.ventoy_path not in listed and not self._adoptable_image(i))
 
-    def _adopt(self, image: UnmanagedImage) -> str:
-        """Adopt one image. "" or why it was left as it is."""
-        found, name = image.identity, self._display_name(image)
-        if (found.key, found.flavor_id) in self._unfinished_editions():
-            # The download would take it for the release it replaces.
-            return (f"A download of {name} is not finished. Adopt {image.filename} when it is, "
-                    "or cancel the download first.")
-        error = self.inventory_mgr.adopt(image, name)
-        if not error:
-            self.listing.forget(image)
-        return error
+    def _adopt(self, images: List[UnmanagedImage], excluded: Dict[str, bool] = {}) -> List[str]:
+        """Adopt images, and note which filenames to leave alone. Returns why
+        some were left as they are."""
+        unfinished, failed, wanted = self._unfinished_editions(), [], []
+        for image in images:
+            found, name = image.identity, self._display_name(image)
+            if (found.key, found.flavor_id) in unfinished:
+                # The download would take it for the release it replaces.
+                failed.append(f"A download of {name} is not finished. Adopt {image.filename} "
+                              "when it is, or cancel the download first.")
+            else:
+                wanted.append((image, name))
+        if wanted or excluded:
+            with self._first_on_drive():
+                errors = self.inventory_mgr.adopt_many(wanted, excluded)
+            for (image, _), error in zip(wanted, errors):
+                if not error:
+                    self.listing.forget(image)
+            failed += [e for e in errors if e]
+        return failed
 
     def _apply_adoption(self, candidates: List[UnmanagedImage], choices: Dict[str, str]):
         if not self._drive_is_there():
             return
         self._next_action()
-        failed = []
-        for candidate in candidates:
-            if choices.get(candidate.ventoy_path, UNDECIDED) == ADOPT:
-                failed.append(self._adopt(candidate))
-        # After the adoptions: being left alone goes by filename, and adopting
-        # a same-named file from another folder would clear the answer.
-        for candidate in candidates:
-            choice = choices.get(candidate.ventoy_path, UNDECIDED)
-            if choice != ADOPT and (choice == EXCLUDE) != candidate.excluded:
-                failed.append(self.inventory_mgr.set_excluded(
-                    candidate.filename, choice == EXCLUDE))
+        chosen = [(c, choices.get(c.ventoy_path, UNDECIDED)) for c in candidates]
+        failed = self._adopt(
+            [c for c, choice in chosen if choice == ADOPT],
+            {c.filename: choice == EXCLUDE for c, choice in chosen
+             if choice != ADOPT and (choice == EXCLUDE) != c.excluded})
 
         self.refresh_installed_list()
         # The same reason holds for all of them when it is about the drive.
-        self._say("Could not adopt", "\n\n".join(dict.fromkeys(f for f in failed if f)))
+        self._say("Could not adopt", "\n\n".join(dict.fromkeys(failed)))
 
     def _drive_is_there(self) -> bool:
         """Asked before anything that writes. When it is gone, the shell puts
         up its page about that."""
-        if not self.away and self.inventory_mgr.present():
+        # While downloads write to it, its absence is noticed soon enough: what
+        # changes the inventory asks for itself.
+        if not self.away and (self.is_writing or self.inventory_mgr.present()):
             return True
         self.check_drive.emit()
         return False
@@ -452,17 +467,26 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
         elif not text:
             self._note_problem()
 
-    def _note_problem(self):
+    def _first_on_drive(self):
+        """A block of small reads and writes to the drive, ahead of what the
+        transfers have to write. Nothing may be asked in it."""
+        return going_first(next((t for t in self._threads if not t.done.is_set()), None))
+
+    def _note_problem(self, text: Optional[str] = None):
         """Put on the page what the last write to the drive could not do."""
         manager = self.inventory_mgr
         # These two are said in places of their own.
         if (not self._closed and not manager.unreadable and not self.away
                 and manager.present()):
-            self.notices.show_notice("problem", manager.last_error)
+            self.notices.show_notice(
+                "problem", manager.last_error if text is None else text)
 
     def drive_stats(self):
         """(free_gb, total_gb) for the sidebar, or (0, 0) if unavailable."""
-        info = DriveDetector.inspect_path(self.drive_path)
+        return self.take_drive_info(DriveDetector.inspect_path(self.drive_path))
+
+    def take_drive_info(self, info):
+        """drive_stats() by somebody who has looked already."""
         if info:
             before, self.drive_info = self.drive_info, info
             if before is None or before.ventoy != info.ventoy:
@@ -479,19 +503,26 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
         # A path of any length would not fit where this is said.
         return f"{label} ({path})" if len(path) <= 24 else label
 
-    @staticmethod
-    def reserved_gb() -> float:
-        """What the transfers in flight have still to write, in GB."""
-        return reserved_bytes() / (1024 ** 3)
+    def reserved_gb(self) -> float:
+        """What the transfers in flight have still to write to this drive, in GB."""
+        return reserved_bytes(folder=self.drive_path) / (1024 ** 3)
 
-    def written_gb(self) -> float:
+    def kept_files(self) -> List[str]:
+        """The partial files written_gb() has to know the size of."""
+        return list(self._spoken_for())
+
+    def written_gb(self, measured: Optional[Dict[str, int]] = None) -> float:
         """What downloads have written that is no ISO yet, in GB: the running
-        ones, and those that wait to be gone on with."""
+        ones, and those that wait to be gone on with. `measured` are the sizes
+        of kept_files(), when somebody has looked already."""
         sizes = {row.leftover.partial.path: row.leftover.partial.size_bytes
                  for row in self.leftovers.rows.values()}
-        for path in self._spoken_for():
-            with contextlib.suppress(OSError):
-                sizes[path] = os.path.getsize(path)
+        if measured is not None:
+            sizes.update(measured)
+        else:
+            for path in self._spoken_for():
+                with contextlib.suppress(OSError):
+                    sizes[path] = os.path.getsize(path)
         sizes.update((t.part_path, t.downloaded_bytes) for t in self.active_tasks.values() if t)
         return sum(sizes.values()) / (1024 ** 3)
 
@@ -503,11 +534,13 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
             self.away = True
             self.interrupted = len(self.running_downloads()) > len(self.running_copies())
             self.listing.close()
+            self.files.close()
             self._tidy_later.stop()
             self._stop_all_verifying()
             return
         self.away = False
         self.listing.reopen()
+        self.files.reopen()
         self.inventory_mgr.load()
         for ck in self._reclaimed - set(self.active_tasks) - set(self._paused):
             # Could not be written down without it.
@@ -519,7 +552,7 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
     def let_go(self) -> List[threading.Event]:
         """Stop using the drive, so that it can be ejected. Each event is set
         once one thread is done with it; set_away(False) takes it back."""
-        quiet = [self.listing.close(), *self._stop_all_verifying(),
+        quiet = [self.listing.close(), self.files.close(), *self._stop_all_verifying(),
                  *(task.done for task in self._threads)]
         self.set_away(True)
         return quiet
@@ -541,11 +574,10 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
             timer.stop()
         self.checks.close()
         self.listing.close()
+        self.files.close()
         self.verifier.stop()
         for task in self._threads:
             task.stop()
-        for task, ck in self._landed.items():
-            self._record_late(ck, task)     # its report will reach nobody
         self._download_tokens.clear()
         self.active_tasks.clear()
 
@@ -557,6 +589,11 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
         for task in sorted(self._threads, key=lambda t: t.is_cancelled):
             limit = CANCEL_SECONDS if task.is_cancelled and not hurry else STOP_SECONDS
             task.done.wait(max(0.0, started + limit - time.monotonic()))
+
+    def from_scratch(self) -> int:
+        """How many of the running downloads would start over."""
+        return sum(1 for task in self.active_tasks.values()
+                   if task is not None and not self.is_copy(task) and not task.can_pause)
 
     def without_old_iso(self) -> List[str]:
         """The running updates that have deleted the ISO they replace."""
@@ -576,6 +613,12 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
         """Look at the drive again, as also on coming back to the window."""
         if self._closed:
             return
+        if self.is_writing and not self.away:
+            # Threads look, and the drive is sorted when the last is through.
+            self.look_for_news.emit()
+            self.listing.request(0)
+            self._refresh_leftovers()
+            return
         was_away = self.away
         self.check_drive.emit()
         if self.away or was_away:
@@ -586,7 +629,7 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
     def refresh_installed_list(self):
         """List the drive again, and bring the rows in line with it."""
         if not self.away:
-            self.listing.request()
+            self.listing.request(0 if self.is_writing else None)
         self._refresh_rows()
 
     def _refresh_rows(self, about: str = ""):
@@ -619,7 +662,8 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
         written = self._being_written()
         for ck, it in records.items():
             card = self.cards.get(ck)
-            look = card is None or about in ("", ck)
+            # While downloads write, _refresh_leftovers() has a thread look.
+            look = not self.is_writing and about in ("", ck)
             if card is None:
                 card = DistroCard(
                     item=it,
@@ -668,7 +712,7 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
                 "No distributions yet",
                 "Browse the catalog to add your first one, or drop ISOs from this computer here.",
                 "Browse Catalog", self.browse_catalog.emit,
-                "Install from List…", self._install_from_list)
+                "Download from List…", self._install_from_list)
         self._show_list(anything)
 
     def _show_list(self, on: bool):
@@ -758,6 +802,8 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
         ("Netinst (Network Installer)" became "Net Install") would otherwise
         leave every drive that already had it on the old one.
         """
+        if self.is_writing:
+            return              # the drive is looked through again after the last one
         manager = self.inventory_mgr
         names = {}
         for ck, item in manager.items.items():
@@ -804,7 +850,7 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
             self.subtitle.setText(
                 "The list of this drive could not be read" if self.inventory_mgr.unreadable
                 # The page itself says so, when there is nothing else on it.
-                else "" if self.scroll.isHidden() else "Nothing installed yet")
+                else "" if self.scroll.isHidden() else "Nothing downloaded yet")
             return
 
         self.subtitle.setText(summary(
@@ -892,11 +938,23 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
     # ------------------------------------------------------- Managed_ISOs
 
     def _on_app_state(self, state):
-        if state == Qt.ApplicationState.ApplicationActive:
+        if state != Qt.ApplicationState.ApplicationActive:
+            return
+        if (self.is_writing or any(self.active_tasks.values())) and not self.away:
+            # The drive is busy writing. It is sorted once there is something
+            # on it to sort.
+            self.look_for_news.emit()
+        else:
             self.refresh()
 
     def _adoption_name(self, image: UnmanagedImage) -> Optional[str]:
         return self._display_name(image) if self._adoptable_image(image) else None
+
+    def _tidy_when_quiet(self):
+        if self.is_writing:
+            self._tidy_later.start()
+        else:
+            self.tidy_managed()
 
     def tidy_managed(self) -> bool:
         """Adopt or move out whatever in Managed_ISOs VEIM does not manage,
@@ -934,6 +992,7 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
             return changed
         finally:
             self._tidying = False
+            self.tidied.emit()
 
     def _report_tidy(self, done: List[Tidied]):
         questions.report_tidy(self, done)

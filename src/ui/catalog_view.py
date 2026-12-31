@@ -16,12 +16,17 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtCore import QObject, Qt, Signal
 
+from src.core.cautions import caution_for
 from src.core.downloader import DownloadTask, probe_size
+from src.core.torrent import TorrentTask
+from src.core.unpacking import UnpackingTask
+from src.core.windows_image import EsdTask
 from src.core.logger import log
 from src.core.recipe_base import X86_64, DistroRecipe, FlavorInfo
 from src.core.definitions import registry
+from src.ui import questions
 from src.ui.components import (
-    Row, FlowLayout, FlavorCombo, StatusLine, SteadyFocus, make_button, EmptyState, restyle,
+    CautionButton, Row, FlowLayout, FlavorCombo, StatusLine, SteadyFocus, make_button, EmptyState, restyle,
     set_button_kind, show_progress, with_key)
 from src.ui.editions import ARCH_MACHINES, ARCH_NAMES, ARCH_STYLES, ARCH_WORDS, catalog_name, default_arch, for_arch
 from src.ui.explain import explain_lookup
@@ -114,7 +119,11 @@ class ReleaseLookup(QObject):
     def _look_up(recipe: DistroRecipe, flavor_id: str) -> Release:
         try:
             info = recipe.fetch_download_info(flavor_id)
-            return Release(info.version, probe_size(info.url) if info.url else 0)
+            size = (TorrentTask(info.url, "").size() if info.torrent
+                    else EsdTask(info.url, "").size() if info.esd
+                    else UnpackingTask(info.url, "", archive=info.archive, member=info.member).size()
+                    if info.archive else probe_size(info.url) if info.url else 0)
+            return Release(info.version, size)
         except Exception as e:
             log.warning(f"Could not look up {recipe.name} ({flavor_id}): {e}")
             return Release(error=explain_lookup(e))
@@ -172,8 +181,12 @@ class CatalogRow(Row):
             self.add_action(self.combo)
             self.combo.setHidden(len(self.flavors) < 2)
 
+        self.caution = CautionButton(self._tell_caution)
+        self.add_action(self.caution)
+        self.caution.hide()
+
         # What you already have should stand out in a long list.
-        self.badge = QLabel("Installed")
+        self.badge = QLabel("Downloaded")
         self.badge.setObjectName("installedBadge")
         self.badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.badge.hide()
@@ -279,6 +292,7 @@ class CatalogRow(Row):
 
     def _render(self):
         flavor = self.current_flavor()
+        self.caution.show_for(caution_for(self.recipe.key, flavor))
 
         if flavor in self._downloading:
             task = self._downloading[flavor]
@@ -340,7 +354,7 @@ class CatalogRow(Row):
             return self._copy_line(flavor), "rowMeta"
         here = sum(f.id in self._installed for f in self.flavors)
         if here and len(self.flavors) > 1:
-            return f"{here} of {len(self.flavors)} editions installed", "rowMeta"
+            return f"{here} of {len(self.flavors)} editions downloaded", "rowMeta"
         return "", "rowMeta"
 
     def _copy_line(self, flavor: str) -> str:
@@ -379,8 +393,11 @@ class CatalogRow(Row):
     def set_installed_flavors(self, flavors: set, on_drive: Optional[Dict[str, str]] = None):
         """What the drive holds: editions VEIM manages, and `on_drive`, the
         paths of copies it does not."""
-        self._installed = flavors
-        self._on_drive = on_drive or {}
+        on_drive = on_drive or {}
+        if (flavors == self._installed and on_drive == self._on_drive
+                and self.lookup.get(self.recipe.key, self.current_flavor()) is None):
+            return              # most rows, each time a download ends
+        self._installed, self._on_drive = flavors, on_drive
         if self.combo is not None:
             self.combo.set_installed(flavors)
         self._sync_state()
@@ -389,6 +406,11 @@ class CatalogRow(Row):
 
     def set_downloading(self, flavor_id: str, task: Optional[DownloadTask] = None):
         """Show `flavor_id` as downloading: starting, or `task`'s progress."""
+        if task is not None and self._downloading.get(flavor_id) is task:
+            # Twice a second, and nothing but the numbers is new.
+            if flavor_id == self.current_flavor():
+                show_progress(self.progress, self.note, task)
+            return
         self._downloading[flavor_id] = task
         self._errors.pop(flavor_id, None)
         if flavor_id == self.current_flavor():
@@ -396,6 +418,8 @@ class CatalogRow(Row):
 
     def set_waiting(self, flavor_id: str, text: str):
         """Say where in line it is, "" once its turn has come."""
+        if self._waiting.get(flavor_id) == text:
+            return
         self._waiting[flavor_id] = text
         if flavor_id == self.current_flavor():
             self._sync_state()
@@ -470,8 +494,17 @@ class CatalogRow(Row):
 
     def _install(self):
         """Download the edition shown."""
+        caution = caution_for(self.recipe.key, self.current_flavor())
+        if caution and caution.erases and not questions.ask_erasing(
+                self, [(self.subject(), caution)]):
+            return
         self._keep_edition()
         self.on_install(self.recipe, self.current_flavor())
+
+    def _tell_caution(self):
+        caution = caution_for(self.recipe.key, self.current_flavor())
+        if caution:
+            questions.tell_caution(self, self.subject(), caution)
 
     def _keep_edition(self):
         """Go back to this edition when the search ends: its progress, and the
@@ -800,5 +833,5 @@ class CatalogView(QWidget):
         row = self.rows.get(key)
         if row:
             # A failure keeps its reason on the row; success says nothing,
-            # because the Installed badge already says it.
+            # because the Downloaded badge already says it.
             row.clear_downloading(flavor_id, "" if ok else message)

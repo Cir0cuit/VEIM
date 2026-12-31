@@ -161,7 +161,7 @@ def test_derived_surfaces_default_without_being_restated():
 
 @pytest.mark.parametrize("name", list(THEMES))
 def test_the_installed_badge_is_readable(name):
-    """success_fg labels the catalog's Installed badge, on success_soft."""
+    """success_fg labels the catalog's Downloaded badge, on success_soft."""
     theme = THEMES[name]
     ratio = contrast(theme.success_fg, theme.success_soft)
     assert ratio >= 4.5, f"{name}: success_fg on success_soft is only {ratio:.1f}:1"
@@ -187,6 +187,29 @@ def test_system_match_follows_the_desktop(qapp, monkeypatch):
                              (Qt.ColorScheme.Unknown, "Dark Modern")):
         monkeypatch.setattr(qapp, "styleHints", lambda s=scheme: Hints(s))
         assert manager._resolve_theme("System").name == expected
+
+
+@pytest.mark.parametrize("theme, asked", [
+    ("Dark Modern", "Dark"), ("Clean Light", "Light"), ("Nord", "Dark"), ("System", "as it is")])
+def test_the_title_bar_is_as_dark_as_the_theme(qapp, monkeypatch, theme, asked):
+    from PySide6.QtCore import Qt
+    from src.ui import theme as theme_module
+    said = []
+
+    class Hints:
+        def setColorScheme(self, scheme):
+            said.append(scheme.name)
+
+        def unsetColorScheme(self):
+            said.append("as it is")
+
+        def colorScheme(self):
+            assert said, "asked how it is set before it was left to itself"
+            return Qt.ColorScheme.Light
+    monkeypatch.setattr(qapp, "styleHints", Hints)
+    manager = theme_module.ThemeManager()
+    manager.set_theme(theme)
+    assert said == [asked]
 
 
 def _hue(value: str) -> float:

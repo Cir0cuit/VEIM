@@ -6,6 +6,7 @@ from PySide6.QtCore import QStandardPaths
 from PySide6.QtWidgets import QDialog, QFileDialog
 
 from src.core import iso_list
+from src.core.cautions import caution_for
 from src.core.inventory import INVENTORY_FILENAME
 from src.core.iso_list import Listed
 from src.ui import questions
@@ -76,19 +77,30 @@ class ListActions:
                 return
             choices, missing = self._choices_from(listed)
             if not choices:
-                self._say("Nothing to install", "The catalog has none of the distributions in "
+                self._say("Nothing to download", "The catalog has none of the distributions in "
                                                 f"{os.path.basename(path)} any more.")
                 return
-            self._install_listed(self._ask_which(choices, missing))
-            self.show_downloads()
+            chosen = self._ask_which(choices, missing)
+            if self._agreed_to_erasing(chosen):
+                self._install_listed(chosen)
+                self.show_downloads()
 
     def _ask_list_path(self) -> str:
         return QFileDialog.getOpenFileName(
-            self, "Install from List", self._folder_for_lists(), OPEN_FILTER)[0]
+            self, "Download from List", self._folder_for_lists(), OPEN_FILTER)[0]
 
     def _ask_which(self, choices: List[Choice], missing: List[str]) -> List[Listed]:
-        dialog = ListDialog(choices, missing, self.free_bytes, parent=self)
+        dialog = ListDialog(choices, missing, self.free_as_seen, parent=self)
         return dialog.chosen() if dialog.exec() == QDialog.DialogCode.Accepted else []
+
+    def _agreed_to_erasing(self, chosen: List[Listed]) -> bool:
+        """Asked once for all automated installers among them."""
+        cautions = []
+        for one in chosen:
+            recipe, caution = offered(one.key, one.flavor_id), caution_for(one.key, one.flavor_id)
+            if recipe and caution and caution.erases:
+                cautions.append((catalog_name(recipe, one.flavor_id), caution))
+        return not cautions or questions.ask_erasing(self, cautions)
 
     def _choices_from(self, listed: List[Listed]) -> Tuple[List[Choice], List[str]]:
         """What can be chosen from, and the names of what the catalog has not."""

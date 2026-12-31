@@ -7,12 +7,13 @@ directory itself lives on -- so an unused /mnt/usb would otherwise be listed as
 a drive advertising the root filesystem's free space. Only paths the kernel
 says are mount points are offered.
 """
+import ctypes
 import json
 import os
 import re
 import shutil
 import platform
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import FrozenSet, Iterator, List, Optional, Set, Tuple
 from PySide6.QtCore import QStorageInfo
@@ -49,11 +50,29 @@ FAT_MAX_FILE_BYTES = 4 * 1024 ** 3 - 1
 def max_file_size(folder: str) -> Optional[int]:
     """The largest file `folder` can hold, in bytes. None when there is no
     limit worth naming or the filesystem is unknown."""
+    return FAT_MAX_FILE_BYTES if filesystem_of(folder).lower() in FAT_FILESYSTEMS else None
+
+
+def filesystem_of(folder: str) -> str:
+    """"exFAT", or "" when that cannot be told. On Windows without Qt, which
+    stops every thread of Python while it waits for the drive."""
+    if os.name == "nt":
+        root, name = ctypes.create_unicode_buffer(1024), ctypes.create_unicode_buffer(64)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        if (kernel32.GetVolumePathNameW(ctypes.c_wchar_p(os.path.abspath(folder)), root, 1024)
+                and kernel32.GetVolumeInformationW(root, None, 0, None, None, None, name, 64)):
+            return name.value
+        return ""
     volume = QStorageInfo(folder)
-    if not volume.isValid():
-        return None
-    name = bytes(volume.fileSystemType()).decode(errors="replace").lower()
-    return FAT_MAX_FILE_BYTES if name in FAT_FILESYSTEMS else None
+    return bytes(volume.fileSystemType()).decode(errors="replace") if volume.isValid() else ""
+
+
+def _room(total: int, used: int, free: int) -> dict:
+    """What DriveInfo says about it."""
+    gb = 1024 ** 3
+    return dict(total_gb=round(total / gb, 2), free_gb=round(free / gb, 2),
+                used_gb=round(used / gb, 2), free_bytes=free,
+                free_pct=round(free / total * 100, 1) if total > 0 else 0.0)
 
 
 @dataclass
@@ -74,6 +93,13 @@ class DriveInfo:
     ventoy: Optional[bool] = None
     # On the disk the operating system runs from.
     is_system: bool = False
+    free_bytes: int = 0
+
+    def measured_again(self) -> "DriveInfo":
+        """The same drive as it is now. What it is does not change, and Qt,
+        which knows it, stops every thread while it waits for the drive."""
+        total, used, free = shutil.disk_usage(self.path)
+        return replace(self, **_room(total, used, free))
 
 
 def _volume_at(path: str) -> Optional[QStorageInfo]:
@@ -219,10 +245,8 @@ class DriveDetector:
 
         try:
             total, used, free = shutil.disk_usage(str(p))
-            total_gb = round(total / (1024**3), 2)
-            free_gb = round(free / (1024**3), 2)
-            used_gb = round(used / (1024**3), 2)
-            free_pct = round((free / total * 100), 1) if total > 0 else 0.0
+            room = _room(total, used, free)
+            total_gb = room["total_gb"]
 
             has_managed = (p / MANAGED_FOLDER).exists()
             label = p.name or str(p)
@@ -255,10 +279,7 @@ class DriveDetector:
                 path=str(p.resolve()),
                 label=label,
                 filesystem=fs_name,
-                total_gb=total_gb,
-                free_gb=free_gb,
-                used_gb=used_gb,
-                free_pct=free_pct,
+                **room,
                 is_ventoy=is_ventoy,
                 is_removable=bool(facts.removable),
                 has_managed_folder=has_managed,

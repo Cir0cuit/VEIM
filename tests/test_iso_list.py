@@ -132,14 +132,14 @@ def test_no_second_question_about_a_name(installed, asked, monkeypatch, tmp_path
 def test_an_empty_drive_has_no_list_to_save(open_workspace):
     lib = open_workspace().library
     assert not menu_action(lib, "Save List…")[1].isEnabled()
-    assert menu_action(lib, "Install from List…")[1].isEnabled()
+    assert menu_action(lib, "Download from List…")[1].isEnabled()
 
 
 # ------------------------------------------------------------------ installing
 
 @pytest.fixture
 def chosen_from(monkeypatch):
-    """Install from List with the dialog replaced; what it was offered."""
+    """Download from List with the dialog replaced; what it was offered."""
     def it(lib, path, pick=lambda choices: [c.listed for c in choices if not c.here]):
         offered = {}
 

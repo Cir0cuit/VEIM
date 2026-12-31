@@ -30,7 +30,7 @@ class MakingRoom:
     def _on_space_slot(self, ck: str, token: object, task: DownloadTask,
                        plan: Union[str, SpacePlan]):
         """The new release does not fit beside the old one."""
-        if self._ask_if_kept(ck, token, task):
+        if self._ask_if_kept(ck, token, task) or self._ask_to_share(ck, token, task):
             return
         if ck in self._agreed:
             if self._may_start(ck, token, task):
@@ -78,7 +78,8 @@ class MakingRoom:
             self._on_error_slot(ck, plan)
             return
         if plan is not None:
-            error = self.inventory_mgr.make_room(ck)
+            with self._first_on_drive():
+                error = self.inventory_mgr.make_room(ck)
             if error:
                 self._on_error_slot(ck, error)
                 return
@@ -102,8 +103,10 @@ class MakingRoom:
             f"The update needs {_gb(plan.needed)} and the drive has {_gb(max(plan.free, 0))} "
             f"free. Deleting {item.filename} ({_gb(plan.old_size)}) first would make room.\n\n"
             "If the download then fails or is cancelled, neither the old ISO nor the "
-            "new one will be on the drive. A failed download keeps its partial file "
-            "and resumes when started again; a cancelled one is discarded.",
+            "new one will be on the drive. " +
+            ("A failed download keeps its partial file and resumes when started again; "
+             "a cancelled one is discarded." if plan.resumes else
+             "This image comes compressed, so a failed download starts over."),
             "Delete Old ISO and Download")
 
     # -- the ones set aside ---------------------------------------------------
@@ -169,7 +172,8 @@ class MakingRoom:
         if ck not in self._reclaimed or item is None:
             self._reclaimed.discard(ck)
             return
-        self.inventory_mgr.remove_entry(ck, delete_file=False)
+        with self._first_on_drive():
+            self.inventory_mgr.remove_entry(ck, delete_file=False)
         if not self.inventory_mgr.present():
             return              # set_away() does it, once the drive is back
         self._reclaimed.discard(ck)
@@ -180,4 +184,4 @@ class MakingRoom:
                 f"The old ISO had been deleted to make room, so {item.display_name} is no "
                 "longer on the drive.")
             self._add_download_card(recipe, item.flavor_id, ck).show_error(
-                self._failure_text(ck, self._find_leftovers()))
+                self._failure_text(ck, [] if self.is_writing else self._find_leftovers()))

@@ -1,5 +1,6 @@
+import colorsys
 import os
-from typing import Dict, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 from PySide6.QtGui import QPixmap, QImage
 from PySide6.QtCore import Qt
 from src.core import definitions, paths
@@ -72,6 +73,44 @@ ICON_URLS = {
     # this particular file. 500px is the largest pre-rendered width.
     "slackware": "https://upload.wikimedia.org/wikipedia/commons/thumb/3/34/Slackware_logo.svg/500px-Slackware_logo.svg.png",
 
+    # Appliances and more tools
+    "batocera": "https://raw.githubusercontent.com/homarr-labs/dashboard-icons/main/png/batocera-linux.png",
+    "libreelec": "https://raw.githubusercontent.com/homarr-labs/dashboard-icons/main/png/libreelec.png",
+    "truenas": "https://raw.githubusercontent.com/homarr-labs/dashboard-icons/main/svg/truenas.svg",
+    "openmediavault": "https://raw.githubusercontent.com/homarr-labs/dashboard-icons/main/svg/openmediavault.svg",
+    "ghostbsd": "https://avatars.githubusercontent.com/ghostbsd?s=460",
+    "hirens": "https://www.hirensbootcd.org/favicon.svg",
+    "memtest86": "https://www.memtest86.com/apple-touch-icon.png",
+    "finnix": "https://avatars.githubusercontent.com/finnix?s=460",
+    "opnsense": "https://raw.githubusercontent.com/homarr-labs/dashboard-icons/main/svg/opnsense.svg",
+    "foxclone": "https://foxclone.org/images/mirrorfox_transp.png",
+    "chromeos_flex": "https://commons.wikimedia.org/wiki/Special:FilePath/Google_Chrome_icon_(February_2022).svg",
+    "steamos": "https://raw.githubusercontent.com/homarr-labs/dashboard-icons/main/png/steam.png",
+    "freedos": "https://commons.wikimedia.org/wiki/Special:FilePath/FreeDOS_logo4_2010.svg",
+    "uefi_shell": "https://commons.wikimedia.org/wiki/Special:FilePath/Uefi_logo.svg",
+
+    # More desktops
+    "anduinos": "https://www.anduinos.com/apple-touch-icon.png",
+    "bunsenlabs": "https://avatars.githubusercontent.com/BunsenLabs?s=460",
+    "chimera": "https://avatars.githubusercontent.com/chimera-linux?s=460",
+    "deepin": "https://commons.wikimedia.org/wiki/Special:FilePath/Deepin_logo.svg",
+    "guix": "bundled:guix.svg",
+    "minios": "https://minios.dev/assets/svg/minios_icon.svg",
+    "pardus": "https://avatars.githubusercontent.com/pardus?s=460",
+    "pureos": "https://pureos.net/images/favicon-192x192.png",
+    "slax": "https://www.slax.org/favicon.ico",
+    "solus": "https://commons.wikimedia.org/wiki/Special:FilePath/Solus.svg",
+    "ucs": "https://avatars.githubusercontent.com/univention?s=460",
+    "ultramarine": "https://avatars.githubusercontent.com/Ultramarine-Linux?s=460",
+    "vanilla": "https://avatars.githubusercontent.com/Vanilla-OS?s=460",
+
+    # Windows
+    "windows11": "https://commons.wikimedia.org/wiki/Special:FilePath/Windows_logo_-_2021.svg",
+    "windows10": "https://commons.wikimedia.org/wiki/Special:FilePath/Windows_logo_-_2012.svg",
+    "windows11_business": "https://commons.wikimedia.org/wiki/Special:FilePath/Windows_logo_-_2021.svg",
+    "windows10_business": "https://commons.wikimedia.org/wiki/Special:FilePath/Windows_logo_-_2012.svg",
+    "windows_server": "https://commons.wikimedia.org/wiki/Special:FilePath/Windows_logo_-_2021.svg",
+
     # Enterprise / virtualisation / high security
     "rocky": "https://commons.wikimedia.org/wiki/Special:FilePath/Rocky_Linux_logo.svg",
     "proxmox": "https://raw.githubusercontent.com/walkxcode/dashboard-icons/main/svg/proxmox.svg",
@@ -118,6 +157,7 @@ class IconManager:
         self.pixmap_cache: Dict[Tuple[str, int, float], QPixmap] = {}
         self._backdrop_cache: Dict[str, bool] = {}
         self._hue_cache: Dict[str, Optional[float]] = {}
+        self._last: Tuple[str, QImage] = "", QImage()
 
     def _icon_path(self, key: str) -> Optional[str]:
         """A copy in the icon cache wins; otherwise the one that ships with the
@@ -143,7 +183,7 @@ class IconManager:
         cache_file = self._icon_path(k)
         if cache_file:
             try:
-                pix = QPixmap(cache_file)
+                pix = QPixmap.fromImage(self._decoded(cache_file))
                 if not pix.isNull():
                     target_px = int(size * dpr)
                     scaled = pix.scaled(
@@ -175,8 +215,8 @@ class IconManager:
         visible = self._visible_pixels(k)
         if visible:
             dark = sum(
-                1 for c in visible
-                if 0.2126 * c.red() + 0.7152 * c.green() + 0.0722 * c.blue() < 70
+                1 for red, green, blue in visible
+                if 0.2126 * red + 0.7152 * green + 0.0722 * blue < 70
             )
             # Nearly every visible pixel dark => the logo IS the dark shape.
             needs = dark / len(visible) >= 0.85
@@ -199,9 +239,10 @@ class IconManager:
         # which for a multicoloured mark is mud. The hue is then the mean within
         # that bin, so two blues are still two blues.
         bins = [[0.0, 0.0] for _ in range(12)]     # weight, weighted hue
-        for c in self._visible_pixels(k):
-            if c.hsvSaturationF() > 0.35 and c.valueF() > 0.25:
-                hue, weight = c.hsvHueF() * 360, c.hsvSaturationF()
+        for red, green, blue in self._visible_pixels(k):
+            hue, weight, value = colorsys.rgb_to_hsv(red / 255, green / 255, blue / 255)
+            if weight > 0.35 and value > 0.25:
+                hue *= 360
                 bucket = bins[int(hue // 30) % 12]
                 bucket[0] += weight
                 bucket[1] += hue * weight
@@ -212,16 +253,26 @@ class IconManager:
         self._hue_cache[k] = hue
         return hue
 
-    def _visible_pixels(self, key: str) -> list:
-        """The opaque pixels of a 24px thumbnail: enough to judge a logo by."""
+    def _decoded(self, path: str) -> QImage:
+        """The picture in a file. The last one is kept: a row wants it to show,
+        and to judge how."""
+        if self._last[0] != path:
+            self._last = path, QImage(path)
+        return self._last[1]
+
+    def _visible_pixels(self, key: str) -> List[Tuple[int, int, int]]:
+        """The opaque pixels of a 24px thumbnail, as (red, green, blue): enough
+        to judge a logo by."""
         path = self._icon_path(key)
-        image = QImage(path) if path else QImage()
+        image = self._decoded(path) if path else QImage()
         if image.isNull():
             return []
         small = image.scaled(24, 24, Qt.AspectRatioMode.IgnoreAspectRatio,
                              Qt.TransformationMode.SmoothTransformation)
-        pixels = (small.pixelColor(x, y) for y in range(24) for x in range(24))
-        return [c for c in pixels if c.alpha() > 128]
+        # All at once: asking for each of them took longer than everything else.
+        data = bytes(small.convertToFormat(QImage.Format.Format_RGBA8888).constBits())
+        return [(data[i], data[i + 1], data[i + 2]) for i in range(0, len(data), 4)
+                if data[i + 3] > 128]
 
 
 icon_manager = IconManager()

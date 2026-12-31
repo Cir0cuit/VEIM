@@ -6,7 +6,7 @@
 
 **Ventoy Easy ISO Manager**
 
-Download Linux, BSD and rescue-tool ISOs straight onto your [Ventoy](https://www.ventoy.net/)
+Download Linux, BSD, Windows and rescue-tool ISOs straight onto your [Ventoy](https://www.ventoy.net/)
 USB drive, and keep every one of them up to date — all from one window.
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue.svg)
@@ -15,7 +15,7 @@ USB drive, and keep every one of them up to date — all from one window.
 [![Latest release](https://img.shields.io/github/v/release/Cir0cuit/VEIM)](https://github.com/Cir0cuit/VEIM/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/Cir0cuit/VEIM/total)](https://github.com/Cir0cuit/VEIM/releases)
 
-[**Download**](https://github.com/Cir0cuit/VEIM/releases/latest) · 68 distributions and tools · 401 editions
+[**Download**](https://github.com/Cir0cuit/VEIM/releases/latest) · 100 distributions and tools · 580 editions
 
 Project page: https://cir0cuit.dev/veim
 
@@ -27,8 +27,8 @@ Project page: https://cir0cuit.dev/veim
 
 ## What VEIM does
 
-**Builds your drive.** Browse a catalog of 68 distributions and tools — 401
-editions between them, 95 for ARM64 — and download any of them straight onto the drive. No
+**Builds your drive.** Browse a catalog of 100 distributions and tools — 580
+editions between them, 165 for ARM64 — and download any of them straight onto the drive. No
 download pages, no mirror lists, no copying files around afterwards.
 
 **Keeps it current.** One click checks every ISO VEIM manages against the
@@ -41,9 +41,9 @@ is still intact. The Ventoy boot menu gets readable names — `Linux Mint
 Cinnamon 22.3` instead of `linuxmint-22.3-cinnamon-64bit.iso`.
 
 > **VEIM needs a Ventoy drive.** Ventoy is a separate tool that you install
-> onto the USB drive once, [from its own site](https://www.ventoy.net/). VEIM
-> manages the ISO files on that drive. It never formats, partitions or
-> reflashes anything.
+> onto the USB drive once, [from its own site](https://www.ventoy.net/);
+> installing it erases the drive. VEIM manages the ISO files on that drive. It never
+> formats, partitions or reflashes anything.
 
 ## Get VEIM
 
@@ -55,7 +55,13 @@ else is needed.
 |---|---|
 | **Windows** | `VEIM-x.y.z-windows-setup.exe` installs for your user only, so there is no administrator prompt. Prefer not to install? `VEIM-x.y.z-windows-portable.zip` runs from wherever you unpack it. |
 | **macOS** | `VEIM-x.y.z-macos-arm64.dmg` for Apple Silicon, `-x86_64.dmg` for Intel. Needs macOS 14 or newer. Open it and drag VEIM to Applications. |
-| **Linux** | `VEIM-x.y.z-x86_64.AppImage`, or `-aarch64.AppImage` for ARM64, which needs glibc 2.39 (Ubuntu 24.04, Debian 13, Fedora 40, or newer). Make it executable (`chmod +x`) once, then double-click. |
+| **Linux** | `VEIM-x.y.z-x86_64.AppImage`, which needs glibc 2.35 (Ubuntu 22.04, Debian 12, Fedora 36, or newer), or `-aarch64.AppImage` for ARM64, which needs glibc 2.39 (Ubuntu 24.04, Debian 13, Fedora 40, or newer). Make it executable (`chmod +x`) once, then double-click. |
+
+> **The macOS builds are not tested by hand.** The maintainer has no Mac. The
+> automated tests run on macOS, and every build is opened there and used with a
+> virtual drive before it is released. Issues that occur only on
+> macOS stay open until somebody with a Mac fixes them, tests the fix and opens a
+> pull request. [CONTRIBUTING.md](CONTRIBUTING.md#macos) says how.
 
 <details>
 <summary>Windows or macOS says the app is unidentified</summary>
@@ -98,7 +104,7 @@ Settings and the ISOs on your drives stay as they are.
 1. Open VEIM and plug in the Ventoy drive. It appears in the list by itself,
    marked **Ventoy**. Pick it, or **Browse Folder…** to it. A freshly made drive
    and one you have been using for years both work.
-2. **Installed** shows what is on the drive. If there are ISOs you copied there
+2. **Downloaded** shows what is on the drive. If there are ISOs you copied there
    yourself, an **Adopt ISOs** button offers to take over the ones VEIM
    recognises, so they can be checked and updated like the rest. Every image
    VEIM does not manage is listed under **Not managed by VEIM**: the ones it
@@ -123,9 +129,10 @@ That's the whole workflow. The rest of this page is detail.
 
 </div>
 
-68 distributions and tools, 401 editions, in nine categories: Beginner
+100 distributions and tools, 580 editions, in eleven categories: Beginner
 Friendly, General Purpose, Rolling Release, Enthusiast, Gaming & Performance,
-Security & Privacy, Server & Enterprise, Rescue & Diagnostics, and Lightweight.
+Media & Retro Gaming, Security & Privacy, Server & Enterprise, Rescue &
+Diagnostics, Lightweight, and Windows.
 
 - **x86-64 or ARM64.** An ISO starts only on computers with the processor it is
   for, so there are two catalogs: blue for PCs with Intel or AMD, orange for
@@ -134,6 +141,11 @@ Security & Privacy, Server & Enterprise, Rescue & Diagnostics, and Lightweight.
   ARM64 image is marked **(ARM64)** in the library and in the boot menu; it
   needs an ARM64 computer with UEFI firmware, which most single-board computers
   and Macs do not have.
+- **Warnings.** Some images can erase a disk with little or no confirmation.
+  A red triangle marks automated installers: VEIM asks before it downloads one,
+  and its name in Ventoy's menu begins with `[AUTO INSTALLER - ERASES DISK]`. A
+  yellow triangle marks a dangerous option that is easy to choose by mistake.
+  Point at a triangle, or click it, to read what the image does.
 - **Search** matches names, descriptions and edition names, in any order:
   `fedora kde`, `mint xfce`, `net install`. A row found by an edition's name has
   that edition selected. When only the other catalog has a match, it says so.
@@ -145,7 +157,10 @@ Security & Privacy, Server & Enterprise, Rescue & Diagnostics, and Lightweight.
   and whether it fits on the drive.
 - **Download** starts right there and shows progress on the row, so you can
   keep browsing and start the next one.
-- An edition that is already on the drive shows **Installed**; its updates
+- **Windows** comes from Microsoft and nowhere else: Windows 11 and 10, Home to
+  Enterprise, in 15 languages, for x86-64 and ARM64, and Windows Server. See
+  [Windows 11 and 10](#windows-11-and-10).
+- An edition that is already on the drive shows **Downloaded**; its updates
   come from its row in the library. One that is on the drive but not managed by
   VEIM shows **Adopt**. The **On this drive** filter lists both.
 
@@ -153,21 +168,25 @@ Security & Privacy, Server & Enterprise, Rescue & Diagnostics, and Lightweight.
 
 | Category | Distributions |
 |---|---|
-| **Beginner Friendly** | elementary OS, FydeOS, Linux Lite, Linux Mint, Pop!_OS, TUXEDO OS, Ubuntu, Ubuntu LTS, Zorin OS |
-| **General Purpose** | Debian, Fedora, Fedora Atomic Desktops, Fedora Labs, Fedora Spins, KDE Neon, Mageia, MX Linux, openSUSE Leap, openSUSE Tumbleweed |
+| **Beginner Friendly** | AnduinOS, ChromeOS Flex, elementary OS, FydeOS, Linux Lite, Linux Mint, Pop!_OS, TUXEDO OS, Ubuntu, Ubuntu LTS, Zorin OS |
+| **General Purpose** | Debian, deepin, Fedora, Fedora Atomic Desktops, Fedora Labs, Fedora Spins, GhostBSD, KDE Neon, Mageia, MX Linux, openSUSE Leap, openSUSE Tumbleweed, Pardus, Solus, Ultramarine Linux, Vanilla OS |
 | **Rolling Release** | Arch Linux, Artix Linux, Artix Linux (dinit, runit, s6), EndeavourOS, Manjaro, Omarchy |
-| **Enthusiast** | Devuan, Gentoo, NixOS, Slackware, Void Linux |
-| **Gaming & Performance** | Bazzite, CachyOS, Garuda Linux, Nobara Project, PikaOS |
-| **Security & Privacy** | CAINE, HackerOS, Kali Linux, Parrot OS, Qubes OS, Tails |
-| **Server & Enterprise** | AlmaLinux OS, CentOS Stream, FreeBSD, IPFire, openEuler, Oracle Linux, Proxmox, Rocky Linux, Talos Linux, XCP-ng |
-| **Rescue & Diagnostics** | Clonezilla, GParted Live, Grml, hrmpf, Memtest86+, netboot.xyz, Rescuezilla, ShredOS, Super GRUB2 Disk, SystemRescue |
-| **Lightweight** | Alpine Linux, antiX, Puppy Linux, Q4OS, SparkyLinux, SparkyLinux Rolling, Tiny Core Linux |
+| **Enthusiast** | Chimera Linux, Devuan, Gentoo, GNU Guix System, NixOS, Slackware, Void Linux |
+| **Gaming & Performance** | Bazzite, CachyOS, Garuda Linux, Nobara Project, PikaOS, SteamOS Recovery |
+| **Media & Retro Gaming** | Batocera.linux, LibreELEC |
+| **Security & Privacy** | CAINE, HackerOS, Kali Linux, Parrot OS, PureOS, Qubes OS, Tails |
+| **Server & Enterprise** | AlmaLinux OS, CentOS Stream, FreeBSD, IPFire, openEuler, openmediavault, OPNsense, Oracle Linux, Proxmox, Rocky Linux, Talos Linux, TrueNAS, Univention Corporate Server, XCP-ng |
+| **Rescue & Diagnostics** | Clonezilla, Finnix, Foxclone, FreeDOS, GParted Live, Grml, Hiren's BootCD PE, hrmpf, MemTest86 (PassMark), Memtest86+, netboot.xyz, Rescuezilla, ShredOS, Super GRUB2 Disk, SystemRescue, UEFI Shell |
+| **Lightweight** | Alpine Linux, antiX, BunsenLabs Linux, MiniOS, Puppy Linux, Q4OS, Slax, SparkyLinux, SparkyLinux Rolling, Tiny Core Linux |
+| **Windows** | Windows 10, Windows 10 Enterprise, Windows 11, Windows 11 Enterprise, Windows Server |
 
 <details>
 <summary>Every edition, by entry</summary>
 
 **Beginner Friendly**
 
+- **AnduinOS** — LTS, Latest · also for ARM64
+- **ChromeOS Flex** — Stable
 - **elementary OS** — Standard 64-bit Edition · ARM64: Standard Edition
 - **FydeOS** — Intel Modern (6th - 14th Gen), AMD Graphics & APUs, Intel Slim (Celeron & Pentium), Surface Go, Surface Go 2, Surface Go 3, Surface Go 4, Surface Pro 4, Surface Pro 5, Surface Pro 6, Surface Pro 7, Surface Pro 7+, Surface Pro 8
 - **Linux Lite** — 64-bit (Xfce)
@@ -181,15 +200,21 @@ Security & Privacy, Server & Enterprise, Rescue & Diagnostics, and Lightweight.
 **General Purpose**
 
 - **Debian** — Net Install, Live GNOME, Live KDE Plasma, Live Xfce, Live Cinnamon, Live MATE, Live LXQt, Live LXDE, Live Standard (Console), DVD-1 (offline installer), Debian Edu netinst, Live Debian Junior · ARM64: Net Install, DVD-1 (offline installer)
-- **Fedora** — Workstation (GNOME), KDE Plasma Desktop, Server (DVD), Server (Net Install), IoT, Everything (Net Install), IoT Simplified Provisioner, CoreOS · also for ARM64
+- **deepin** — Desktop · also for ARM64
+- **Fedora** — Workstation (GNOME), KDE Plasma Desktop, Server (DVD), Server (Net Install), IoT, Everything (Net Install), CoreOS · also for ARM64
 - **Fedora Atomic Desktops** — Silverblue (GNOME), Kinoite (KDE Plasma), Sway Atomic, Budgie Atomic, COSMIC Atomic · ARM64: Silverblue (GNOME), Kinoite (KDE Plasma), COSMIC Atomic
 - **Fedora Labs** — Astronomy, Design Suite, Games, Jam, Python Classroom, Robotics Suite, Scientific, Security Lab · ARM64: Python Classroom, Scientific
 - **Fedora Spins** — Xfce, Cinnamon, Budgie, COSMIC, MATE-Compiz, LXQt, LXDE, i3, Sway, Miracle, KDE Plasma Mobile, Sugar on a Stick · ARM64: Xfce, COSMIC, LXQt, i3, Miracle, KDE Plasma Mobile, Sugar on a Stick
+- **GhostBSD** — MATE, Xfce
 - **KDE Neon** — User Edition, Mobile Edition
 - **Mageia** — Classic Installer (DVD), Live Edition (KDE Plasma), Live Edition (GNOME), Live Edition (Xfce), Network installer
 - **MX Linux** — Xfce, Xfce AHS, KDE Plasma, Fluxbox
 - **openSUSE Leap** — Leap (DVD), Leap (Net Install), Leap OEM self-install (KDE), Leap OEM self-install (GNOME), Leap Immutable (self-install) · ARM64: Leap (DVD), Leap (Net Install), Leap Immutable (self-install)
 - **openSUSE Tumbleweed** — Tumbleweed (DVD), Tumbleweed Live (KDE Plasma), Tumbleweed Live (GNOME), Tumbleweed (Net Install), Tumbleweed Live (Xfce), Tumbleweed Rescue CD, MicroOS, Tumbleweed OEM self-install (KDE), Tumbleweed OEM self-install (GNOME) · ARM64: Tumbleweed (DVD), Tumbleweed Live (KDE Plasma), Tumbleweed Live (GNOME), Tumbleweed (Net Install), Tumbleweed Live (Xfce), Tumbleweed Rescue CD, MicroOS
+- **Pardus** — Xfce, GNOME, Server
+- **Solus** — Budgie, GNOME, Plasma, Xfce
+- **Ultramarine Linux** — Plasma, GNOME, Xfce, Niri · also for ARM64
+- **Vanilla OS** — Stable · also for ARM64
 
 **Rolling Release**
 
@@ -202,8 +227,10 @@ Security & Privacy, Server & Enterprise, Rescue & Diagnostics, and Lightweight.
 
 **Enthusiast**
 
+- **Chimera Linux** — GNOME, Plasma, Base · also for ARM64
 - **Devuan** — Desktop Live, Net Install, Server, Minimal Live, Desktop (offline installer) · ARM64: Netboot Installer
 - **Gentoo** — Minimal Install CD, LiveGUI · ARM64: Minimal Install CD
+- **GNU Guix System** — Installer
 - **NixOS** — Graphical Live Installer (GNOME), Minimal Console Edition · also for ARM64
 - **Slackware** — Install DVD (64-bit)
 - **Void Linux** — Base (glibc), Xfce (glibc), Base (musl), Xfce (musl) · also for ARM64
@@ -215,13 +242,20 @@ Security & Privacy, Server & Enterprise, Rescue & Diagnostics, and Lightweight.
 - **Garuda Linux** — Dr460nized (KDE), Dr460nized Gaming Edition, GNOME Edition, KDE Lite, Xfce Edition, Cinnamon Edition, Mokka (KDE), Hyprland Edition, Sway Edition, i3 Edition, COSMIC
 - **Nobara Project** — Desktop (KDE Plasma, Tessel or GNOME), Steam HTPC, Steam Handheld
 - **PikaOS** — Full (Zoolander or KDE Plasma), Minimal (text installer)
+- **SteamOS Recovery** — Steam Deck
+
+**Media & Retro Gaming**
+
+- **Batocera.linux** — x86-64
+- **LibreELEC** — Generic PC
 
 **Security & Privacy**
 
 - **CAINE** — Live 64-bit
 - **HackerOS** — LTS Edition, Official Edition, Cybersecurity Edition, Gaming Edition, Official: GNOME, Official: Xfce, NVIDIA
-- **Kali Linux** — Installer, Net Install, Kali Purple · ARM64: Installer, Net Install
+- **Kali Linux** — Installer, Net Install, Kali Purple, Live, Installer Everything, Live Everything · ARM64: Installer, Net Install, Live
 - **Parrot OS** — Security Edition, Home Edition, Hack The Box Edition, Hyprland, LXQt, MATE · ARM64: Security Edition, Home Edition
+- **PureOS** — GNOME, Plasma
 - **Qubes OS** — Installer
 - **Tails** — Standard ISO
 
@@ -232,48 +266,68 @@ Security & Privacy, Server & Enterprise, Rescue & Diagnostics, and Lightweight.
 - **FreeBSD** — Installer (disc1), Installer with packages (dvd1), Net Install (bootonly) · also for ARM64
 - **IPFire** — Installer x86_64 · ARM64: Installer
 - **openEuler** — LTS (DVD), LTS (Net Install), Innovation (DVD), Innovation (Net Install), DevStation, Edge (LTS), Embedded (UEFI) · ARM64: LTS (DVD), LTS (Net Install), Innovation (DVD), Innovation (Net Install), DevStation, Edge (LTS)
+- **openmediavault** — Installer
+- **OPNsense** — Live and Installer
 - **Oracle Linux** — Full DVD, Boot · also for ARM64
 - **Proxmox** — Virtual Environment, Backup Server, Mail Gateway, Datacenter Manager · ARM64: Virtual Environment
 - **Rocky Linux** — DVD, Minimal, Boot, Live Workstation, Live Workstation Lite, Live KDE · also for ARM64
 - **Talos Linux** — Bare metal (amd64) · ARM64: Bare metal
+- **TrueNAS** — Community Edition
+- **Univention Corporate Server** — Installer
 - **XCP-ng** — Installer, Net Install
 
 **Rescue & Diagnostics**
 
 - **Clonezilla** — Alternative Stable (Ubuntu Base), Standard Stable (Debian Base)
+- **Finnix** — Live
+- **Foxclone** — Live
+- **FreeDOS** — LiveCD (legacy BIOS)
 - **GParted Live** — Live AMD64
 - **Grml** — Full, Small · also for ARM64
+- **Hiren's BootCD PE** — PE x64
 - **hrmpf** — x86_64 · ARM64: Standard
+- **MemTest86 (PassMark)** — Free
 - **Memtest86+** — 64-bit, 64-bit (GRUB) · ARM64: Standard, GRUB
 - **netboot.xyz** — Standard ISO, Secure Boot ISO, UEFI (.efi), UEFI SNP (.efi), Legacy ISO (no USB NIC drivers), Multiarch ISO (x86-64 and ARM64) · ARM64: Standard ISO, Secure Boot ISO, UEFI (.efi), UEFI SNP (.efi)
 - **Rescuezilla** — Standard 64-bit
 - **ShredOS** — Standard x86-64, Lite x86-64
 - **Super GRUB2 Disk** — Hybrid (BIOS and UEFI), 64-bit UEFI, Legacy BIOS, 32-bit UEFI, Multiarch USB image (Secure Boot)
 - **SystemRescue** — Live AMD64
+- **UEFI Shell** — Shell
 
 **Lightweight**
 
 - **Alpine Linux** — Standard x86_64, Extended x86_64, Virtual x86_64, Xen x86_64 · ARM64: Standard, Virtual
 - **antiX** — Full, Core
+- **BunsenLabs Linux** — Openbox
+- **MiniOS** — Standard, Toolbox, Ultra, Minimum
 - **Puppy Linux** — BookwormPup64, FossaPup64, TrixiePup64, ResolutePup64 (Ubuntu 26.04), S15Pup64 (Slackware 15), VoidPup64, TrixiePup64 Retro (X11)
 - **Q4OS** — KDE Plasma Live, Trinity Live, Install CD
+- **Slax** — 64-bit
 - **SparkyLinux** — Xfce Edition, KDE Plasma Edition, LXQt Edition, MATE Edition, MinimalGUI (Openbox), MinimalCLI
 - **SparkyLinux Rolling** — Xfce, KDE Plasma, LXQt, MATE, MinimalGUI (Openbox), MinimalCLI, GameOver, Multimedia, Rescue, MinimalGUI (Labwc)
 - **Tiny Core Linux** — CorePlus (x86), TinyCore (x86), CorePure64 (x86_64), TinyCorePure64 (x86_64), Core (x86)
+
+**Windows**
+
+- **Windows 10** — English (United States), English (International), Chinese (Simplified), Dutch, French, German, Italian, Japanese, Korean, Polish, Portuguese (Brazil), Russian, Spanish, Turkish, Ukrainian · also for ARM64
+- **Windows 10 Enterprise** — English (United States), English (International), Chinese (Simplified), Dutch, French, German, Italian, Japanese, Korean, Polish, Portuguese (Brazil), Russian, Spanish, Turkish, Ukrainian · also for ARM64
+- **Windows 11** — English (United States), English (International), Chinese (Simplified), Dutch, French, German, Italian, Japanese, Korean, Polish, Portuguese (Brazil), Russian, Spanish, Turkish, Ukrainian · also for ARM64
+- **Windows 11 Enterprise** — English (United States), English (International), Chinese (Simplified), Dutch, French, German, Italian, Japanese, Korean, Polish, Portuguese (Brazil), Russian, Spanish, Turkish, Ukrainian · also for ARM64
+- **Windows Server** — 2025, 2022, 2019
 
 </details>
 
 <!-- catalog:end -->
 
-Two things are left out on purpose. Kali's Live and Everything images are
-torrent-only, so there is nothing to download from. And images whose filename
-never changes between releases — Bazzite's `-stable`, `netboot.xyz.iso`,
-anything `-latest` — download and update fine through the catalog, but a copy
-already on a drive can't be told apart from an older one, so those are never
-offered for adoption (see below).
+Images whose filename never changes between releases — Bazzite's `-stable`,
+`netboot.xyz.iso`, anything `-latest` — download and update fine through the
+catalog, but a copy already on a drive can't be told apart from an older one, so
+those are never offered for adoption (see below).
 
-Missing a project? Adding one is a small, well-trodden job —
-[CONTRIBUTING.md](CONTRIBUTING.md) walks through it.
+Missing a project? Adding one is a small, well-trodden job — the
+[CONTRIBUTING.md of VEIM-definitions](https://github.com/Cir0cuit/VEIM-definitions/blob/main/CONTRIBUTING.md)
+on GitHub walks through it.
 
 ## Keeping the drive up to date
 
@@ -284,7 +338,7 @@ Rows read **Checking…** while they wait, then each one shows:
 |---|---|
 | **Up to date** | The version on the drive is what the project publishes now. |
 | **Update to 44** | There is a newer release. The row's button names it, and pressing it downloads that release. **Update All** does so for every such row. |
-| **Newer than 43** | The drive holds a *later* release than VEIM can find — a beta you fetched yourself, say. Nothing is offered, because it would be a downgrade. |
+| **Newer than the catalog's 43** | The drive holds a *later* release than VEIM can find — a beta you fetched yourself, say. Nothing is offered, because it would be a downgrade. |
 | **No current release** | The project's download page couldn't be read just now: a mirror is down, or the page has changed. The ISO is fine to boot. VEIM says this instead of guessing, and the row says why. |
 | **Check failed** | The project could not be reached. |
 | **No longer in the catalog** | VEIM's catalog has dropped this edition. The ISO still boots; VEIM cannot update it. |
@@ -303,7 +357,8 @@ Point at a block to see which ISO it is.
 
 The update button downloads the new release and replaces the old one. The progress
 shows on the row itself, with a **Cancel** button; when a mirror does not say how
-big the file is, the row reads **N/A%** and counts the megabytes received. The old ISO stays on the
+big the file is, the row reads **size unknown** and
+counts the megabytes received. The old ISO stays on the
 drive and bootable until the new file has fully arrived, been verified and been
 written out to the drive; only then is it swapped in and the old one removed.
 What `ventoy.json` sets for the old ISO — persistence, auto install, a
@@ -333,7 +388,7 @@ How VEIM finds each project's current release - its *definitions* - is kept
 in a [repository of its own](https://github.com/Cir0cuit/VEIM-definitions),
 so a recipe a redesigned page has broken is fixed there rather than in a new
 VEIM. Every time VEIM starts it asks whether newer definitions have been
-published; when they have, it downloads them (about 60 KB), checks them
+published; when they have, it downloads them (about 190 KB), checks them
 against their published SHA-256, and uses them from then on. Nothing to
 install, nothing to click. Offline, or if a download cannot be used, VEIM
 carries on with the definitions it has - at worst the ones it was installed
@@ -344,8 +399,8 @@ below.)
 
 | | |
 |---|---|
-| `Ctrl+F` | Search the catalog, or filter the installed list |
-| `Ctrl+1`, `Ctrl+2`, `Ctrl+3` | Installed, x86-64 catalog, ARM64 catalog |
+| `Ctrl+F` | Search the catalog, or filter the Downloaded page |
+| `Ctrl+1`, `Ctrl+2`, `Ctrl+3` | Downloaded, x86-64 catalog, ARM64 catalog |
 | `Ctrl+R` | Check All Updates |
 | `Ctrl+U` | Update All |
 | `F5` | Read the drive again |
@@ -356,10 +411,11 @@ On macOS, use Command instead of Ctrl.
 
 ### On your computer
 
-Drop image files on the VEIM window, or choose **Add File…** in the **⋯** menu.
+Drop image files on the VEIM window, or choose **Add File…** in the **⋯** menu at
+the top of the Downloaded page.
 VEIM copies ISO, WIM, IMG, VHD(X), `.vtoy` and `.efi` files onto the drive. An ISO
-it recognises joins the list and is kept up to date; anything else, a Windows
-ISO for example, goes to the root of the drive, where Ventoy boots it. Your
+it recognises joins the list and is kept up to date; anything else goes to the
+root of the drive, where Ventoy boots it. Your
 original stays where it is, and nothing on the drive is overwritten.
 
 ### Already on the drive
@@ -417,24 +473,25 @@ are skipped here too. VEIM never checks or updates these, but each row can:
   with each update.
 - **Delete** — remove it from the drive, after asking.
 
-**Remove** on any installed row asks which you mean: **Delete File**, or
+**Remove** on any row of the Downloaded page asks which you mean: **Delete File**, or
 **Keep File, Stop Managing**. A kept file moves to the drive root and keeps
 booting; VEIM simply stops checking it. That's also the way out for an ISO
 adopted by mistake.
 
 ### The same ISOs on another drive
 
-**Save List…** in the **⋯** menu writes the editions on this drive to a file.
-**Install from List…** reads that file, or the `veim_inventory.json` of another
+**Save List…** in the **⋯** menu at the top of the Downloaded page writes the
+editions on this drive to a file.
+**Download from List…** reads that file, or the `veim_inventory.json` of another
 drive, shows what is in it, and downloads the ones you tick in their current
 release.
 
 ## Downloads you can rely on
 
-- **Queued.** Two downloads run at a time and the rest wait in line; **Options
-  → Downloads at Once** sets one to four. The sidebar and the window's title
-  show how far all of them are together. VEIM asks the system not to go to
-  sleep while they run.
+- **Queued.** One download runs at a time and the rest wait in line; **Options
+  → Downloads at Once** allows up to four, for a drive that is an SSD. The sidebar
+  and the window's title show how far all of them are together. VEIM asks the
+  system not to go to sleep while they run.
 - **Resumable.** Downloads stream to a `.part` file. If the connection drops,
   VEIM waits and reconnects — 2, 5, 10, then 20 seconds, with the countdown
   shown on the row — and resumes from where it stopped. A link that keeps
@@ -467,8 +524,50 @@ release.
   pointed at its release (NixOS, Garuda), VEIM follows it to the versioned file
   and records that version. That is what stops a
   "latest" ISO quietly being two years old.
-- **Bootable as delivered.** Memtest86+ ships its image inside a `.zip`; VEIM
-  unpacks the ISO and drops the archive.
+- **Bootable as delivered.** Some projects publish their image compressed
+  (`.zip`, `.gz`, `.xz` or `.bz2`). VEIM unpacks it in memory while it arrives,
+  so the drive needs room for the image only. Such a download survives a lost
+  connection, but cannot be paused, and starts over after VEIM was closed.
+- **BitTorrent where there is no other way.** Kali Linux publishes its Live and
+  Everything images by BitTorrent only. VEIM asks before the first such
+  download: while it runs, others who share the image can see your IP address,
+  and VEIM passes parts of it on to them. That ends with the download. VEIM opens
+  no port for it. While it runs, the download takes up to the size of the image
+  on your computer's disk as well, or about 2 GB when there is less free. The
+  finished image is checked against the project's SHA-256 like any other. On
+  macOS this needs version 15 or newer.
+
+### Windows 11 and 10
+
+| Entry | Editions in the ISO |
+|---|---|
+| **Windows 11**, **Windows 10** | Home, Pro, Education |
+| **Windows 11 Enterprise**, **Windows 10 Enterprise** | Enterprise, Education, Pro, for volume licences |
+| **Windows Server** | Standard and Datacenter, with or without a desktop |
+
+Setup asks which edition to install. Activating it takes a licence for it, as
+always.
+
+Windows Server is Microsoft's evaluation image, which runs for 180 days. A licence
+turns an installed one into the full version:
+`DISM /online /Set-Edition:ServerStandard /ProductKey:<key> /AcceptEula`, or
+`ServerDatacenter`.
+[Microsoft's guide](https://learn.microsoft.com/windows-server/get-started/upgrade-conversion-options)
+has the conditions.
+
+For Windows 11 and 10, VEIM makes the ISO out of the files that Microsoft's own
+Media Creation Tool downloads, and checks them against Microsoft's checksum. Those
+for Windows 11 are renewed every month with that month's updates, and then VEIM
+offers an update.
+
+It takes three steps, with one bar for all of them: downloading, making the ISO on
+your computer, and copying it to the drive. The last two take a few minutes. While
+it lasts, Windows 11 needs about 16 GB of free space on your computer. If you pause
+it or close VEIM, what has been downloaded stays for a week.
+
+A Windows ISO you downloaded from
+[Microsoft's page](https://www.microsoft.com/software-download/) can be dropped on
+the VEIM window. It is recognised by its name and kept up to date as well.
 
 ## On the drive
 
@@ -478,27 +577,31 @@ release.
 | `ventoy/ventoy.json` | VEIM writes menu names here, and when it moves a file it updates the entries that name it — persistence, auto install, password and the rest — so they follow. If the file has an `image_list`, which hides every image it does not name, VEIM asks whether to add new ISOs to it. Every other setting in the file is left as it is. Earlier versions of VEIM pointed Ventoy at `Managed_ISOs/` alone and wrote a default theme; opening a drive with this version takes both out again — a search root or theme you set yourself stays. |
 
 Apart from files you add yourself, VEIM writes nowhere else on the drive. On your
-computer it keeps its settings, the log, the definitions and the answers of the
-last checks in `%LOCALAPPDATA%\VEIM`, `~/.local/share/VEIM` or
+computer it keeps its settings, the log, the definitions, the answers of the last checks
+and the working files of unfinished Windows and BitTorrent downloads in
+`%LOCALAPPDATA%\VEIM`, `~/.local/share/VEIM` or
 `~/Library/Application Support/VEIM`. The Windows uninstaller removes that
 folder.
 
 ## Troubleshooting
 
-**Downloads are slow.** Two things set the pace: your internet connection and
-how fast the USB stick can write. VEIM streams each ISO straight onto the
-drive, so it can never go faster than the stick accepts data — and cheap or
-older sticks often manage 10–30 MB/s on sustained writes, whatever the box
-says. Several downloads at once share both the connection and the stick, so
-each one shows a lower speed than it would alone; the total is the same. A
-slow mirror is the third possibility: VEIM downloads from the project's own
-official mirror, and some are simply busier than others.
+**Downloads are slow, or get slower and slower.** Leave **Options → Downloads at
+Once** at 1 for a USB stick. Several downloads make it switch between files, which
+can bring it down to 1 or 2 MB/s. More than one at a time is for SSDs. A stick also
+slows down after many gigabytes in a row and when it gets hot: pause the downloads
+and let it cool down. If it is still slow, the mirror may be: VEIM downloads from
+each project's official mirror, and some are simply busier than others.
 
 **"Connection lost, retrying in 10 s (3 of 4)."** The link dropped. VEIM waits and
 reconnects on its own — 2, 5, 10, then 20 seconds — and resumes from where it
 stopped. A download only fails after four retries in a row that get
 nowhere. If it does, press **Try Again**: the partial file is still there and the
 transfer resumes from it.
+
+**"Damaged data was received."** HTTPS noticed that what arrived is not what the
+mirror sent. VEIM normally goes on at once, without a word; this shows only when
+hardly anything gets through intact. The cause is on the way to you: the router,
+the network or the line. Try another network.
 
 **"No current release."** VEIM could not read that project's download page
 just now — a mirror is down, or the page has changed. The ISO on your drive is
@@ -507,16 +610,27 @@ probably needs updating for a redesigned page — please
 [open an issue](https://github.com/Cir0cuit/VEIM/issues). The fix arrives
 by itself the next time VEIM starts, with no new VEIM to install.
 
-**"Not enough space on drive."** The figure counts what the downloads
+**"Not enough space on the drive."** The figure counts what the downloads
 already running still have to write, so a drive that looks half empty can be
 fully spoken for. Wait for them to finish, or cancel one. For an update that
 would fit only in the old ISO's place, VEIM offers to delete the old one
 first — read that dialog before accepting it.
 
+**Microsoft refuses the download, or its download check cannot be reached.** Run
+from source without [wimlib](https://wimlib.net/), VEIM asks Microsoft's download
+page for the finished ISO. Whoever asks too often is refused for a day or
+more. VEIM also has to reach `vlscppe.microsoft.com` and `ov-df.microsoft.com`,
+which DNS filters often block. Installing wimlib avoids both.
+
+**"Nobody who shares this ISO is sending it right now."** A download by
+BitTorrent found nobody to get it from, or your network does not allow BitTorrent.
+What has arrived is kept; try again later, or on another network.
+
 **A download failed its checksum.** The file was deleted on purpose: what
 arrived did not match what the project published, and a corrupt ISO fails at
-boot in far more confusing ways. Download it again. If it fails twice, the
-mirror is serving a bad file — that happens, and usually fixes itself.
+boot in far more confusing ways. Download it again. If it fails twice, try
+another network: some connections damage what passes through them. If it fails
+there too, the mirror is serving a bad file; that usually fixes itself.
 
 **The drive is not in the list.** Only mounted drives are offered; where the
 system does not mount a USB drive by itself, mount it first. The disk your system
@@ -580,7 +694,8 @@ switches when the desktop does.
 
 ## Run from source
 
-Python 3.10 or newer. Use a virtual environment: most Linux distributions
+Python 3.10 or newer; with 3.14 or newer, the images that need BitTorrent (Kali
+Live and Everything) are not listed. Use a virtual environment: most Linux distributions
 refuse a system-wide `pip install` ("externally-managed-environment").
 
 ```bash
@@ -591,6 +706,12 @@ source .venv/bin/activate        # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 python main.py
 ```
+
+VEIM makes the Windows 11 and 10 ISOs with the C library
+[wimlib](https://wimlib.net/). Without it, Windows 11, and Windows 10 for x86-64,
+come from Microsoft's download page, and the Enterprise entries and Windows 10 for
+ARM64 are not listed. `python packaging/wimlib.py` puts wimlib in place; on Linux and macOS it builds it, which takes a
+C compiler, `make` and `pkg-config`.
 
 A source checkout runs the definitions in its `definitions/` submodule rather
 than downloading them. `git submodule update --remote definitions` brings them

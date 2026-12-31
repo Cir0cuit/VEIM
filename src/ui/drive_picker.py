@@ -41,6 +41,8 @@ SETTLE_MACOS_MS = 6_000
 # How long the window waits for the drives to answer. They normally do within
 # it, and are then on screen at once; one that is asleep takes seconds.
 LISTING_WAIT = 0.15
+# Later looks hardly ever bring news, and what is on screen stays until then.
+NEXT_LISTING_WAIT = 0.0
 # After this long, one of them is said to keep the others waiting.
 OVERDUE_MS = 5_000
 LIST_WIDTH = 600
@@ -494,7 +496,7 @@ class DrivePickerView(QWidget):
             bridge.listed.emit(look, found)
 
         workers.start(bridge, _worker, name="drive-listing")
-        if done.wait(LISTING_WAIT):
+        if done.wait(LISTING_WAIT if self._drives is None else NEXT_LISTING_WAIT):
             self._on_listed(look, found)
             return
         self._overdue_timer.start()

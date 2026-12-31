@@ -25,6 +25,7 @@ def catalog(monkeypatch):
     extra = {"debian": DEBIAN_ARM, "gparted": GPARTED_ARM}
     for recipe in registry().get_all_recipes():
         x86 = [f for f in recipe.get_flavors() if f.arch == X86_64 and "arm64" not in f.id]
+        x86 = x86 or [FlavorInfo("both", "Both")]       # had only images for either
         monkeypatch.setattr(recipe, "get_flavors", lambda all=x86 + extra.get(recipe.key, []): list(all),
                             raising=False)
 
@@ -109,7 +110,7 @@ def checked(buttons):
 
 def test_each_catalog_has_its_button(sidebar):
     ws, buttons = sidebar
-    assert [b.text() for b in buttons.values()] == ["Installed", "x86-64", "ARM64"]
+    assert [b.text() for b in buttons.values()] == ["Downloaded", "x86-64", "ARM64"]
     assert checked(buttons) == ["library"]
     buttons[ARM64].click()
     assert ws.stack.currentWidget() is ws.catalog and ws.catalog.arch == ARM64

@@ -25,7 +25,7 @@ def started(monkeypatch):
 
     def popen(command, **options):
         commands.append((command, options))
-        return SimpleNamespace(pid=4321, wait=lambda timeout: 0)
+        return SimpleNamespace(pid=4321, wait=lambda timeout: 0, poll=lambda: 0)
 
     signalled = []
     monkeypatch.setattr(power.subprocess, "Popen", popen)
@@ -137,6 +137,18 @@ def test_the_watch_ends_with_the_process_it_watches():
         running.wait(timeout=0.5)
     power._stop(running)
     assert running.returncode is not None
+
+
+@pytest.mark.parametrize("error", [ProcessLookupError, PermissionError])
+def test_a_helper_that_has_ended_is_no_problem(monkeypatch, error):
+    def gone(*_):
+        raise error
+    monkeypatch.setattr(power.os, "killpg", gone, raising=False)
+    monkeypatch.setattr(power.signal, "SIGTERM", 15, raising=False)
+    helper = MagicMock(pid=1)
+    helper.poll.return_value = None
+    power._stop(helper)
+    helper.wait.assert_called_once()
 
 
 def test_windows_holds_the_system_and_not_the_display(monkeypatch):

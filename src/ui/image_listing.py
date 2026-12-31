@@ -27,6 +27,7 @@ class _Scan:
         self.done = threading.Event()
         self.stop = threading.Event()       # the drive is to be let go
         self.images: Optional[List[UnmanagedImage]] = None      # None when it failed
+        self.present = False                # whether the drive was still there after it
 
 
 class ImageListing(QObject):
@@ -75,8 +76,6 @@ class ImageListing(QObject):
         if self._scan is not None:
             self._again = True
             return False
-        # What the rows say about the boot menu goes by it.
-        self._inventory.ventoy_config.load()
         scan = _Scan()
         walk = self._inventory.image_scan(scan.stop.is_set)
         self._scan = scan
@@ -84,9 +83,14 @@ class ImageListing(QObject):
 
         def _worker():
             try:
+                # What the rows say about the boot menu goes by it.
+                with self._inventory.lock:
+                    self._inventory.ventoy_config.load()
                 scan.images = walk()
             except Exception as e:
                 log.exception(f"Could not list the images on the drive: {e}")
+            # Asked here: a drive that is written to takes its time to answer.
+            scan.present = self._inventory.present()
             scan.done.set()
             self._ended.emit(scan)
 
@@ -98,7 +102,7 @@ class ImageListing(QObject):
     def _accept(self, scan: _Scan) -> bool:
         self._scan = None
         # With the drive pulled out meanwhile, nothing found means nothing.
-        if not self._inventory.present():
+        if not scan.present:
             return False
         self.known = True
         if scan.images is not None:

@@ -14,9 +14,9 @@ from src.core import settings
 from src.core.downloader import CopyTask, DownloadTask
 from src.ui.components import is_stalled
 
-# How many run at once. More share the same link and the same stick, and hours
-# pass before the first of them can be booted.
-PARALLEL_DEFAULT = 2
+# How many run at once. A USB stick that has to switch between files can slow
+# down to a tenth; an SSD does not mind.
+PARALLEL_DEFAULT = 1
 PARALLEL_MAX = 4
 
 # How often progress is looked at. Nothing is reported by a transfer whose
@@ -259,6 +259,9 @@ class DownloadQueue(QObject):
     @staticmethod
     def _part(entry: _Entry) -> Optional[float]:
         task = entry.task
+        overall = getattr(task, "overall", None)
+        if overall is not None:
+            return min(ALMOST, overall)
         if task is None or task.total_bytes <= 0:
             return None
         return min(ALMOST, task.downloaded_bytes / task.total_bytes)
@@ -269,6 +272,8 @@ class DownloadQueue(QObject):
         that get about as much of it as the fastest; one that gets less than
         half of that is held back by its mirror, and will not speed up."""
         running = [(e, e.task) for e in self._in(RUNNING)]
+        if any(getattr(t, "overall", None) is not None for _, t in running):
+            return None         # its bytes are those of one step, not of all
         paces = {id(t): t.pace for _, t in running if t is not None and t.pace and not is_stalled(t)}
         if paces:
             self._pace = tuple(sum(part) / len(paces) for part in zip(*paces.values()))

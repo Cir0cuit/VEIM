@@ -154,13 +154,12 @@ def test_a_failure_opens_nothing_over_the_question_about_leaving(installed, leav
 
 
 def test_no_file_is_moved_unsaid_while_a_question_stands(installed, leaving, tmp_path):
-    from PySide6.QtCore import Qt
     lib = installed.library
     mine = tmp_path / "Managed_ISOs" / "mine.iso"
     mine.write_bytes(b"iso")
     os.utime(mine, (1_700_000_000, 1_700_000_000))
     run_update(installed)
-    leaving(lambda: lib._on_app_state(Qt.ApplicationState.ApplicationActive), False)
+    leaving(lib.refresh, False)
     assert mine.exists() and lib._tidy_later.isActive()
     lib._tidy_later.timeout.emit()
     assert not mine.exists() and (tmp_path / "mine.iso").exists()

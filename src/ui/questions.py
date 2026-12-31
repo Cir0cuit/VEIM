@@ -7,7 +7,9 @@ from typing import List, Tuple
 
 from PySide6.QtWidgets import QMessageBox, QWidget
 
+from src.core.cautions import Caution
 from src.core.inventory import InventoryItem, Tidied
+from src.core.ventoy_config import ERASES_MARK
 
 
 def ask(parent: QWidget, title: str, text: str, detail: str, yes: str, no: str = "",
@@ -30,9 +32,10 @@ def ask(parent: QWidget, title: str, text: str, detail: str, yes: str, no: str =
 
 
 def ask_leave(parent: QWidget, downloads: int, copies: int, waiting: int, without_old: List[str],
-              yes: str) -> bool:
+              yes: str, from_scratch: int = 0) -> bool:
     """Whether to give up the drive with this many running, and `waiting` more in
-    line. `without_old` are those whose old ISO is deleted already."""
+    line. `without_old` are those whose old ISO is deleted already. Of the
+    downloads `from_scratch` cannot be gone on with."""
     many = [f"{n} {what if n == 1 else plural}" for n, what, plural in
             ((downloads, "download", "downloads"), (copies, "copy", "copies")) if n]
     text = f"{' and '.join(many)} {'is' if downloads + copies == 1 else 'are'} running."
@@ -47,6 +50,12 @@ def ask_leave(parent: QWidget, downloads: int, copies: int, waiting: int, withou
                   if downloads else "")
         detail += (f"What has been copied so far is discarded; the original"
                    f"{'s stay' if copies > 1 else ' stays'} where {'they are' if copies > 1 else 'it is'}.")
+    if downloads and from_scratch == downloads:
+        detail = detail.replace("resumes from where it stopped", "starts over").replace(
+            "resume from where they stopped", "start over")
+    elif from_scratch:
+        detail += (f" {from_scratch} of them {'starts' if from_scratch == 1 else 'start'} over: "
+                   "a compressed image cannot be resumed.")
     if waiting:
         detail += f" {waiting} more {'is' if waiting == 1 else 'are'} waiting and will not start."
     if without_old:
@@ -55,6 +64,37 @@ def ask_leave(parent: QWidget, downloads: int, copies: int, waiting: int, withou
                    f"so {it} not on the drive until the download is finished.")
     return ask(parent, "Downloads are running" if downloads else "Copying is not finished",
                text, detail, yes, "Keep Downloading" if downloads else "Keep Copying")
+
+
+def ask_bittorrent(parent: QWidget, name: str) -> bool:
+    return ask(parent, "BitTorrent", f"Download {name} by BitTorrent?",
+               "The project shares this ISO by BitTorrent only. While it is being downloaded, "
+               "others who share it can see your IP address, and VEIM passes parts of it on to "
+               "them. That ends with the download. Some networks do not allow BitTorrent.\n\n"
+               "VEIM asks this once.", "Download", icon=QMessageBox.Icon.Question)
+
+
+def tell_caution(parent: QWidget, name: str, caution: Caution):
+    box = QMessageBox(parent)
+    box.setIcon(QMessageBox.Icon.Critical if caution.erases else QMessageBox.Icon.Warning)
+    box.setWindowTitle("Automated installer" if caution.erases else "Before you start it")
+    box.setText(name)
+    box.setInformativeText(caution.text)
+    box.exec()
+
+
+def ask_erasing(parent: QWidget, cautions: List[Tuple[str, Caution]]) -> bool:
+    """Whether to download these automated installers, given as (name, caution)."""
+    one = len(cautions) == 1
+    return ask(
+        parent, "Automated installer" if one else "Automated installers",
+        f"{cautions[0][0]} can erase a whole disk." if one
+        else f"{len(cautions)} of these can erase a whole disk.",
+        "\n\n".join(c.text if one else f"{name}: {c.text}" for name, c in cautions)
+        + f"\n\nDownloading changes nothing on your disks; starting {'it' if one else 'one'} from "
+          f"the drive can. In Ventoy's menu {'its name begins' if one else 'their names begin'} "
+          f"with {ERASES_MARK}.",
+        "Download", icon=QMessageBox.Icon.Critical)
 
 
 def in_full(lines: List[str], shown: int = 12) -> str:

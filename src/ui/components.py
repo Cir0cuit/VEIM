@@ -4,6 +4,7 @@ Everything here draws itself from the active theme's tokens and carries an
 objectName the global stylesheet targets, so no view needs its own CSS.
 """
 import contextlib
+import html
 import math
 from typing import Callable, Iterable, List, Optional
 
@@ -83,6 +84,20 @@ def show_progress(bar: QProgressBar, meta: QLabel, task: DownloadTask,
     if isinstance(task, CopyTask):
         lead = "Copying"            # also where nothing else needs saying
     phase = getattr(task, "phase", "")
+    overall = getattr(task, "overall", None)
+    if overall is not None:
+        # Several steps, one bar: started again for each, it looked as if the
+        # image were downloaded a second time.
+        pct = int(overall * 100)
+        bar.setRange(0, 100)
+        bar.setValue(pct)
+        size = "" if phase or not task.total_bytes else amount(task.downloaded_bytes, task.total_bytes)
+        speed = f"{task.speed_mbps:.1f} MB/s" if task.speed_mbps > 0 and not phase else ""
+        waiting = "" if phase else task.note or (
+            "Waiting for the mirror…" if is_stalled(task) else "")
+        bits = [waiting or f"{task.step}: {task.doing}", f"{pct}%", size, "" if waiting else speed]
+        meta.setText("  ·  ".join(b for b in bits if b))
+        return
     if phase:
         text = task.note or PHASE_TEXT.get(phase, "Finishing")
         fraction = getattr(task, "phase_fraction", None)
@@ -965,6 +980,51 @@ class MoreButton(Button):
         middle = QRectF(self.rect()).center()
         for x in (-5.5, 0, 5.5):
             p.drawEllipse(middle + QPointF(x, 0), 1.7, 1.7)
+        p.end()
+
+
+class CautionButton(Button):
+    """A warning triangle, red for an automated installer and yellow for the
+    rest. Its text comes up under the pointer, and in a window when pressed."""
+
+    def __init__(self, on_click: Callable[[], None], parent=None):
+        super().__init__("", parent, spoken="Warning about")
+        _dress(self)
+        self.setObjectName("moreBtn")
+        self.setFixedWidth(MoreButton.WIDTH)
+        self._erases = False
+        self.clicked.connect(on_click)
+
+    def show_for(self, caution):
+        """Show a core.cautions.Caution; None hides the button."""
+        if caution is not None:
+            self._erases = caution.erases
+            # As rich text, which is what makes a tooltip wrap.
+            self.setToolTip(f"<p>{html.escape(caution.text)}</p>")
+            self.setAccessibleDescription(caution.text)
+            self.update()
+        self.setVisible(caution is not None)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        c = theme_manager.current
+        colour = QColor(c.danger if self._erases else c.warning)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        middle = QRectF(self.rect()).center()
+        triangle = QPainterPath(middle + QPointF(0, -7))
+        triangle.lineTo(middle + QPointF(8, 7))
+        triangle.lineTo(middle + QPointF(-8, 7))
+        triangle.closeSubpath()
+        # The pen in the same colour rounds the corners.
+        p.setPen(QPen(colour, 2.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
+                      Qt.PenJoinStyle.RoundJoin))
+        p.setBrush(colour)
+        p.drawPath(triangle)
+        mark = QColor("#ffffff" if colour.lightnessF() < 0.62 and self._erases else "#1b1b1b")
+        p.setPen(QPen(mark, 2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        p.drawLine(middle + QPointF(0, -2.4), middle + QPointF(0, 1.8))
+        p.drawPoint(middle + QPointF(0, 5))
         p.end()
 
 

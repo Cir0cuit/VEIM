@@ -81,8 +81,29 @@ RETRY_AFTER_LIMIT_SECONDS = 120
 # could still be in memory at the end, and the last flush - which cannot be
 # cancelled - took minutes.
 FLUSH_EVERY_BYTES = 64 * 1024 * 1024
+# With this much received before damaged data ended a connection, the download
+# goes on at once.
+SOME_PROGRESS_BYTES = 1024 * 1024
+# How much a download takes in while the drive is busy with what came before.
+READ_AHEAD_BYTES = 24 * 1024 * 1024
+# A flush that comes this long after the last one does not wait to be larger.
+FLUSH_AT_LEAST_SECONDS = 1.0
+# A file that arrived damaged is compared with the server's in blocks of this
+# size. Each that differs is fetched up to REPAIR_TRIES times more. With more
+# than REPAIR_AT_MOST of them, and a quarter of all, it is another file.
+REPAIR_BLOCK_BYTES = 1024 * 1024
+REPAIR_TRIES = 6
+REPAIR_AT_MOST = 32
 # The first one comes sooner: it shows how fast the drive is.
-FIRST_FLUSH_BYTES = 16 * 1024 * 1024
+FIRST_FLUSH_BYTES = 8 * 1024 * 1024
+SMALLEST_FLUSH_BYTES = 4 * 1024 * 1024
+# The others are as large as the drive writes in about this time, up to
+# FLUSH_EVERY_BYTES: until it is through with one, it answers nobody.
+FLUSH_SECONDS = 0.3
+# How long a flush holds back for somebody who only has a word for the drive.
+GIVE_WAY_SECONDS = 3.0
+# How old what the sidecar says may get while a download runs.
+RECORD_SECONDS = 5.0
 
 # How long a file another program holds open is waited for.
 IN_USE_PATIENCE_SECONDS = 10
@@ -109,10 +130,200 @@ _reservations: Dict["DownloadTask", int] = {}
 _writing: Dict[str, "DownloadTask"] = {}
 
 
-def reserved_bytes(except_task=None) -> int:
-    """What the transfers in flight are still going to write."""
+def _read_ahead(pieces: Iterator[bytes], check: Callable[[], None]) -> Iterator[bytes]:
+    """`pieces`, taken in on a thread of their own while the caller is busy
+    writing, in blocks of up to BLOCK_BYTES. What ends them is raised here after
+    the last of what came before it. `check` is called while there is nothing."""
+    waiting: deque = deque()
+    changed = threading.Condition()
+    held, over, unwanted = 0, False, False
+    error: Optional[BaseException] = None
+
+    def take_in():
+        nonlocal held, over, error
+        try:
+            for piece in pieces:
+                with changed:
+                    waiting.append(piece)
+                    held += len(piece)
+                    changed.notify_all()
+                    while held >= READ_AHEAD_BYTES and not unwanted:
+                        changed.wait()
+                    if unwanted:
+                        break
+        except BaseException as e:
+            error = e
+        finally:
+            close = getattr(pieces, "close", None)
+            if close is not None:
+                with contextlib.suppress(Exception):
+                    close()
+            with changed:
+                over = True
+                changed.notify_all()
+
+    thread = threading.Thread(target=take_in, name="read-ahead", daemon=True)
+    thread.start()
+    try:
+        while True:
+            check()
+            block, size = [], 0
+            with changed:
+                if not waiting and not over:
+                    changed.wait(0.2)
+                while waiting and size < BLOCK_BYTES:
+                    block.append(waiting.popleft())
+                    size += len(block[-1])
+                held -= size
+                ended = over and not waiting and not block
+                changed.notify_all()
+            if block:
+                yield block[0] if len(block) == 1 else b"".join(block)
+            elif ended:
+                if error is not None:
+                    raise error
+                return
+    finally:
+        with changed:
+            unwanted = True
+            changed.notify_all()
+        # A read from a silent server ends with its timeout, as ever.
+        thread.join()
+
+
+class _HeldBack:
+    """A file open for writing that gets nothing before flush(). Many systems
+    write straight through to a stick, and it should have its turn first; see
+    _DriveTurns. It then gets pieces of BLOCK_BYTES: given 30 MB at once, a
+    stick can take seconds longer over them."""
+
+    def __init__(self, raw):
+        self._raw, self._held, self._size = raw, [], 0
+        self.name, self.fileno = raw.name, raw.fileno
+        self._at = 0
+
+    def write(self, data: bytes) -> int:
+        self._held.append(data)
+        self._size += len(data)
+        return len(data)
+
+    def tell(self) -> int:
+        return self._at + self._size
+
+    def seek(self, at: int) -> int:
+        self.flush()
+        self._at = self._raw.seek(at)
+        return self._at
+
+    def truncate(self, size: int) -> int:
+        self.flush()
+        return self._raw.truncate(size)
+
+    def read(self, size: int = -1) -> bytes:
+        self.flush()
+        data = b""
+        while size < 0 or len(data) < size:
+            more = self._raw.read(size - len(data) if size >= 0 else BLOCK_BYTES)
+            if not more:
+                break
+            data += more
+        self._at += len(data)
+        return data
+
+    def flush(self) -> None:
+        data = memoryview(b"".join(self._held))
+        self._held, self._size, done = [], 0, 0
+        while done < len(data):
+            until = done + BLOCK_BYTES - self._at % BLOCK_BYTES
+            wrote = self._raw.write(data[done:until])
+            done += wrote
+            self._at += wrote
+
+    def close(self, write: bool = True) -> None:
+        try:
+            if write:
+                self.flush()
+        finally:
+            self._raw.close()
+
+
+class _DriveTurns:
+    """Whose turn it is to have a drive write out what it was given. Several at
+    once take as long as one after the other, and leave no gap for the window.
+    That has things to ask and to write as well, and stands still until it is
+    through: a flush does not begin while it does."""
+
+    def __init__(self):
+        self._turns: Dict[Optional[int], threading.Lock] = {}
+        self._first: Dict[Optional[int], int] = {}      # how many go first
+        self._changed = threading.Condition()
+        # Whether the window stands still now. Set by ui/stall_watch.py.
+        self.window_waits: Callable[[], bool] = lambda: False
+
+    @contextlib.contextmanager
+    def flush(self, device: Optional[int]):
+        with self._changed:
+            turn = self._turns.setdefault(device, threading.Lock())
+        with turn:
+            # Not for ever: a question may have come up in between.
+            until = time.monotonic() + GIVE_WAY_SECONDS
+            with self._changed:
+                while self._first.get(device) and (left := until - time.monotonic()) > 0:
+                    self._changed.wait(left)
+            while self.window_waits() and time.monotonic() < until:
+                time.sleep(0.005)
+            yield
+
+    @contextlib.contextmanager
+    def first(self, device: Optional[int]):
+        """No flush begins while this lasts. One under way goes on."""
+        with self._changed:
+            self._first[device] = self._first.get(device, 0) + 1
+        try:
+            yield
+        finally:
+            with self._changed:
+                self._first[device] -= 1
+                self._changed.notify_all()
+
+
+_turns = _DriveTurns()
+
+
+def going_first(task: Optional["DownloadTask"]):
+    """For the UI thread: a block of small reads and writes to the drive `task`
+    writes to, between two flushes of the downloads."""
+    return _turns.first(task.device) if task is not None else contextlib.nullcontext()
+
+
+def _next_flush(size: int, seconds: float) -> int:
+    """After how many bytes to flush again, when `size` took `seconds`."""
+    fits = int(size * FLUSH_SECONDS / seconds) if seconds > 0 else FLUSH_EVERY_BYTES
+    # Half of the most, since the sidecar may be behind by the other half.
+    return min(max(fits, SMALLEST_FLUSH_BYTES), max(FLUSH_EVERY_BYTES // 2, 1))
+
+
+def _device(folder: str) -> Optional[int]:
+    """Which disk `folder` is on, or would be. None when that cannot be told."""
+    while folder:
+        try:
+            return os.stat(folder).st_dev
+        except OSError:
+            parent = os.path.dirname(folder)
+            if parent == folder:
+                break
+            folder = parent
+    return None
+
+
+def reserved_bytes(except_task=None, folder: str = "", device: Optional[int] = None) -> int:
+    """What the transfers in flight are still going to write; with `folder`,
+    to the disk that is on, or to `device`. A Windows image is made on this
+    computer first."""
+    device = _device(folder) if folder else device
     with _lock:
-        return sum(n for t, n in _reservations.items() if t is not except_task)
+        return sum(n for t, n in _reservations.items() if t is not except_task
+                   and (None in (device, t.device) or t.device == device))
 
 
 def reserve(task: "DownloadTask", n_bytes: int) -> None:
@@ -181,7 +392,7 @@ def probe_size(url: str, session: Optional[requests.Session] = None) -> int:
 def free_for_download(dest_dir: str) -> int:
     """Free space on the drive, less what running transfers still need."""
     total, used, free = shutil.disk_usage(dest_dir)
-    return free - reserved_bytes()
+    return free - reserved_bytes(folder=dest_dir)
 
 
 def _gb(n: int) -> str:
@@ -234,6 +445,10 @@ class _TransferCutShort(DownloadError):
     """Fewer bytes than announced arrived. Retried like any lost connection."""
 
 
+class _NotTheSameFile(DownloadError):
+    """The server cannot be asked again for the file that is here."""
+
+
 class _Halted(Exception):
     """cancel() or stop() was called."""
 
@@ -255,6 +470,10 @@ _STATUS_TEXT = re.compile(r"\b(\d{3}) (?:Client|Server) Error|too many (\d{3}) e
 CHECK_CONNECTION = "Check your connection."
 # Read while it is away, and on the row that is there when it is back.
 DISCONNECTED = "The drive was disconnected. Try again once it is back."
+
+# When not even a little of it gets through intact.
+DAMAGED = ("What arrives is damaged each time, on the way here. Try again later, or on another "
+           "network.")
 
 # Windows' ways to say that a drive is no longer there, and POSIX's.
 _GONE_WINERRORS = {21, 433, 1006, 1167}
@@ -423,15 +642,15 @@ def _is_in_use(exc: OSError) -> bool:
 _crt = ctypes.CDLL("ucrtbase") if os.name == "nt" else None
 
 
-def _open(path: str, mode: str):
+def _open(path: str, mode: str, buffering: int = -1):
     """open(), with the reason Windows gave when it fails. Python passes on
     only what the C library makes of it, which is "Permission denied" for a
     file in use and for a write-protected drive alike."""
     if _crt is None:
-        return open(path, mode)
+        return open(path, mode, buffering=buffering)
     _crt._set_doserrno(0)
     try:
-        return open(path, mode)
+        return open(path, mode, buffering=buffering)
     except OSError as e:
         code = ctypes.c_ulong()
         if _crt._get_doserrno(ctypes.byref(code)) or not code.value or e.winerror:
@@ -520,7 +739,8 @@ def _image_in(archive: zipfile.ZipFile) -> zipfile.ZipInfo:
 
 
 def extract_iso_from_zip(zip_path: str, dest_path: str,
-                         on_block: Optional[Callable[[int], None]] = None) -> str:
+                         on_block: Optional[Callable[[int], None]] = None,
+                         choose: Callable[[zipfile.ZipFile], zipfile.ZipInfo] = _image_in) -> str:
     """Unpack the single bootable image inside `zip_path` to `dest_path`, and
     return its SHA-256.
 
@@ -532,18 +752,24 @@ def extract_iso_from_zip(zip_path: str, dest_path: str,
     digest = hashlib.sha256()
     written = unflushed = 0
     with _open(zip_path, "rb") as packed, zipfile.ZipFile(packed) as archive:
-        with archive.open(_image_in(archive)) as src, _open(dest_path, "wb") as out:
+        with archive.open(choose(archive)) as src, _open(dest_path, "wb") as out:
+            device, flush_at = _device(os.path.dirname(dest_path)), FIRST_FLUSH_BYTES
+
+            def flush() -> float:
+                with _turns.flush(device):
+                    began = time.monotonic()
+                    flush_to_drive(out)
+                    return time.monotonic() - began
             for block in iter(lambda: src.read(BLOCK_BYTES), b""):
                 out.write(block)
                 digest.update(block)
                 written += len(block)
                 unflushed += len(block)
-                if unflushed >= FLUSH_EVERY_BYTES:
-                    flush_to_drive(out)
-                    unflushed = 0
+                if unflushed >= flush_at:
+                    flush_at, unflushed = _next_flush(unflushed, flush()), 0
                 if on_block:
                     on_block(written)
-            flush_to_drive(out)
+            flush()
     return digest.hexdigest()
 
 
@@ -689,8 +915,10 @@ def discard_files(dest_path: str, owner: Optional["DownloadTask"] = None,
     """Delete what a download to `dest_path` left unfinished, or a copy with
     COPY_INFIX, unless a task other than `owner` is at work on it. Returns ""
     or what went wrong."""
+    # Not while holding the lock: it asks the drive, and everybody needs that.
+    key = owner._key if owner is not None and owner._key else _path_key(dest_path)
     with _lock:
-        if _writing.get(_path_key(dest_path)) not in (None, owner):
+        if _writing.get(key) not in (None, owner):
             return f"{os.path.basename(dest_path)} is being downloaded."
     error = ""
     # The sidecar last, so that a .part that stays can still be named.
@@ -756,6 +984,12 @@ class DownloadTask:
         # "" while bytes arrive, then "flushing", "verifying" or "unpacking".
         self.phase = ""
         self.phase_fraction: Optional[float] = None
+        # For a transfer of several steps, each with bytes or a phase of its
+        # own: which one this is, what is done in it, and how much of all of
+        # them is done. That goes up once, instead of once for each step.
+        self.step = ""
+        self.doing = ""
+        self.overall: Optional[float] = None
         self.downloaded_bytes = 0
         self.total_bytes = 0
         self.speed_mbps = 0.0
@@ -767,6 +1001,7 @@ class DownloadTask:
         self.digest = ""
 
         self._folder = os.path.dirname(os.path.abspath(dest_path))
+        self.device = _device(self._folder)
         # Gone means that the drive is. The image's folder may not exist yet.
         self._landmark = os.path.dirname(self._folder)
         self._meter = RateMeter()
@@ -788,8 +1023,14 @@ class DownloadTask:
         # much that is. It holds for the file only when that is all of it.
         self._hash = None
         self._hashed = 0
+        self._recorded = (0, 0.0)       # the last _save_meta(): how much, and when
 
     # ----------------------------------------------------------- control
+
+    @property
+    def can_pause(self) -> bool:
+        """Whether stopping keeps what has arrived."""
+        return self._resumes
 
     @property
     def halted(self) -> bool:
@@ -829,8 +1070,9 @@ class DownloadTask:
         has nothing to do with this cancel."""
         if not self._resumes or self._refused:
             return              # what is there is not this task's
+        key = self._key or _path_key(self.dest_path)
         with _lock:
-            owner = _writing.get(_path_key(self.dest_path))
+            owner = _writing.get(key)
         if owner is not None:
             if owner.halted:
                 owner.cancel()
@@ -946,7 +1188,7 @@ class DownloadTask:
             self._receive()
             self._check_halted()
             try:
-                self._verify()
+                self._verify_or_repair()
                 break
             except ChecksumError:
                 # Whatever is wrong with these bytes, resuming keeps it.
@@ -1080,7 +1322,7 @@ class DownloadTask:
         with self._on_drive("read from"):
             free = shutil.disk_usage(self._folder)[2] + max(on_drive - offset, 0)
         remaining = size - offset if size > 0 else 1024 ** 3
-        others = reserved_bytes(except_task=self)
+        others = reserved_bytes(except_task=self, folder=self._folder)
         if free - others < remaining:
             spoken_for = (f", of which {_gb(others)} is spoken for by downloads already running"
                           if others else "")
@@ -1173,6 +1415,15 @@ class DownloadTask:
                 return
             except (requests.exceptions.RequestException, _TransferCutShort) as e:
                 self._check_halted()
+                damaged = self._was_damaged(e)
+                if (damaged and self.downloaded_bytes - self._started_at >= SOME_PROGRESS_BYTES
+                        and (self._started_at or not had_some)):
+                    # Nothing is wrong with the mirror, and what came before
+                    # the damage is good. Not worth a wait, or a word.
+                    log.info(f"Damaged data at {self.downloaded_bytes}, going on: {e}")
+                    retries = missing = 0
+                    had_some = True
+                    continue
                 if self.downloaded_bytes > self._started_at:
                     # The link dropped, but this attempt moved the file on.
                     # Resuming is not a retry; only getting nowhere is.
@@ -1197,9 +1448,16 @@ class DownloadTask:
                             f"without progress): {e}")
                 if (attempt > allowed or setbacks > len(RETRY_DELAYS_SECONDS)
                         or not self._worth_retrying(e, status)):
-                    raise DownloadError(describe_failure(e, self.url)) from e
+                    raise DownloadError(DAMAGED if damaged else
+                                        describe_failure(e, self.url)) from e
                 self._wait_before_retry(max(delay, self._retry_after(e)), attempt, allowed,
                                         self._what_happened(e, status))
+
+    def _was_damaged(self, exc: Exception) -> bool:
+        """Whether HTTPS ended the connection over data that is not what the
+        server sent. What it lets through is."""
+        return (self._answered and isinstance(exc, requests.exceptions.SSLError)
+                and not _is_certificate_error(exc))
 
     @staticmethod
     def _worth_retrying(exc: Exception, status: Optional[int]) -> bool:
@@ -1220,6 +1478,8 @@ class DownloadTask:
                     f"(HTTP {status})")
         if _is_timeout(exc):
             return "The mirror stopped responding"
+        if self._was_damaged(exc):
+            return "Damaged data was received"
         return "Connection lost" if self._answered else "Could not reach the mirror"
 
     @staticmethod
@@ -1250,11 +1510,12 @@ class DownloadTask:
             time.sleep(min(0.5, left))
         self._report(f"Reconnecting ({attempt} of {allowed})…")
 
-    def _request(self, offset: int):
-        """One GET from `offset` on. Raises for anything but an answer."""
+    def _request(self, offset: int, end: int = 0):
+        """One GET from `offset` on, up to `end` if there is one. Raises for
+        anything but an answer."""
         headers = _headers_for(self.url)
-        if offset:
-            headers["Range"] = f"bytes={offset}-"
+        if offset or end:
+            headers["Range"] = f"bytes={offset}-{end - 1 if end else ''}"
         self._read_since = time.monotonic()
         try:
             resp = self.session.get(self.url, headers=headers, stream=True, timeout=TIMEOUTS,
@@ -1428,7 +1689,7 @@ class DownloadTask:
             }
         # What this attempt is for, whoever began the file.
         self._meta[REPLACES] = self.about.get(REPLACES)
-        self._store(self._body(resp), offset)
+        self._store(_read_ahead(self._body(resp), self._check_halted), offset)
 
         # The file, not the counter: they part ways when the drive drops out.
         size = self._size_on_drive()
@@ -1461,6 +1722,7 @@ class DownloadTask:
             self._save_meta(offset)
             self._report()
             unflushed, flush_at = 0, min(FIRST_FLUSH_BYTES, FLUSH_EVERY_BYTES)
+            flushed_at = time.monotonic()
             try:
                 for chunk in chunks:
                     self._check_halted()
@@ -1475,14 +1737,16 @@ class DownloadTask:
                             self._hashed += len(chunk)
                         self.downloaded_bytes += len(chunk)
                         unflushed += len(chunk)
-                        if unflushed >= flush_at:
-                            began = time.monotonic()
-                            self._flush(f)
-                            self._meter.flushed(time.monotonic() - began, unflushed)
-                            unflushed, flush_at = 0, FLUSH_EVERY_BYTES
+                        began = time.monotonic()
+                        if unflushed >= flush_at or began - flushed_at > FLUSH_AT_LEAST_SECONDS:
+                            took = self._flush(f)
+                            flushed_at = time.monotonic()
+                            self._meter.flushed(flushed_at - began, unflushed)
+                            unflushed, flush_at = 0, _next_flush(unflushed, took)
                         self._measure(unflushed)
-            except (_Halted, requests.exceptions.RequestException):
+            except (_Halted, _TransferCutShort, requests.exceptions.RequestException):
                 if not self.is_cancelled:
+                    self._recorded = (0, 0.0)
                     self._flush(f)      # the next attempt builds on these
                 raise
             self._report("Finishing writing to the drive…", "flushing")
@@ -1493,7 +1757,7 @@ class DownloadTask:
         opened = []
 
         def open_it():
-            f = _open(self.part_path, "r+b" if offset else "wb")
+            f = _HeldBack(_open(self.part_path, "r+b" if offset else "wb", 0))
             self._opened_part = True
             opened.append(f)
             if offset:
@@ -1504,15 +1768,28 @@ class DownloadTask:
             yield opened[-1]
         finally:
             # Everything worth keeping was flushed, or its failure is already
-            # on the way to the user.
-            with contextlib.suppress(OSError):
-                opened[-1].close()
+            # on the way to the user. What is not is not written out for nothing.
+            with contextlib.suppress(OSError, ValueError):
+                opened[-1].close(write=not self.is_cancelled)
 
-    def _flush(self, f) -> None:
-        with self._on_drive():
-            flush_to_drive(f)
-            size = f.tell()
-        self._save_meta(size)
+    def _flush(self, f) -> float:
+        """Returns how long the drive took, without the wait for its turn."""
+        with _turns.flush(self.device):
+            if self.is_cancelled:
+                raise _Halted()         # what is there is about to be deleted
+            began = time.monotonic()
+            with self._on_drive():
+                flush_to_drive(f)
+                size = f.tell()
+            # Another file to write out. Once a while is enough: what is there
+            # beyond the record is fetched again only after a crash.
+            last, age = self._recorded
+            if (size < last or size - last >= FLUSH_EVERY_BYTES // 2 or size == self.total_bytes
+                    or began - age > RECORD_SECONDS or self.halted):
+                self._save_meta(size)
+                self._recorded = size, began
+            took = time.monotonic() - began
+        return took
 
     def _measure(self, unflushed: int) -> None:
         if time.monotonic() - self._last_report < PROGRESS_INTERVAL_SECONDS:
@@ -1568,6 +1845,111 @@ class DownloadTask:
             log.info(f"SHA-256 of {name} verified.")
         self.digest = actual
 
+    # ------------------------------------------- damaged on its way here
+
+    def _verify_or_repair(self) -> None:
+        try:
+            self._verify()
+        except ChecksumError:
+            if not self._came_unguarded() or not self._repair():
+                raise
+            self._verify()
+
+    def _came_unguarded(self) -> bool:
+        """Over plain http, where nothing notices bytes that a network adapter
+        or a filter damages. With https they end the connection, and are
+        fetched again."""
+        address = (self._meta or {}).get("final_url") or self.url
+        return self._resumes and address.lower().startswith("http://")
+
+    def _repair(self) -> bool:
+        """Compare .part with what the server sends a second time, and settle
+        each block that differs. A connection that damages one download
+        damages the next one too, only elsewhere, so fetching it all again
+        would not help. Returns whether anything was put right.
+        """
+        size = self._size_on_drive()
+        step = self._phase_steps("Repairing the download", "verifying", size)
+        at = differing = repaired = failures = 0
+        log.info(f"Comparing {self.part_path} with {self.url} once more")
+        with self._open_part(size) as f:
+            while at < size:
+                began_at = at
+                try:
+                    for block in self._blocks_again(at, size):
+                        with self._on_drive("read from"):
+                            f.seek(at)
+                            have = f.read(len(block))
+                        if have != block:
+                            differing += 1
+                            if differing > REPAIR_AT_MOST and differing * 4 > at // REPAIR_BLOCK_BYTES:
+                                log.warning("Too much of it differs: it is another file")
+                                return False
+                            right = self._settle(at, size, [have, block])
+                            if right != have:
+                                with self._on_drive():
+                                    f.seek(at)
+                                    f.write(right)
+                                repaired += 1
+                        at += len(block)
+                        step(at)
+                except _NotTheSameFile as e:
+                    log.warning(f"{self.url} cannot be compared: {e}")
+                    return False
+                except (requests.exceptions.RequestException, _TransferCutShort) as e:
+                    self._check_halted()
+                    failures = 1 if at > began_at else failures + 1
+                    log.warning(f"Comparing was interrupted at {at}: {e}")
+                    status = getattr(getattr(e, "response", None), "status_code", None)
+                    allowed = len(RETRY_DELAYS_SECONDS)
+                    if failures > allowed or not self._worth_retrying(e, status):
+                        raise DownloadError(describe_failure(e, self.url)) from e
+                    delay = max(RETRY_DELAYS_SECONDS[failures - 1], self._retry_after(e))
+                    self._wait_before_retry(delay, failures, allowed, self._what_happened(e, status))
+                    step = self._phase_steps("Repairing the download", "verifying", size)
+            self._flush(f)
+        log.info(f"{differing} blocks differed, {repaired} of them were damaged in the file")
+        return repaired > 0
+
+    def _settle(self, at: int, size: int, copies: List[bytes]) -> bytes:
+        """The block at `at`: what two copies of it agree on."""
+        end = at + len(copies[0])
+        for _ in range(REPAIR_TRIES):
+            copy = b"".join(self._blocks_again(at, size, end))
+            if copy in copies:
+                return copy
+            copies.append(copy)
+        raise ChecksumError("This connection damages what is downloaded, so the file was "
+                            "discarded. Try another network.")
+
+    def _blocks_again(self, at: int, size: int, end: int = 0) -> Iterator[bytes]:
+        """The file from `at` on, in blocks, as the server sends it now."""
+        with contextlib.closing(self._request(at, end)) as resp:
+            resp.raise_for_status()
+            if resp.status_code == 206:
+                span = self._content_range(resp)
+                same = span is not None and span[0] == at and span[1] in (0, size)
+            else:
+                same = not at and not end and self._announced_length(resp) in (0, size)
+            if not same or self._is_encoded(resp):
+                raise _NotTheSameFile(f"HTTP {resp.status_code}, "
+                                      f"{resp.headers.get('Content-Range') or 'no range'}")
+            left, buffer = (end or size) - at, bytearray()
+            for piece in self._body(resp):
+                self._check_halted()
+                buffer += piece[:left - len(buffer)]
+                while len(buffer) >= REPAIR_BLOCK_BYTES:
+                    yield bytes(buffer[:REPAIR_BLOCK_BYTES])
+                    del buffer[:REPAIR_BLOCK_BYTES]
+                    left -= REPAIR_BLOCK_BYTES
+                if len(buffer) >= left:
+                    break
+            if len(buffer) < left:
+                raise _TransferCutShort("The mirror ended the download too early. "
+                                        "Try again later.")
+            if buffer:
+                yield bytes(buffer)
+
     def _place(self) -> None:
         """Give the finished image its name, which replaces the old one."""
         if self.archive == "zip":
@@ -1591,16 +1973,19 @@ class DownloadTask:
                 log.warning(error)
         log.info(f"Successfully finished: {self.dest_path}")
 
+    def _choose(self, archive: zipfile.ZipFile) -> zipfile.ZipInfo:
+        return _image_in(archive)
+
     def _unpack(self, target: str) -> None:
         def unpacked_size() -> int:
             with _open(self.part_path, "rb") as f, zipfile.ZipFile(f) as archive:
-                return _image_in(archive).file_size
+                return self._choose(archive).file_size
         try:
             size = self._when_free(unpacked_size, "read from")
             self._check_space(size)
             step = self._phase_steps("Unpacking", "unpacking", size)
             self.digest = self._when_free(
-                lambda: extract_iso_from_zip(self.part_path, target, on_block=step))
+                lambda: extract_iso_from_zip(self.part_path, target, step, self._choose))
         except ArchiveError:
             self._discard()         # it will not get better
             raise
@@ -1629,7 +2014,8 @@ class DownloadTask:
 
         which = "old" if os.path.exists(self.dest_path) else "new"
         self._when_free(rename, in_use=f"The {which} ISO is in use by another program. Close "
-                                       f"it and start again: what was downloaded is kept.")
+                                       f"it and start again" + (": what was downloaded is kept."
+                                                                if self._resumes else "."))
         with _lock:
             # A cancel() that came during the rename came too late, and must
             # not hide that the image is there.
@@ -1701,23 +2087,18 @@ def discard_partial(partial: Partial) -> str:
     return discard_files(partial.dest_path, infix=COPY_INFIX if partial.is_copy else "")
 
 
-class CopyTask(DownloadTask):
-    """Bring in an image that is already on this computer.
+class LocalFileTask(DownloadTask):
+    """Put an image on the drive that is on this computer, at `source_path`.
 
     It is flushed and put in place like a download. Reading the source again
     costs little, so an unfinished copy is not kept and nothing resumes. The
     copy is always read back and compared with what was read from the source.
-    A paused download of the same image gives way to it once it is there.
     """
     _resumes = False
     _infix = COPY_INFIX
     _disconnected = DISCONNECTED
     _verifying = "Verifying the copy"
-
-    def __init__(self, source_path: str, dest_path: str, about: Optional[dict] = None):
-        super().__init__("", dest_path, about=about)
-        self.source_path = source_path
-        self.overwrites = False
+    source_path = ""
 
     def _receive(self) -> None:
         name = os.path.basename(self.source_path)
@@ -1758,3 +2139,13 @@ class CopyTask(DownloadTask):
     def _mismatch(self, expected: str, actual: str) -> str:
         return ("The copy on the drive differs from the original, so it was discarded. "
                 "The drive may be damaged.")
+
+
+class CopyTask(LocalFileTask):
+    """Bring in an image of the user's. A paused download of the same image
+    gives way to it once it is there."""
+
+    def __init__(self, source_path: str, dest_path: str, about: Optional[dict] = None):
+        super().__init__("", dest_path, about=about)
+        self.source_path = source_path
+        self.overwrites = False

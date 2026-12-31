@@ -52,7 +52,9 @@ def test_an_empty_file_is_not_worth_keeping(content):
 
     settings.set("theme", "Dracula")
 
-    assert os.listdir(os.path.dirname(_file())) == [settings.FILE]
+    # Only what is its own: an update check of another test may still be writing.
+    assert [name for name in os.listdir(os.path.dirname(_file()))
+            if name.startswith("settings")] == [settings.FILE]
 
 
 def test_a_file_saved_with_a_byte_order_mark_is_read():

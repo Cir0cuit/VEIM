@@ -40,6 +40,24 @@ def qapp(qapp):
 
 
 @pytest.fixture(autouse=True)
+def no_window_of_another_test(monkeypatch):
+    """Downloads wait for a window that stands still, as one does that another
+    test has left behind."""
+    from src.core import downloader
+    monkeypatch.setattr(downloader._turns, "window_waits", lambda: False)
+
+
+@pytest.fixture(autouse=True)
+def two_downloads_at_once(monkeypatch):
+    """Most of what can go wrong between downloads takes two of them."""
+    try:
+        from src.ui import download_queue
+    except ImportError:
+        return
+    monkeypatch.setattr(download_queue, "PARALLEL_DEFAULT", 2)
+
+
+@pytest.fixture(autouse=True)
 def on_a_pc(monkeypatch):
     """The catalog opens with this computer's processor, and the suite runs on
     ARM64 as well."""

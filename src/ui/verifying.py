@@ -102,7 +102,12 @@ class Verifying:
         card, item = self.cards.get(job.ck), self.inventory_mgr.items.get(job.ck)
         if card is None:
             return
-        if item is None or item.filename != job.filename or not self._drive_is_there():
+        # Asked of the drive itself, also while downloads write to it: pulled
+        # out, it is the drive that could not be read, and not this ISO.
+        there = self.inventory_mgr.present()
+        if not there:
+            self.check_drive.emit()
+        if item is None or item.filename != job.filename or not there or self.away:
             # There is another file behind that row by now, or none at all,
             # which the page says.
             card.end_verify()
@@ -113,7 +118,8 @@ class Verifying:
             card.end_verify(problem=verdict.problem)
         elif verdict.intact is False:
             self._verdicts["damaged"] += 1
-            manager.set_damaged(job.ck)
+            with self._first_on_drive():
+                manager.set_damaged(job.ck)
             card.end_verify(damaged=True)
         elif verdict.intact is None and manager.size_problem(item):
             # Not the file that was recorded: its checksum is worth nothing.
@@ -124,7 +130,9 @@ class Verifying:
                          else ("intact", verdicts.INTACT) if verdict.intact
                          else ("unknown", verdicts.NONE_KNOWN))
             self._verdicts[how] += 1
-            manager.set_verified(job.ck, verdict.digest, verdict.published, verdict.size_bytes)
+            with self._first_on_drive():
+                manager.set_verified(job.ck, verdict.digest, verdict.published,
+                                     verdict.size_bytes)
             card.end_verify(note=note)
         self._note_problem()
         self._refresh_rows(about=job.ck)

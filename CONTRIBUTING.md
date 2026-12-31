@@ -5,7 +5,7 @@ git clone --recurse-submodules https://github.com/Cir0cuit/VEIM
 cd VEIM
 pip install -e ".[dev]"
 
-pytest                  # the app: 1600-odd tests, no network and no display needed
+pytest                  # the app: about 2,000 tests, no network and no display needed
 ```
 
 The offline suite runs headless on Qt's `offscreen` platform, and is what CI
@@ -17,6 +17,16 @@ computer's drives (`tests/conftest.py`).
 definitions, opens an empty folder as a drive and exits 0 or 1.
 
 Work happens on `dev`. `main` is what gets tagged and released.
+
+## macOS
+
+The maintainer has no Mac, so the macOS builds are not tested by hand. CI runs the
+suite on macOS, and the release workflow opens each disk image on macOS 15 and 26,
+walks through VEIM's screens and uses a virtual Ventoy drive. No real USB drive is
+involved. An issue that occurs only on macOS stays open until somebody
+with a Mac takes it on: fix it, test it on a Mac with a Ventoy drive, and open a
+pull request against `dev`. Say in it which macOS version and processor you tested
+on, and what you tried.
 
 ## Definitions
 
@@ -47,6 +57,17 @@ changing it means a new `API` in both. The definitions may import only the
 standard library modules they list in `STDLIB`, which the frozen build bundles
 (`packaging/veim.spec`): an installed VEIM holds nothing else.
 
+What a VEIM learnt after the first contract, it answers for in
+`recipe_base.can(feature)`: `"torrent"`, `"unpack"`, `"resolve"`, `"esd"`. A recipe names
+the feature an edition needs in `NEEDS`, and a VEIM without it is not shown that
+edition, so `MIN_APP` can stay as it is.
+
+What to know before starting an image that can erase a disk is in the
+definitions too (`cautions.py`): `registry.warning(key, edition)` answers with a
+level and a text, or None. `src/core/cautions.py` reads it. `"erases"`, for
+automated installers, gets a red icon in the catalog, a question before the
+download and a mark in Ventoy's menu; anything else gets a yellow icon.
+
 A source checkout runs its own `definitions/` and downloads nothing, so an edit
 there is what runs. Run `python tools/readme_catalog.py --write` after moving
 the submodule forward: the README's catalog is generated from it.
@@ -70,11 +91,18 @@ src/
 │   ├── taskbar.py         progress on the Windows taskbar button
 │   ├── downloader.py      resumable transfers and copies: space, checksums, archives,
 │   │                      writing out, partial files
+│   ├── torrent.py         images published by BitTorrent only, with libtorrent
+│   ├── bt_library.py      whether libtorrent is there
+│   ├── unpacking.py       compressed images, unpacked while they are downloaded
+│   ├── windows_image.py   a Windows ISO made of the file Microsoft's media tool downloads
+│   ├── wim.py             wimlib, which reads that file
+│   ├── cab.py             small cabinet files, for the definitions
 │   ├── readback.py        reading an image back from the drive to verify it
 │   ├── inventory.py       what is on the drive, reconciled against the filesystem;
 │   │                      adoption, updates, everything that moves or deletes files
 │   ├── ventoy_config.py   ventoy.json: menu names, and entries that follow their file
 │   ├── iso_list.py        a saved list of editions
+│   ├── cautions.py        images that can erase a disk
 │   ├── recipe_base.py     the contract with the definitions: DistroRecipe,
 │   │                      DownloadInfo, FlavorInfo, ScrapeError, IsoIdentity,
 │   │                      version_key, is_older
@@ -101,14 +129,18 @@ src/
     ├── verifying.py       reading ISOs back
     ├── row_actions.py     what the buttons and the menu of a row do
     ├── bringing_in.py     files from the computer
-    ├── list_actions.py    saving a list, installing from one
+    ├── list_actions.py    saving a list, downloading from one
     ├── arranging.py       sorting, filtering, finding a row
     ├── download_queue.py  whose turn it is, and overall progress
     ├── workers.py         threads that report to a view that may be gone
+    ├── drive_watch.py     looking at the drive while downloads write to it
+    ├── file_watch.py      partial files and sizes, looked up on a thread
+    ├── stall_watch.py     whether the window stands still, and what held it up
     ├── distro_card.py, downloading_card.py, unmanaged_row.py    the rows
     ├── catalog_view.py    browsable catalog
     ├── components.py      shared widgets: rows, chips, drive map, flow layout, combo box
     ├── theme.py           palettes and the entire stylesheet
+    ├── walkthrough.py     the self-test's walk through every screen
     └── ...                dialogs, notices, menus and texts, one module each
 definitions/               the VEIM-definitions submodule: recipes, catalog,
                            filename rules
@@ -154,7 +186,9 @@ git push origin v1.0.0
 
 `.github/workflows/release.yml` runs the test suite, builds on five runners,
 starts each bundle with `--self-test`, and publishes the result to GitHub
-Releases only when all of that passed:
+Releases only when all of that passed. Each download is then opened on a screen
+(`tools/look_at_build.py`), and the pictures are kept with the run as `look-*`: look
+at them before a release.
 
 | Runner | Artifact |
 |---|---|
@@ -191,10 +225,14 @@ already wrote. Whichever way the tag arrives, the release ends up with two
 Windows files, two AppImages, two disk images and `SHA256SUMS.txt` attached.
 
 The versions a release is built with are pinned in `packaging/constraints.txt`.
+libtorrent's macOS wheels need a newer system than PySide6's; on an older one VEIM
+starts and lists no torrent-only images. The licences of what is bundled are in
+`packaging/licenses/`.
 PySide6 decides the oldest macOS VEIM starts on; the spec takes it from there into
 the app, and the README states it.
 
-Everything starts from PyInstaller: `pyinstaller packaging/veim.spec` produces
+Everything starts from PyInstaller. `python packaging/wimlib.py` puts the library for
+Windows ISOs in `build/wimlib`, then `pyinstaller packaging/veim.spec` produces
 `dist/VEIM` (`dist/VEIM.app` on macOS), and the per-platform scripts under
 `packaging/` wrap that. Building
 locally needs [Inno Setup](https://jrsoftware.org/isdl.php) on Windows and
@@ -216,4 +254,5 @@ install with `pip install -e ".[dev]"` first.
 | `tools/capture_docs_screenshots.py` | Regenerates the images the README embeds, from a scripted drive that puts a row in every state, plus the adoption dialog. Refuses to save if the sidebar shows a real path instead of `K:\`. Works with `QT_QPA_PLATFORM=offscreen`. |
 | `tools/readme_catalog.py` | Prints the README's catalog section from the registry; `--write` puts it in place. |
 | `tools/capture_ui_screenshots.py` | Renders the UI to `screenshots/` for local inspection. Not for documentation — the captures show a real path. |
+| `tools/look_at_build.py` | Starts a build on the screen, has it walk through its screens (`src/ui/walkthrough.py`) and compares what it painted with what is to be seen. For the runners of `release.yml`: it opens windows. |
 | `tools/audit_icons.py` | Compares each Wikimedia logo against Wikimedia's own rendering of the same file. Run it after adding an SVG: Qt renders a subset of SVG and fails silently on the rest, producing a wrong image rather than none. |

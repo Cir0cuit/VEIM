@@ -6,6 +6,7 @@
     without_ventoy      the same of the drive last opened knowing it has no Ventoy
     parallel_downloads  1 to 4
     check_on_open       look for updates as soon as a drive is opened
+    bittorrent          whether downloads by BitTorrent have been agreed to
     sort                how the installed list is sorted
 
 Every access goes to the file. They are few, and two running VEIMs then see

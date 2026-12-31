@@ -21,6 +21,10 @@ charset-normalizer==3.5.3
 idna==3.22
 urllib3==2.8.1
 
+# Its macOS wheels need 15.0. On 14 VEIM starts without BitTorrent.
+libtorrent==2.1.3
+pycdlib==1.23.0
+
 pyinstaller==6.22.3
 pyinstaller-hooks-contrib==2026.11
 altgraph==0.17.5

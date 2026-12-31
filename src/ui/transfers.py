@@ -6,18 +6,24 @@ thread, which is the only one that knows what the user has said meanwhile.
 """
 import contextlib
 import os
+import threading
 from dataclasses import dataclass
 from typing import Callable, List, Optional, Set, Tuple, Union
 
 from PySide6.QtWidgets import QMessageBox
 
 from src.core.downloader import (
-    DISCONNECTED, REPLACES, DownloadTask, describe_failure, free_for_download, probe_size,
-    reserve, too_large_for)
+    DISCONNECTED, REPLACES, DownloadTask, describe_failure, free_for_download, going_first,
+    probe_size, reserve, reserved_bytes, too_large_for)
+from src.core.drive import FAT_FILESYSTEMS, FAT_MAX_FILE_BYTES
+from src.core import settings
 from src.core.definitions import registry
 from src.core.inventory import MANAGED_DIRNAME
 from src.core.logger import log
 from src.core.recipe_base import DistroRecipe, ScrapeError, is_older
+from src.core.torrent import TorrentTask
+from src.core.unpacking import UnpackingTask
+from src.core.windows_image import EsdTask
 from src.ui import download_queue, questions, workers
 from src.ui.components import is_stalled, take_away
 from src.ui.distro_card import DistroCard
@@ -27,6 +33,9 @@ from src.ui.editions import catalog_name, offered
 from src.ui.explain import explain_lookup
 from src.ui.library_summary import landed
 from src.ui.unfinished import Failure
+
+# Whoever gives addresses out one at a time is asked one at a time.
+_resolving = threading.Lock()
 
 ASIDE_TEXT = "Waiting for the others, needs the space of the old ISO"
 
@@ -38,6 +47,7 @@ class SpacePlan:
     free: int           # free bytes, less what other transfers will take
     old_path: str       # the ISO on the drive now
     old_size: int
+    resumes: bool = True    # whether a failed download can be gone on with
 
 
 class NoRoom(str):
@@ -53,11 +63,31 @@ class Transfers:
     """The half of DashboardView that downloads. Its state, signals and rows
     are the view's; it is apart only to be read apart."""
 
+    def _look_ahead(self, task: DownloadTask):
+        """Ask the drive on a worker thread what the window has to know before
+        `task` starts, and would wait for while others write."""
+        there = os.path.lexists(task.dest_path)
+        task.seen = there, self.free_bytes() + reserved_bytes(device=task.device)
+
     def free_bytes(self) -> int:
         """Free space for one more download. Raises OSError without a drive."""
         return free_for_download(self.drive_path)
 
     # ------------------------------------------------- one window at a time
+
+    def free_as_seen(self) -> int:
+        """free_bytes() without asking the drive: as of the last look at it.
+        Good enough to say whether something fits. OSError when not known."""
+        info = self.drive_info
+        if info is None or self.away:
+            raise OSError("not known")
+        return info.free_bytes - reserved_bytes()
+
+    def is_too_large(self, size: int) -> bool:
+        """For one file on this drive, as FAT32 has it."""
+        info = self.drive_info
+        return (info is not None and info.filesystem.lower() in FAT_FILESYSTEMS
+                and size > FAT_MAX_FILE_BYTES)
 
     def _ask_in_turn(self, ask: Callable[[], None]):
         """Run `ask`, which opens a window nobody pressed a button for: now, or
@@ -107,6 +137,16 @@ class Transfers:
         queue.finished.connect(self._on_round_finished)
         queue.only_aside.connect(lambda: self._ask_in_turn(self._settle_aside))
         return queue
+
+    @property
+    def is_writing(self) -> bool:
+        """Whether a transfer is at work, also one that was called off and has
+        not stopped yet. The drive then takes its time to answer."""
+        return any(not task.done.is_set() for task in self._threads)
+
+    def names_in_use(self) -> Set[str]:
+        """The files downloads are writing, or have written just now."""
+        return {os.path.basename(task.dest_path) for task in self._threads}
 
     def _show_stalls(self):
         """A transfer whose mirror has gone silent says nothing itself."""
@@ -159,7 +199,8 @@ class Transfers:
             return
         if not self._drive_is_there():
             return
-        self.inventory_mgr.load()
+        if not self.is_writing:         # else it waits, and is read again to record it
+            self.inventory_mgr.load()
         if ck in self.cards and ck not in self.inventory_mgr.items:
             self._refresh_rows()        # its file is gone, and so is its row
         if self.inventory_mgr.unreadable:
@@ -167,7 +208,7 @@ class Transfers:
             self._refresh_rows()
             self.download_ended.emit(
                 recipe.key, flavor_id, False,
-                "VEIM's list of the ISOs on this drive could not be read. The Installed "
+                "VEIM's list of the ISOs on this drive could not be read. The Downloaded "
                 "page has the way out.")
             return
         self._enqueue(recipe, flavor_id, ck)
@@ -192,7 +233,8 @@ class Transfers:
     def _handle_update_all(self):
         if not self._drive_is_there():
             return
-        self.inventory_mgr.load()       # once for all of them
+        if not self.is_writing:         # else each is read again to record it
+            self.inventory_mgr.load()   # once for all of them
         self._refresh_rows()            # which also says so when that failed
         if self.inventory_mgr.unreadable:
             return
@@ -288,7 +330,8 @@ class Transfers:
         then checks itself once it knows. A SpacePlan when it fits only with
         the ISO it replaces deleted first. A message when it fits either way not.
         """
-        size = probe_size(task.url, session=task.session)
+        size = (task.size() if isinstance(task, (TorrentTask, UnpackingTask, EsdTask))
+                else probe_size(task.url, session=task.session))
         if size <= 0:
             return None
         # Before any talk of making room: none would help.
@@ -296,21 +339,25 @@ class Transfers:
         if too_large:
             return too_large
         already = os.path.getsize(task.part_path) if os.path.exists(task.part_path) else 0
+        (self._from_zero.discard if task.can_pause else self._from_zero.add)(ck)
         # What the UI thread then plans again with, and reserves.
         task.needed_bytes = size - already
         return self._plan_now(ck, task.needed_bytes)
 
-    def _plan_now(self, ck: str, needed: int) -> Union[None, str, SpacePlan]:
+    def _plan_now(self, ck: str, needed: int,
+                  free: Optional[int] = None) -> Union[None, str, SpacePlan]:
         """_space_plan() once it is known how much there is to write. On either
-        thread: what is free changes with every transfer that is let in."""
-        free = self.free_bytes()
+        thread: what is free changes with every transfer that is let in. `free`
+        is how much there is, when that is known."""
+        free = self.free_bytes() if free is None else free
         if needed <= free:
             return None
         item = self.inventory_mgr.items.get(ck)
         old_path = os.path.join(self.inventory_mgr.managed_dir, item.filename) if item else ""
         old_size = os.path.getsize(old_path) if old_path and os.path.exists(old_path) else 0
         if old_size and needed <= free + old_size:
-            return SpacePlan(needed=needed, free=free, old_path=old_path, old_size=old_size)
+            return SpacePlan(needed=needed, free=free, old_path=old_path, old_size=old_size,
+                             resumes=ck not in self._from_zero)
         problem = (f"Not enough space on the drive: {_gb(needed)} needed, "
                    f"{_gb(max(free, 0))} free.")
         return NoRoom(problem) if old_size else problem
@@ -359,13 +406,23 @@ class Transfers:
             self._report_setup_error(ck, token, explain_lookup(e))
             return
         try:
-            if not info.url:
-                self._report_setup_error(ck, token,
-                                         f"Could not resolve download URL for {recipe.name}")
-                return
             problem = self._not_newer(ck, info.version)
             if problem:
                 self._report_setup_error(ck, token, problem)
+                return
+            if info.resolve is not None:
+                try:
+                    with _resolving:
+                        if self._download_tokens.get(ck) is not token:
+                            return      # called off meanwhile: nothing is asked for it
+                        info.url = info.resolve()
+                except ScrapeError as e:
+                    log.warning(f"No address for {recipe.name}: {e.reason}")
+                    self._report_setup_error(ck, token, str(e.reason))
+                    return
+            if not info.url:
+                self._report_setup_error(ck, token,
+                                         f"Could not resolve download URL for {recipe.name}")
                 return
 
             fname = info.filename or f"{recipe.key}_{flavor_id}.iso"
@@ -373,9 +430,13 @@ class Transfers:
                      "version": info.version}
             # Pass the published checksum through so the finished file is
             # verified before it is promoted to a bootable .iso.
-            task = DownloadTask(url=info.url,
-                                dest_path=os.path.join(self.inventory_mgr.managed_dir, fname),
-                                sha256=info.sha256, archive=info.archive, about=about)
+            details = dict(url=info.url,
+                           dest_path=os.path.join(self.inventory_mgr.managed_dir, fname),
+                           sha256=info.sha256, archive=info.archive, about=about)
+            task = (TorrentTask(**details) if info.torrent
+                    else EsdTask(sha1=info.sha1, **details) if info.esd
+                    else UnpackingTask(member=info.member, sha1=info.sha1, **details) if info.archive
+                    else DownloadTask(**details))
             task._distro_meta = {**about, "filename": fname, "url": info.url,
                                  "sha256": info.sha256}
             plan = self._space_plan(ck, task)
@@ -386,6 +447,7 @@ class Transfers:
             if problem:
                 self._report_setup_error(ck, token, problem)
                 return
+            self._look_ahead(task)
             # Started on the UI thread, which is the only one that knows whether
             # this transfer was cancelled while the recipe was still resolving.
             if plan is None:
@@ -436,7 +498,7 @@ class Transfers:
             return
         card = self._add_download_card(recipe, flavor_id, ck)
         if self.active_tasks[ck] is not None:
-            card.begin_transfer()
+            card.begin_transfer(self.active_tasks[ck].can_pause)
         elif ck in self._aside:
             self._show_waiting(ck, ASIDE_TEXT)
         self._show_turns()
@@ -470,7 +532,9 @@ class Transfers:
             self._on_error_slot(ck, DISCONNECTED)
             return False
         name = os.path.basename(task.dest_path)
-        if (not self.is_copy(task) and os.path.lexists(task.dest_path)
+        taken = (task.seen[0] if self._was_seen(task)
+                 else not self.is_copy(task) and os.path.lexists(task.dest_path))
+        if (taken and not self.is_copy(task)
                 and not self.inventory_mgr.may_overwrite(name)):
             # Said now, not after gigabytes, and before an old ISO goes for it.
             self._on_error_slot(ck, f"{MANAGED_DIRNAME} has a file named {name} already, which "
@@ -478,25 +542,63 @@ class Transfers:
             return False
         return True
 
-    def _plan_again(self, ck: str, needed: int) -> Union[None, str, SpacePlan]:
+    def _was_seen(self, task: DownloadTask) -> bool:
+        """Whether _look_ahead() has to do: nobody waits for a busy drive. The
+        transfer looks again itself."""
+        return self.is_writing and getattr(task, "seen", None) is not None
+
+    def _plan_again(self, ck: str, needed: int,
+                    task: Optional[DownloadTask] = None) -> Union[None, str, SpacePlan]:
         """_plan_now() for a slot, where an error has nowhere to go."""
         try:
-            return self._plan_now(ck, needed)
+            free = (task.seen[1] - reserved_bytes(device=task.device)
+                    if task is not None and self._was_seen(task) else None)
+            return self._plan_now(ck, needed, free)
         except OSError as e:
             return describe_failure(e)
 
     def _on_ready_slot(self, ck: str, token: object, task: DownloadTask):
-        if not self._may_start(ck, token, task) or self._ask_if_kept(ck, token, task):
+        if (not self._may_start(ck, token, task) or self._ask_if_kept(ck, token, task)
+                or self._ask_to_share(ck, token, task)):
             return
         needed = getattr(task, "needed_bytes", 0)
         # Another transfer may have been let in since the worker looked.
-        plan = self._plan_again(ck, needed) if needed else None
+        plan = self._plan_again(ck, needed, task) if needed else None
         if plan is None:
             self._start(ck, task, needed)
         elif isinstance(plan, str) and not isinstance(plan, NoRoom):
             self._on_error_slot(ck, plan)
         else:
             self._on_space_slot(ck, token, task, plan)
+
+    _shares = False         # agreed to, also where that could not be saved
+
+    def _agreed_to_share(self) -> bool:
+        return self._shares or settings.get("bittorrent", False)
+
+    def _ask_to_share(self, ck: str, token: object, task: DownloadTask) -> bool:
+        """BitTorrent shows strangers the user's address and has them give
+        parts of the image on, which is asked about before the first time.
+        True when the transfer is not to go on for now."""
+        if not isinstance(task, TorrentTask) or self._agreed_to_share():
+            return False
+        self._ask_in_turn(lambda: self._settle_sharing(ck, token, task))
+        return True
+
+    def _settle_sharing(self, ck: str, token: object, task: DownloadTask):
+        if not self._may_start(ck, token, task):
+            return
+        # Another one may have asked while this waited for its turn.
+        yes = self._agreed_to_share() or questions.ask_bittorrent(
+            self, task.about.get("display_name") or "This ISO")
+        if yes:
+            self._shares = True
+            settings.set("bittorrent", True)
+        if self._may_start(ck, token, task):
+            if yes:
+                self._on_ready_slot(ck, token, task)
+            else:
+                self._cancel_download(ck)
 
     def _start(self, ck: str, task: DownloadTask, needed: int):
         self._stop_verifying_file(task.dest_path)
@@ -512,17 +614,16 @@ class Transfers:
         self._threads[task] = task.about[REPLACES] = self._replaces.get(ck, "")
         row = self._row_of(ck)
         if row is not None:
-            row.begin_transfer()
+            row.begin_transfer(task.can_pause)
 
         def _completed(success: bool, msg: str):
+            # Here and not in the window, which would stand still meanwhile.
             with self._ends:
                 closed = self._closed
-                if success and not closed:
-                    self._landed[task] = ck
+                if success:
+                    self._record_here(ck, task)
             if not closed:
                 self.bridge.complete_signal.emit(ck, success, msg, task)
-            elif success:
-                self._record_late(ck, task)
 
         workers.keep(self.bridge, task.done.is_set)
         task.start_async(
@@ -553,7 +654,9 @@ class Transfers:
         target, task = self.download_targets.pop(ck, None), self.active_tasks.get(ck)
         self._failures[ck] = Failure(err_msg, target, task, is_copy=ck in self._incoming,
                                      replaces=self._replaces.get(ck))
-        told = self._failure_text(ck, self._find_leftovers())
+        # While others write, how much of it is kept is said once a thread has
+        # looked: _refresh_leftovers() below has one look.
+        told = self._failure_text(ck, [] if self.is_writing else self._find_leftovers())
         self._let_go_of(ck)
 
         dcard = self.download_cards.get(ck)
@@ -585,14 +688,26 @@ class Transfers:
             said.discard(ck)
         self._incoming.pop(ck, None)
 
-    def _record(self, ck: str, task: Optional[DownloadTask], replaces: Optional[str]) -> str:
-        """Put an image that has arrived into the inventory. Returns why it is
-        not in there, "" when it is; what else went wrong is on the page."""
+    def _record(self, ck: str, task: Optional[DownloadTask],
+                replaces: Optional[str]) -> Tuple[str, str]:
+        """Put an image that has arrived into the inventory, on any thread.
+        Returns why it is not in there, "" when it is, and what else the drive
+        did not take."""
+        with self.inventory_mgr.lock, going_first(task):
+            problem, trouble = self._put_on_record(ck, task, replaces)
+            if not problem:
+                path = self._path_on_drive(task) if task is not None else ""
+                if path and self._add_to_list and self._can_be_listed(path):
+                    self.inventory_mgr.show_in_menu(path)
+                    trouble = " ".join(filter(None, (trouble, self.inventory_mgr.last_error)))
+                self._discard_outdated(task)
+        return problem, trouble
+
+    def _put_on_record(self, ck: str, task: Optional[DownloadTask],
+                       replaces: Optional[str]) -> Tuple[str, str]:
         meta = getattr(task, "_distro_meta", None)
         if not meta:
-            if self.is_copy(task):
-                self._list_in_menu(self._path_on_drive(task))
-            return ""
+            return "", ""
         manager = self.inventory_mgr
         size = os.path.getsize(task.dest_path) if os.path.exists(task.dest_path) else 0
         problem = manager.add_or_update(
@@ -611,33 +726,39 @@ class Transfers:
             ck=ck if ck in manager.items else "",
         )
         if not any(i.filename == meta["filename"] for i in manager.items.values()):
-            return problem or "It could not be added to VEIM's list."
-        self._note_problem()
-        self._list_in_menu(self._path_on_drive(task))
-        return ""
+            return problem or "It could not be added to VEIM's list.", manager.last_error
+        return "", manager.last_error
 
     def _path_on_drive(self, task: DownloadTask) -> str:
         """Where its image goes, as Ventoy and ventoy.json know it."""
         path = os.path.relpath(task.dest_path, self.inventory_mgr.ventoy_root)
         return "/" + path.replace(os.sep, "/")
 
-    def _record_late(self, ck: str, task: DownloadTask):
-        """_record() for a view that is closed, on whichever thread is left to
-        do it: the drive would otherwise hold an ISO nobody knows."""
-        with self._ends:
-            problem = self._record(ck, task, self._threads.get(task))
-        if problem:
-            log.warning(f"{task.dest_path} is on the drive, but not in the inventory: {problem}")
+    def _record_here(self, ck: str, task: DownloadTask):
+        """_record() on the thread of the transfer, also when the view is closed
+        by now: the drive would otherwise hold an ISO nobody knows."""
+        try:
+            self._recorded[task] = result = self._record(ck, task, self._threads.get(task))
+        except Exception as e:      # then once more, from _complete()
+            log.exception(f"Could not record {task.dest_path}: {e}")
+            return
+        if result[0]:
+            log.warning(f"{task.dest_path} is on the drive, but not in the inventory: "
+                        f"{result[0]}")
 
     def _on_complete_slot(self, ck: str, success: bool, msg: str,
                           task: Optional[DownloadTask] = None):
         """A transfer has ended. Without `task` it is the one running as `ck`."""
         if self._closed:
-            return              # shutdown() has recorded what there was
+            return              # recorded by its own thread
+        with going_first(task or self.active_tasks.get(ck)):
+            self._complete(ck, success, msg, task)
+
+    def _complete(self, ck: str, success: bool, msg: str, task: Optional[DownloadTask]):
         running = self.active_tasks.get(ck)
         task = task or running
         replaces = self._threads.pop(task, self._replaces.get(ck))
-        self._landed.pop(task, None)
+        recorded = self._recorded.pop(task, None)
         late = task is not running
         if late:
             # Cancelled, and cleared away then. By now the same key may belong
@@ -645,14 +766,20 @@ class Transfers:
             if not success:
                 self._refresh_leftovers()       # some of its files are gone only now
                 self._refresh_subtitle()
+                if not self._threads:
+                    self.all_stopped.emit()
                 return
             # The cancel came too late, so this is an update like any other -
             # and what a new attempt would only fetch again.
             if running is not None:
                 running.cancel()
         if success:
-            problem = self._record(ck, task, replaces)
+            problem, trouble = recorded or self._record(ck, task, replaces)
             success, msg = not problem, problem or msg
+            if success:
+                self._note_problem(trouble)
+                if self._add_to_list is None and task is not None:
+                    self._list_later(self._path_on_drive(task))
         if not success:
             self._on_error_slot(ck, msg or "Download interrupted")
             if late:
@@ -662,7 +789,6 @@ class Transfers:
         self._let_go_of(ck)
         self._paused.pop(ck, None)      # when the pause came too late
         self._reclaimed.discard(ck)
-        self._discard_outdated(task)
         meta = getattr(task, "_distro_meta", None)
         if self.is_copy(task):
             self._copy_landed(ck, task)
@@ -681,7 +807,7 @@ class Transfers:
         if target:
             self.download_ended.emit(target[0], target[1], True, msg)
 
-        if self.inventory_mgr.last_error or not meta:
+        if trouble or not meta:
             # An old ISO may still be there, or there is one VEIM does not manage.
             self.refresh_installed_list()
         else:
@@ -702,7 +828,8 @@ class Transfers:
         # drive is not discarded by calling this one off.
         task = self.active_tasks.get(ck) or self._paused.pop(ck, None)
         if task:
-            task.cancel()
+            with self._first_on_drive():        # a paused one deletes its files here
+                task.cancel()
             if not task.is_cancelled:
                 return          # too late: it is on the drive, and about to be recorded
         self._let_go_of(ck)
@@ -712,6 +839,9 @@ class Transfers:
             # Without a message: the user knows, and it is not a failure.
             self.download_ended.emit(target[0], target[1], False, "")
         failure = self._failures.pop(ck, None)
+        if failure is not None and isinstance(failure.task, EsdTask):
+            # What it keeps is on this computer, where no row would tell of it.
+            failure.task.cancel()
         if failure is not None and failure.kept:
             # It is told about again when the drive is opened.
             self._dismissed.add(failure.part)
@@ -721,7 +851,7 @@ class Transfers:
             row.end_download(False)
         # Cancelled on purpose, after being told what that would leave.
         self._forget_reclaimed(ck)
-        self._refresh_rows()
+        self._refresh_rows(about=ck)
         self.queue.end(ck, download_queue.GONE)
 
     # ----------------------------------------------- the user's image_list
@@ -740,8 +870,11 @@ class Transfers:
             return              # answered while this one waited
         self._add_to_list = self._ask_list()
         waiting, self._unlisted = self._unlisted, []
-        for landed in waiting:
-            self._list_in_menu(landed)
+        waiting = [path for path in waiting if self._can_be_listed(path)]
+        if waiting and self._add_to_list:
+            with self._first_on_drive():
+                self.inventory_mgr.show_in_menu(*waiting)
+            self._note_problem()
         if waiting and not self._closed:
             self._refresh_rows()
 
@@ -753,12 +886,7 @@ class Transfers:
             "on the drive, but not in the boot menu.",
             "Add to Boot Menu", "Leave It Out", QMessageBox.Icon.Question)
 
-    def _list_in_menu(self, path: str):
-        """Do for an image that has landed what was answered."""
-        if not self._can_be_listed(path):
-            return
-        if self._add_to_list:
-            self.inventory_mgr.show_in_menu(path)
-            self._note_problem()
-        elif self._add_to_list is None:
+    def _list_later(self, path: str):
+        """An image has landed before it was answered what to do with it."""
+        if self._can_be_listed(path):
             self._unlisted.append(path)

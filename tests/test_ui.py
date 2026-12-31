@@ -464,7 +464,7 @@ def workspace(themed, qapp, tmp_path, monkeypatch):
 
 
 def test_downloading_keeps_you_in_the_catalog(workspace, qapp):
-    """Regression: starting a download used to switch to the Installed page.
+    """Regression: starting a download used to switch to the Downloaded page.
 
     That threw you out of the catalog every time, so queueing three
     distributions meant navigating back twice.
@@ -618,7 +618,7 @@ def test_completed_download_marks_the_row_installed(workspace, qapp, tmp_path):
     assert not row.is_downloading(flavor)
     assert row.progress.isHidden()
     assert row.btn.isHidden(), "an installed edition offers nothing to download"
-    assert not row.badge.isHidden(), "the Installed badge did not appear"
+    assert not row.badge.isHidden(), "the Downloaded badge did not appear"
 
 
 # ------------------------------------------- updating an installed ISO
@@ -928,7 +928,7 @@ def drive_with_loose_isos(workspace, qapp, tmp_path):
     for name in ("archlinux-2026.05.01-x86_64.iso",
                  "clonezilla-live-20260705-resolute-amd64.iso",
                  "clonezilla-live-galaxybook-20260808.iso",
-                 "Win11_25H2_English_x64.iso"):
+                 "Win7_Pro_SP1_English_x64.iso"):
         (managed / name).write_bytes(b"iso")
     (tmp_path / "debian-13.4.0-amd64-netinst.iso").write_bytes(b"iso")
     ws.library.refresh_installed_list()
@@ -992,7 +992,7 @@ def test_adopting_and_excluding_from_the_dialog(drive_with_loose_isos, qapp, tmp
 
     assert not lib.lbl_unmanaged.isHidden()
     assert sorted(r.image.filename for r in lib.unmanaged_rows.values()) == [
-        "Win11_25H2_English_x64.iso", clonezilla, "clonezilla-live-galaxybook-20260808.iso"]
+        "Win7_Pro_SP1_English_x64.iso", clonezilla, "clonezilla-live-galaxybook-20260808.iso"]
     row = lib.unmanaged_rows[f"/Managed_ISOs/{clonezilla}"]
     assert "Left alone" in row.meta.fullText()
     assert not row.btn_adopt.isHidden()
@@ -1768,8 +1768,8 @@ def test_opening_a_drive_sorts_out_managed_isos_and_says_what_it_did(
     managed = tmp_path / "Managed_ISOs"
     managed.mkdir()
     (managed / "archlinux-2026.05.01-x86_64.iso").write_bytes(b"iso")
-    (managed / "Win11_25H2_English_x64.iso").write_bytes(b"iso")
-    _age(managed, managed / "archlinux-2026.05.01-x86_64.iso", managed / "Win11_25H2_English_x64.iso")
+    (managed / "Win7_Pro_SP1_English_x64.iso").write_bytes(b"iso")
+    _age(managed, managed / "archlinux-2026.05.01-x86_64.iso", managed / "Win7_Pro_SP1_English_x64.iso")
 
     ws = Workspace(drive_path=str(tmp_path), on_change_drive=lambda: None)
     ws.show()
@@ -1777,10 +1777,10 @@ def test_opening_a_drive_sorts_out_managed_isos_and_says_what_it_did(
 
     [done] = tidy_reports
     assert sorted((d.name, d.outcome) for d in done) == [
-        ("Win11_25H2_English_x64.iso", "moved"), ("archlinux-2026.05.01-x86_64.iso", "adopted")]
+        ("Win7_Pro_SP1_English_x64.iso", "moved"), ("archlinux-2026.05.01-x86_64.iso", "adopted")]
     lib = ws.library
     assert list(lib.cards) == ["arch::standard"]
-    assert list(lib.unmanaged_rows) == ["/Win11_25H2_English_x64.iso"]
+    assert list(lib.unmanaged_rows) == ["/Win7_Pro_SP1_English_x64.iso"]
 
     # Dropped in while VEIM was in the background: sorted out on coming back.
     (managed / "mine.iso").write_bytes(b"iso")

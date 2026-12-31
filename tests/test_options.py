@@ -90,5 +90,6 @@ def test_about_copies_what_it_shows(qapp):
 def test_without_definitions_the_versions_can_still_be_told(monkeypatch):
     def none():
         raise RuntimeError("could not be loaded")
-    monkeypatch.setattr(about.definitions, "get", none)
-    assert dict(about.versions())["Catalog"] == "none"
+    monkeypatch.setattr(about.definitions, "loaded", lambda: None)
+    monkeypatch.setattr(about.definitions, "get", none)     # which could take seconds
+    assert dict(about.versions())["Catalog"] == "none loaded"

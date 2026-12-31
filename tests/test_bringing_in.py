@@ -19,7 +19,7 @@ from tests.open_drive import (  # noqa: F401 - fixtures
 
 FEDORA_ISO = "Fedora-Workstation-Live-44-1.7.x86_64.iso"
 FEDORA = "fedora::workstation"
-WINDOWS_ISO = "Win11_25H2_English_x64.iso"
+WINDOWS_ISO = "Win7_Pro_SP1_English_x64.iso"
 
 
 IMAGE = b"\0" * 32769 + b"CD001" + b"image " * 5000
@@ -83,7 +83,7 @@ def test_an_official_iso_is_copied_into_the_list(installed, here, qapp, tmp_path
     assert copied.read_bytes() == open(source, "rb").read()
     assert lib.cards[FEDORA].isVisible() and not lib.download_cards
     assert lib.subtitle.text() == "1 file copied to the drive"
-    assert told == [] and "Installed" in ws.catalog.rows["fedora"].badge.text()
+    assert told == [] and "Downloaded" in ws.catalog.rows["fedora"].badge.text()
 
 
 def test_that_it_was_copied_says_nothing_about_updates(installed, here, qapp):
@@ -325,7 +325,7 @@ def test_a_copy_cut_off_by_a_crash_can_only_be_discarded(open_workspace, tmp_pat
     assert len(rows) == 1
 
 
-def test_a_copy_pulled_out_with_the_drive_is_listed_once(installed, here, monkeypatch, tmp_path):
+def test_a_copy_pulled_out_with_the_drive_is_listed_once(installed, here, qapp, monkeypatch, tmp_path):
     held_copies(monkeypatch)
     lib = installed.library
     lib.add_files([here(WINDOWS_ISO)])
@@ -336,6 +336,9 @@ def test_a_copy_pulled_out_with_the_drive_is_listed_once(installed, here, monkey
     lib.refresh_installed_list()
     assert list(lib.download_cards) == [ck] and not lib.leftovers.rows
     lib.download_cards[ck].btn_action.click()       # Dismiss
+    until = time.monotonic() + 5
+    while not lib.leftovers.rows and time.monotonic() < until:
+        qapp.processEvents()        # a thread looks, as long as one is copied
     [row] = lib.leftovers.rows.values()
     assert "Copy interrupted" in row.meta.text() and not lib.download_cards
 

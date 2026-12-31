@@ -187,6 +187,8 @@ def test_a_walk_is_broken_off_when_the_drive_is_let_go(qapp, tmp_path, monkeypat
     entered, go, folders, real = threading.Event(), threading.Event(), [], os.scandir
 
     def scandir(path):
+        if not str(path).startswith(str(tmp_path)):
+            return real(path)           # Linux looks for the drive's name
         folders.append(path)
         entered.set()
         go.wait(10)

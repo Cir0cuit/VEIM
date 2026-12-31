@@ -27,6 +27,11 @@ ln -s /Applications "$STAGE/Applications"
 
 OUT="$DIST/VEIM-$VERSION-macos-$ARCH.dmg"
 rm -f "$OUT"
-hdiutil create -volname "VEIM $VERSION" -srcfolder "$STAGE" \
-    -ov -format UDZO "$OUT" >/dev/null
+# "Resource busy" while the system is still looking through the new files.
+for attempt in 1 2 3 4 5; do
+    hdiutil create -volname "VEIM $VERSION" -srcfolder "$STAGE" \
+        -ov -format UDZO "$OUT" >/dev/null && break
+    [ "$attempt" -lt 5 ] || exit 1
+    sleep $((attempt * 5))
+done
 echo "$OUT"

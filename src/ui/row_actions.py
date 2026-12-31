@@ -76,8 +76,9 @@ class RowActions:
         if not self._drive_is_there():
             return
         self._next_action()
-        error = change()
-        self._refresh_rows(about)
+        with self._first_on_drive():
+            error = change()
+            self._refresh_rows(about)
         self._say(title, error)
 
     def _hold(self, ck: str, held: bool):
@@ -155,12 +156,14 @@ class RowActions:
             # By the row's own key: two ISOs can share a distro and flavor, and
             # looking the record up by those removed the other one's file.
             if answer == "delete":
-                error = manager.remove_entry(ck, delete_file=True)
-                self._refresh_rows()
+                with self._first_on_drive():
+                    error = manager.remove_entry(ck, delete_file=True)
+                    self._refresh_rows()
                 self._say("Could not delete", error)
                 return
-            moved_to = manager.release(ck, exclude=True)
-            self.refresh_installed_list()
+            with self._first_on_drive():
+                moved_to = manager.release(ck, exclude=True)
+                self.refresh_installed_list()
             if moved_to:
                 self._note_problem()
             elif ck in manager.items:
@@ -206,18 +209,19 @@ class RowActions:
                 return
             self._next_action()
             # With no name Ventoy shows the filename, so storing that changes nothing.
-            error = self.inventory_mgr.set_image_alias(
-                image, "" if name.strip() == image.filename else name)
-            self.refresh_installed_list()
+            with self._first_on_drive():
+                error = self.inventory_mgr.set_image_alias(
+                    image, "" if name.strip() == image.filename else name)
+                self.refresh_installed_list()
             self._say("Could not change the menu name", error)
 
     def _adopt_image(self, image: UnmanagedImage):
         if not self._drive_is_there():
             return
         self._next_action()
-        error = self._adopt(image)
+        failed = self._adopt([image])
         self.refresh_installed_list()
-        self._say("Could not adopt", error)
+        self._say("Could not adopt", "\n\n".join(failed))
 
     def _ask_delete(self, image: UnmanagedImage) -> bool:
         return questions.ask(
@@ -230,8 +234,9 @@ class RowActions:
             if not self._ask_delete(image) or not self._drive_is_there():
                 return
             self._next_action()
-            error = self.inventory_mgr.delete_image(image)
-            if not error:
-                self.listing.forget(image)
-            self.refresh_installed_list()
+            with self._first_on_drive():
+                error = self.inventory_mgr.delete_image(image)
+                if not error:
+                    self.listing.forget(image)
+                self.refresh_installed_list()
             self._say("Could not delete", error)
