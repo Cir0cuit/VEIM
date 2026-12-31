@@ -189,8 +189,13 @@ class _Staging:
         self._file, self._given_back = None, 0
 
     def read(self, at: int, size: int) -> bytes:
+        """What is there of it by now: a piece is known to be right before it,
+        or even its file, is on the disk."""
         if self._file is None:
-            self._file = open(self.path, "r+b", 0)
+            try:
+                self._file = open(self.path, "r+b", 0)
+            except FileNotFoundError:
+                return b""
         self._file.seek(at)
         return self._file.read(size)
 
@@ -454,7 +459,8 @@ class TorrentTask(DownloadTask):
                     break               # checked, and still on its way to the disk
                 yield data
                 at += 1
-            staging.done_with(at * length)
+            if at > began:
+                staging.done_with(at * length)
             now = time.monotonic()
             if status.total_done > seen or at > began:
                 seen, last_arrival = status.total_done, now

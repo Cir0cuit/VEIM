@@ -254,6 +254,25 @@ def test_the_drive_gets_it_in_order(swarm, tmp_path, image, monkeypatch):
     assert at == SIZE
 
 
+def test_a_piece_whose_file_is_not_there_yet_is_waited_for(swarm, tmp_path, image, monkeypatch):
+    late, real = [], torrent._Staging.read
+
+    def read(self, at, size):
+        if len(late) < 5:
+            late.append(at)
+            path, self.path = self.path, self.path + ".not-yet"
+            try:
+                assert real(self, at, size) == b""
+            finally:
+                self.path = path
+            return b""
+        return real(self, at, size)
+    monkeypatch.setattr(torrent._Staging, "read", read)
+    ok, said = run(task_for(swarm, tmp_path, image))
+    assert ok, said
+    assert late == [0] * 5 and (tmp_path / "ISOs" / NAME).read_bytes() == image
+
+
 def test_nothing_of_it_stays_on_this_computer(swarm, tmp_path, image):
     root = work_folder()
     assert run(task_for(swarm, tmp_path, image))[0]
