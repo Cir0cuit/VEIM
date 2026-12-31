@@ -2012,3 +2012,124 @@ def test_trying_a_mirror_out(tmp_path, mirror, says):
     said = _task(mirror, tmp_path / "x.iso").try_out()
     assert (says in said) if says else said == ""
     assert mirror.asked == [""] and _left(tmp_path) == []
+
+
+# --------------------------------------------- damaged on its way over http
+
+
+class DamagingMirror(Mirror):
+    """Answers `bytes=a-b` too, and damages what it sends: `damage` says at
+    which bytes, one list for each request."""
+
+    def __init__(self, payload, damage=(), **kw):
+        super().__init__(payload, **kw)
+        self.damage = list(damage)
+
+    def get(self, url, headers=None, **kw):
+        wanted = (headers or {}).get("Range", "")
+        self.asked.append(wanted)
+        step = self.script.pop(0) if self.script else None
+        if isinstance(step, Exception):
+            raise step
+        start, _, end = wanted[6:].partition("-") if wanted else ("0", "", "")
+        start, end = int(start), int(end) + 1 if end else len(self.payload)
+        body = bytearray(self.payload[start:end])
+        for at in self.damage.pop(0) if self.damage else ():
+            if start <= at < end:
+                body[at - start] ^= 0x55
+        out = {"Content-Length": str(len(body)), "ETag": self.etag}
+        if wanted:
+            out["Content-Range"] = f"bytes {start}-{end - 1}/{len(self.payload)}"
+        drop = int(step[5:]) if isinstance(step, str) else None
+        return self._response(url, 206 if wanted else 200, out, bytes(body), drop)
+
+
+@pytest.fixture
+def small_blocks(monkeypatch):
+    monkeypatch.setattr(downloader, "REPAIR_BLOCK_BYTES", 4096)
+
+
+def _over_http(mirror, dest, payload):
+    return DownloadTask("http://mirror.example/x.iso", str(dest), session=mirror,
+                        sha256=_sha(payload))
+
+
+def test_a_file_damaged_on_its_way_over_http_is_repaired(tmp_path, small_blocks):
+    payload, dest = _iso_bytes(), tmp_path / "x.iso"
+    # The second pass is damaged as well: elsewhere, and once in the same block.
+    mirror = DamagingMirror(payload, damage=[[100, 9000, 39_999], [9001, 20_000]])
+    ok, msg, said = _run(_over_http(mirror, dest, payload))
+    assert ok, msg
+    assert dest.read_bytes() == payload
+    assert mirror.asked[:2] == ["", ""]
+    assert sorted(mirror.asked[2:]) == sorted(
+        ["bytes=0-4095", "bytes=8192-12287", "bytes=8192-12287", "bytes=16384-20479",
+         "bytes=36864-39999"]), "only what differed is fetched again"
+    assert any(note == "Repairing the download" for note, _ in said)
+    assert _left(tmp_path) == ["x.iso"]
+
+
+def test_a_repair_goes_on_after_a_lost_connection(tmp_path, small_blocks, quick_retries):
+    payload, dest = _iso_bytes(), tmp_path / "x.iso"
+    mirror = DamagingMirror(payload, damage=[[30_000]], script=[None, "drop:16384"])
+    ok, msg, _ = _run(_over_http(mirror, dest, payload))
+    assert ok and dest.read_bytes() == payload, msg
+    assert mirror.asked[2] == "bytes=16384-"
+
+
+def test_a_wrong_checksum_is_still_refused_over_http(tmp_path, small_blocks):
+    payload = _iso_bytes()
+    mirror = DamagingMirror(payload)
+    ok, msg, _ = _run(_over_http(mirror, tmp_path / "x.iso", b"another release"))
+    assert not ok and "does not match the project's checksum" in msg
+    assert len(mirror.asked) == 2 and _left(tmp_path) == []
+
+
+def test_a_connection_that_damages_everything_is_named(tmp_path, small_blocks):
+    payload = _iso_bytes()
+    mirror = DamagingMirror(payload, damage=[[n] for n in range(50, 70)])
+    ok, msg, _ = _run(_over_http(mirror, tmp_path / "x.iso", payload))
+    assert not ok and "Try another network" in msg
+    assert _left(tmp_path) == []
+
+
+def test_another_file_is_not_put_together_block_by_block(tmp_path, small_blocks, monkeypatch):
+    monkeypatch.setattr(downloader, "REPAIR_AT_MOST", 2)
+    payload, other = _iso_bytes(), _iso_bytes(seed=9)
+    mirror = DamagingMirror(other)
+    task = _over_http(mirror, tmp_path / "x.iso", payload)
+    real = mirror.get
+
+    def get(url, headers=None, **kw):
+        if len(mirror.asked) == 1:
+            mirror.payload = payload[::-1]
+        return real(url, headers=headers, **kw)
+    mirror.get = get
+    ok, _, _ = _run(task)
+    assert not ok and len(mirror.asked) <= 5
+    assert _left(tmp_path) == []
+
+
+def test_over_https_a_wrong_checksum_costs_no_second_download(tmp_path):
+    mirror = DamagingMirror(_iso_bytes())
+    ok, _, _ = _run(_task(mirror, tmp_path / "x.iso", sha256="0" * 64))
+    assert not ok and mirror.asked == [""]
+
+
+def test_a_repair_can_be_paused(tmp_path, small_blocks):
+    payload, dest = _iso_bytes(), tmp_path / "x.iso"
+    mirror = DamagingMirror(payload, damage=[[100]])
+    task = _over_http(mirror, dest, payload)
+    real = mirror.get
+
+    def get(url, headers=None, **kw):
+        if len(mirror.asked) == 1:
+            task.stop()
+        return real(url, headers=headers, **kw)
+    mirror.get = get
+    assert not _run(task)[0]
+    assert (tmp_path / "x.iso.part").exists()
+    mirror.get = real
+    ok, msg, _ = _run(_over_http(mirror, dest, payload))
+    assert ok and dest.read_bytes() == payload, msg
+    assert "bytes=0-4095" in mirror.asked, "repaired, not downloaded again"

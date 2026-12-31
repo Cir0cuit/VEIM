@@ -136,6 +136,27 @@ def write_iso(folder: str, path: str, label: str, step: Callable[[float], None])
         iso.close()
 
 
+class _EsdDownload(DownloadTask):
+    """Checked against a SHA-1 where that is all Microsoft lists."""
+    sha1 = ""
+
+    def _verify(self) -> None:
+        if self.sha256 or not self.sha1:
+            super()._verify()
+            return
+        digest, done = hashlib.sha1(), 0
+        step = self._phase_steps(self._verifying, "verifying", self.downloaded_bytes)
+        with self._on_drive("read from"), open(self.part_path, "rb") as f:
+            for block in iter(lambda: f.read(downloader.BLOCK_BYTES), b""):
+                digest.update(block)
+                done += len(block)
+                step(done)
+        if digest.hexdigest() != self.sha1:
+            log.warning(f"SHA-1 of {self.part_path} is {digest.hexdigest()}, and should be {self.sha1}")
+            raise downloader.ChecksumError("The download does not match Microsoft's checksum, so "
+                                           "it was discarded. Try again.")
+
+
 class EsdTask(LocalFileTask):
     """As DownloadTask, with the address of a .esd as `url`.
 
@@ -222,15 +243,12 @@ class EsdTask(LocalFileTask):
     def _fetch_esd(self) -> None:
         if not os.path.exists(self._unchecked):
             self._download()
-        if self._sha1 and self._sha1_of_esd() != self._sha1:
-            os.remove(self._unchecked)
-            raise DownloadError("The download does not match Microsoft's checksum, so it was "
-                                "discarded. Try again.")
         os.replace(self._unchecked, self._esd)
 
     def _download(self) -> None:
-        inner = self._inner = DownloadTask(self.url, self._unchecked, session=self.session,
+        inner = self._inner = _EsdDownload(self.url, self._unchecked, session=self.session,
                                            sha256=self._published)
+        inner.sha1 = self._sha1
         ended = []
 
         def mirror(task: DownloadTask) -> None:
@@ -249,16 +267,6 @@ class EsdTask(LocalFileTask):
         if not ok:
             raise DownloadError(said.replace("the drive", "this computer's disk")
                                 .replace("The drive", "This computer's disk"))
-
-    def _sha1_of_esd(self) -> str:
-        digest, done = hashlib.sha1(), 0
-        step = self._phase_steps("Verifying the download", "verifying", os.path.getsize(self._unchecked))
-        with open(self._unchecked, "rb") as f:
-            for block in iter(lambda: f.read(downloader.BLOCK_BYTES), b""):
-                digest.update(block)
-                done += len(block)
-                step(done)
-        return digest.hexdigest()
 
     def _unpack_esd(self) -> None:
         unfinished = self._disc + ".tmp"

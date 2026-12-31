@@ -81,6 +81,12 @@ RETRY_AFTER_LIMIT_SECONDS = 120
 # could still be in memory at the end, and the last flush - which cannot be
 # cancelled - took minutes.
 FLUSH_EVERY_BYTES = 64 * 1024 * 1024
+# A file that arrived damaged is compared with the server's in blocks of this
+# size. Each that differs is fetched up to REPAIR_TRIES times more. With more
+# than REPAIR_AT_MOST of them, and a quarter of all, it is another file.
+REPAIR_BLOCK_BYTES = 1024 * 1024
+REPAIR_TRIES = 6
+REPAIR_AT_MOST = 32
 # The first one comes sooner: it shows how fast the drive is.
 FIRST_FLUSH_BYTES = 16 * 1024 * 1024
 
@@ -248,6 +254,10 @@ class PathInUseError(DownloadError):
 
 class _TransferCutShort(DownloadError):
     """Fewer bytes than announced arrived. Retried like any lost connection."""
+
+
+class _NotTheSameFile(DownloadError):
+    """The server cannot be asked again for the file that is here."""
 
 
 class _Halted(Exception):
@@ -969,7 +979,7 @@ class DownloadTask:
             self._receive()
             self._check_halted()
             try:
-                self._verify()
+                self._verify_or_repair()
                 break
             except ChecksumError:
                 # Whatever is wrong with these bytes, resuming keeps it.
@@ -1273,11 +1283,12 @@ class DownloadTask:
             time.sleep(min(0.5, left))
         self._report(f"Reconnecting ({attempt} of {allowed})…")
 
-    def _request(self, offset: int):
-        """One GET from `offset` on. Raises for anything but an answer."""
+    def _request(self, offset: int, end: int = 0):
+        """One GET from `offset` on, up to `end` if there is one. Raises for
+        anything but an answer."""
         headers = _headers_for(self.url)
-        if offset:
-            headers["Range"] = f"bytes={offset}-"
+        if offset or end:
+            headers["Range"] = f"bytes={offset}-{end - 1 if end else ''}"
         self._read_since = time.monotonic()
         try:
             resp = self.session.get(self.url, headers=headers, stream=True, timeout=TIMEOUTS,
@@ -1590,6 +1601,111 @@ class DownloadTask:
         if expected:
             log.info(f"SHA-256 of {name} verified.")
         self.digest = actual
+
+    # ------------------------------------------- damaged on its way here
+
+    def _verify_or_repair(self) -> None:
+        try:
+            self._verify()
+        except ChecksumError:
+            if not self._came_unguarded() or not self._repair():
+                raise
+            self._verify()
+
+    def _came_unguarded(self) -> bool:
+        """Over plain http, where nothing notices bytes that a network adapter
+        or a filter damages. With https they end the connection, and are
+        fetched again."""
+        address = (self._meta or {}).get("final_url") or self.url
+        return self._resumes and address.lower().startswith("http://")
+
+    def _repair(self) -> bool:
+        """Compare .part with what the server sends a second time, and settle
+        each block that differs. A connection that damages one download
+        damages the next one too, only elsewhere, so fetching it all again
+        would not help. Returns whether anything was put right.
+        """
+        size = self._size_on_drive()
+        step = self._phase_steps("Repairing the download", "verifying", size)
+        at = differing = repaired = failures = 0
+        log.info(f"Comparing {self.part_path} with {self.url} once more")
+        with self._open_part(size) as f:
+            while at < size:
+                began_at = at
+                try:
+                    for block in self._blocks_again(at, size):
+                        with self._on_drive("read from"):
+                            f.seek(at)
+                            have = f.read(len(block))
+                        if have != block:
+                            differing += 1
+                            if differing > REPAIR_AT_MOST and differing * 4 > at // REPAIR_BLOCK_BYTES:
+                                log.warning("Too much of it differs: it is another file")
+                                return False
+                            right = self._settle(at, size, [have, block])
+                            if right != have:
+                                with self._on_drive():
+                                    f.seek(at)
+                                    f.write(right)
+                                repaired += 1
+                        at += len(block)
+                        step(at)
+                except _NotTheSameFile as e:
+                    log.warning(f"{self.url} cannot be compared: {e}")
+                    return False
+                except (requests.exceptions.RequestException, _TransferCutShort) as e:
+                    self._check_halted()
+                    failures = 1 if at > began_at else failures + 1
+                    log.warning(f"Comparing was interrupted at {at}: {e}")
+                    status = getattr(getattr(e, "response", None), "status_code", None)
+                    allowed = len(RETRY_DELAYS_SECONDS)
+                    if failures > allowed or not self._worth_retrying(e, status):
+                        raise DownloadError(describe_failure(e, self.url)) from e
+                    delay = max(RETRY_DELAYS_SECONDS[failures - 1], self._retry_after(e))
+                    self._wait_before_retry(delay, failures, allowed, self._what_happened(e, status))
+                    step = self._phase_steps("Repairing the download", "verifying", size)
+            self._flush(f)
+        log.info(f"{differing} blocks differed, {repaired} of them were damaged in the file")
+        return repaired > 0
+
+    def _settle(self, at: int, size: int, copies: List[bytes]) -> bytes:
+        """The block at `at`: what two copies of it agree on."""
+        end = at + len(copies[0])
+        for _ in range(REPAIR_TRIES):
+            copy = b"".join(self._blocks_again(at, size, end))
+            if copy in copies:
+                return copy
+            copies.append(copy)
+        raise ChecksumError("This connection damages what is downloaded, so the file was "
+                            "discarded. Try another network.")
+
+    def _blocks_again(self, at: int, size: int, end: int = 0) -> Iterator[bytes]:
+        """The file from `at` on, in blocks, as the server sends it now."""
+        with contextlib.closing(self._request(at, end)) as resp:
+            resp.raise_for_status()
+            if resp.status_code == 206:
+                span = self._content_range(resp)
+                same = span is not None and span[0] == at and span[1] in (0, size)
+            else:
+                same = not at and not end and self._announced_length(resp) in (0, size)
+            if not same or self._is_encoded(resp):
+                raise _NotTheSameFile(f"HTTP {resp.status_code}, "
+                                      f"{resp.headers.get('Content-Range') or 'no range'}")
+            left, buffer = (end or size) - at, bytearray()
+            for piece in self._body(resp):
+                self._check_halted()
+                buffer += piece[:left - len(buffer)]
+                while len(buffer) >= REPAIR_BLOCK_BYTES:
+                    yield bytes(buffer[:REPAIR_BLOCK_BYTES])
+                    del buffer[:REPAIR_BLOCK_BYTES]
+                    left -= REPAIR_BLOCK_BYTES
+                if len(buffer) >= left:
+                    break
+            if len(buffer) < left:
+                raise _TransferCutShort("The mirror ended the download too early. "
+                                        "Try again later.")
+            if buffer:
+                yield bytes(buffer)
 
     def _place(self) -> None:
         """Give the finished image its name, which replaces the old one."""
