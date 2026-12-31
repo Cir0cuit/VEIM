@@ -91,13 +91,14 @@ class BringingIn:
         if self._closed or not self._drive_is_there():
             return
         self._next_action()
-        self.inventory_mgr.load()
+        if not self.is_writing:         # else it is read again to record them
+            self.inventory_mgr.load()
         if self.inventory_mgr.unreadable:
             self._refresh_rows()
             self._say("Could not add it", UNREADABLE)
             return
         refused = []
-        with self._several():
+        with self._several(), self._first_on_drive():
             for path in paths:
                 incoming = self._incoming_from(path)
                 if isinstance(incoming, str):
@@ -202,7 +203,8 @@ class BringingIn:
         if not self._drive_is_there():
             return
         self._next_action()
-        problem = self._in_the_way(incoming)
+        with self._first_on_drive():
+            problem = self._in_the_way(incoming)
         if problem:
             self._say("Not copied to the drive", problem)
             return
@@ -213,11 +215,12 @@ class BringingIn:
         incoming = self._incoming[ck]
         self.download_cards[ck].begin_download()
         # Others have had their turn since it was asked for.
-        problem = (f"The drive has a file named {incoming.filename} already, which was not "
-                   "replaced." if os.path.lexists(incoming.dest_path)
-                   else too_large_for(self.drive_path, incoming.size)
-                   or self._plan_again(ck, incoming.size))
-        task = incoming.task()
+        with self._first_on_drive():
+            problem = (f"The drive has a file named {incoming.filename} already, which was not "
+                       "replaced." if os.path.lexists(incoming.dest_path)
+                       else too_large_for(self.drive_path, incoming.size)
+                       or self._plan_again(ck, incoming.size))
+            task = incoming.task()
         if problem:
             self._on_error_slot(ck, str(problem))
         elif self._may_start(ck, token, task):

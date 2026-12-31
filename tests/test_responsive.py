@@ -282,3 +282,68 @@ def test_the_log_says_what_held_the_window_up(qapp, monkeypatch):
     something_slow()
     watch.run(False)
     assert any("held up in something_slow (test_responsive.py:" in text for text in said)
+
+
+# -- what is written to the drive when a download ends -------------------------
+
+def test_an_arrived_iso_is_recorded_by_its_own_thread(installed, qapp, monkeypatch):
+    recorded_on, real = [], InventoryManager.add_or_update
+
+    def add(self, *args, **kwargs):
+        recorded_on.append(threading.current_thread())
+        return real(self, *args, **kwargs)
+    monkeypatch.setattr(InventoryManager, "add_or_update", add)
+    library = installed.library
+    _, task = run_update(installed)
+    with open(task.dest_path, "wb") as f:
+        f.write(b"new")
+    transfer = threading.Thread(target=task.callbacks["completion_callback"], args=(True, ""))
+    transfer.start()
+    transfer.join(10)
+    assert recorded_on == [transfer], "before the window knows"
+    _until(qapp, lambda: not library.active_tasks)
+    assert recorded_on == [transfer], "once is enough"
+    assert library.cards[ARCH].item.version == "2026.10.01"
+    assert not os.path.exists(os.path.join(library.inventory_mgr.managed_dir, ARCH_ISO))
+
+
+def test_the_records_can_be_read_while_one_is_added(tmp_path):
+    from src.core.inventory import InventoryItem
+    manager = InventoryManager(str(tmp_path))
+    record = InventoryItem("a", "b", "A", "1", "a.iso")
+    manager.items = type(manager.items)({str(i): record for i in range(50)})
+    for i, _ in enumerate(manager.items.values()):
+        manager.items[f"new{i}"] = record
+    for i, ck in enumerate(manager.items):
+        del manager.items[ck]
+    assert not manager.items
+
+
+def test_many_isos_are_adopted_with_one_write(tmp_path, monkeypatch):
+    names = ["archlinux-2026.01.01-x86_64.iso", "debian-13.1.0-amd64-netinst.iso",
+             "Fedora-KDE-Desktop-Live-43-1.6.x86_64.iso"]
+    for name in names:
+        (tmp_path / name).write_bytes(b"x" * 100)
+    manager = InventoryManager(str(tmp_path))
+    os.makedirs(manager.managed_dir, exist_ok=True)
+    images = manager.find_candidates()
+    assert len(images) >= 2
+    writes, real = [], InventoryManager._save
+    monkeypatch.setattr(InventoryManager, "_save", lambda self: writes.append(1) or real(self))
+    assert manager.adopt_many([(i, i.filename) for i in images], {"other.iso": True}) == (
+        [""] * (len(images) + 1))
+    assert len(writes) == 1
+    again = InventoryManager(str(tmp_path))
+    assert {i.filename for i in again.items.values()} == {i.filename for i in images}
+    assert "other.iso" in again.excluded
+
+
+def test_none_is_adopted_when_it_cannot_be_written_down(tmp_path, monkeypatch):
+    (tmp_path / "archlinux-2026.01.01-x86_64.iso").write_bytes(b"x" * 100)
+    manager = InventoryManager(str(tmp_path))
+    os.makedirs(manager.managed_dir, exist_ok=True)
+    images = manager.find_candidates()
+    monkeypatch.setattr(InventoryManager, "_save", lambda self: "no")
+    assert manager.adopt_many([(i, "x") for i in images], {"b.iso": True}) == (
+        ["no"] * (len(images) + 1))
+    assert not manager.items and "b.iso" not in manager.excluded

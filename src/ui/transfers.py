@@ -227,7 +227,8 @@ class Transfers:
     def _handle_update_all(self):
         if not self._drive_is_there():
             return
-        self.inventory_mgr.load()       # once for all of them
+        if not self.is_writing:         # else each is read again to record it
+            self.inventory_mgr.load()   # once for all of them
         self._refresh_rows()            # which also says so when that failed
         if self.inventory_mgr.unreadable:
             return
@@ -597,14 +598,13 @@ class Transfers:
             row.begin_transfer(task.can_pause)
 
         def _completed(success: bool, msg: str):
+            # Here and not in the window, which would stand still meanwhile.
             with self._ends:
                 closed = self._closed
-                if success and not closed:
-                    self._landed[task] = ck
+                if success:
+                    self._record_here(ck, task)
             if not closed:
                 self.bridge.complete_signal.emit(ck, success, msg, task)
-            elif success:
-                self._record_late(ck, task)
 
         workers.keep(self.bridge, task.done.is_set)
         task.start_async(
@@ -669,14 +669,26 @@ class Transfers:
             said.discard(ck)
         self._incoming.pop(ck, None)
 
-    def _record(self, ck: str, task: Optional[DownloadTask], replaces: Optional[str]) -> str:
-        """Put an image that has arrived into the inventory. Returns why it is
-        not in there, "" when it is; what else went wrong is on the page."""
+    def _record(self, ck: str, task: Optional[DownloadTask],
+                replaces: Optional[str]) -> Tuple[str, str]:
+        """Put an image that has arrived into the inventory, on any thread.
+        Returns why it is not in there, "" when it is, and what else the drive
+        did not take."""
+        with self.inventory_mgr.lock, going_first(task):
+            problem, trouble = self._put_on_record(ck, task, replaces)
+            if not problem:
+                path = self._path_on_drive(task) if task is not None else ""
+                if path and self._add_to_list and self._can_be_listed(path):
+                    self.inventory_mgr.show_in_menu(path)
+                    trouble = " ".join(filter(None, (trouble, self.inventory_mgr.last_error)))
+                self._discard_outdated(task)
+        return problem, trouble
+
+    def _put_on_record(self, ck: str, task: Optional[DownloadTask],
+                       replaces: Optional[str]) -> Tuple[str, str]:
         meta = getattr(task, "_distro_meta", None)
         if not meta:
-            if self.is_copy(task):
-                self._list_in_menu(self._path_on_drive(task))
-            return ""
+            return "", ""
         manager = self.inventory_mgr
         size = os.path.getsize(task.dest_path) if os.path.exists(task.dest_path) else 0
         problem = manager.add_or_update(
@@ -695,29 +707,31 @@ class Transfers:
             ck=ck if ck in manager.items else "",
         )
         if not any(i.filename == meta["filename"] for i in manager.items.values()):
-            return problem or "It could not be added to VEIM's list."
-        self._note_problem()
-        self._list_in_menu(self._path_on_drive(task))
-        return ""
+            return problem or "It could not be added to VEIM's list.", manager.last_error
+        return "", manager.last_error
 
     def _path_on_drive(self, task: DownloadTask) -> str:
         """Where its image goes, as Ventoy and ventoy.json know it."""
         path = os.path.relpath(task.dest_path, self.inventory_mgr.ventoy_root)
         return "/" + path.replace(os.sep, "/")
 
-    def _record_late(self, ck: str, task: DownloadTask):
-        """_record() for a view that is closed, on whichever thread is left to
-        do it: the drive would otherwise hold an ISO nobody knows."""
-        with self._ends:
-            problem = self._record(ck, task, self._threads.get(task))
-        if problem:
-            log.warning(f"{task.dest_path} is on the drive, but not in the inventory: {problem}")
+    def _record_here(self, ck: str, task: DownloadTask):
+        """_record() on the thread of the transfer, also when the view is closed
+        by now: the drive would otherwise hold an ISO nobody knows."""
+        try:
+            self._recorded[task] = result = self._record(ck, task, self._threads.get(task))
+        except Exception as e:      # then once more, from _complete()
+            log.exception(f"Could not record {task.dest_path}: {e}")
+            return
+        if result[0]:
+            log.warning(f"{task.dest_path} is on the drive, but not in the inventory: "
+                        f"{result[0]}")
 
     def _on_complete_slot(self, ck: str, success: bool, msg: str,
                           task: Optional[DownloadTask] = None):
         """A transfer has ended. Without `task` it is the one running as `ck`."""
         if self._closed:
-            return              # shutdown() has recorded what there was
+            return              # recorded by its own thread
         with going_first(task or self.active_tasks.get(ck)):
             self._complete(ck, success, msg, task)
 
@@ -725,7 +739,7 @@ class Transfers:
         running = self.active_tasks.get(ck)
         task = task or running
         replaces = self._threads.pop(task, self._replaces.get(ck))
-        self._landed.pop(task, None)
+        recorded = self._recorded.pop(task, None)
         late = task is not running
         if late:
             # Cancelled, and cleared away then. By now the same key may belong
@@ -741,8 +755,12 @@ class Transfers:
             if running is not None:
                 running.cancel()
         if success:
-            problem = self._record(ck, task, replaces)
+            problem, trouble = recorded or self._record(ck, task, replaces)
             success, msg = not problem, problem or msg
+            if success:
+                self._note_problem(trouble)
+                if self._add_to_list is None and task is not None:
+                    self._list_later(self._path_on_drive(task))
         if not success:
             self._on_error_slot(ck, msg or "Download interrupted")
             if late:
@@ -752,7 +770,6 @@ class Transfers:
         self._let_go_of(ck)
         self._paused.pop(ck, None)      # when the pause came too late
         self._reclaimed.discard(ck)
-        self._discard_outdated(task)
         meta = getattr(task, "_distro_meta", None)
         if self.is_copy(task):
             self._copy_landed(ck, task)
@@ -771,7 +788,7 @@ class Transfers:
         if target:
             self.download_ended.emit(target[0], target[1], True, msg)
 
-        if self.inventory_mgr.last_error or not meta:
+        if trouble or not meta:
             # An old ISO may still be there, or there is one VEIM does not manage.
             self.refresh_installed_list()
         else:
@@ -792,7 +809,8 @@ class Transfers:
         # drive is not discarded by calling this one off.
         task = self.active_tasks.get(ck) or self._paused.pop(ck, None)
         if task:
-            task.cancel()
+            with self._first_on_drive():        # a paused one deletes its files here
+                task.cancel()
             if not task.is_cancelled:
                 return          # too late: it is on the drive, and about to be recorded
         self._let_go_of(ck)
@@ -833,8 +851,11 @@ class Transfers:
             return              # answered while this one waited
         self._add_to_list = self._ask_list()
         waiting, self._unlisted = self._unlisted, []
-        for landed in waiting:
-            self._list_in_menu(landed)
+        waiting = [path for path in waiting if self._can_be_listed(path)]
+        if waiting and self._add_to_list:
+            with self._first_on_drive():
+                self.inventory_mgr.show_in_menu(*waiting)
+            self._note_problem()
         if waiting and not self._closed:
             self._refresh_rows()
 
@@ -846,12 +867,7 @@ class Transfers:
             "on the drive, but not in the boot menu.",
             "Add to Boot Menu", "Leave It Out", QMessageBox.Icon.Question)
 
-    def _list_in_menu(self, path: str):
-        """Do for an image that has landed what was answered."""
-        if not self._can_be_listed(path):
-            return
-        if self._add_to_list:
-            self.inventory_mgr.show_in_menu(path)
-            self._note_problem()
-        elif self._add_to_list is None:
+    def _list_later(self, path: str):
+        """An image has landed before it was answered what to do with it."""
+        if self._can_be_listed(path):
             self._unlisted.append(path)

@@ -78,7 +78,8 @@ class MakingRoom:
             self._on_error_slot(ck, plan)
             return
         if plan is not None:
-            error = self.inventory_mgr.make_room(ck)
+            with self._first_on_drive():
+                error = self.inventory_mgr.make_room(ck)
             if error:
                 self._on_error_slot(ck, error)
                 return
@@ -171,7 +172,8 @@ class MakingRoom:
         if ck not in self._reclaimed or item is None:
             self._reclaimed.discard(ck)
             return
-        self.inventory_mgr.remove_entry(ck, delete_file=False)
+        with self._first_on_drive():
+            self.inventory_mgr.remove_entry(ck, delete_file=False)
         if not self.inventory_mgr.present():
             return              # set_away() does it, once the drive is back
         self._reclaimed.discard(ck)

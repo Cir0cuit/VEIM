@@ -336,8 +336,9 @@ class Unfinished:
     def _discard_leftover(self, leftover: Leftover):
         if not self._drive_is_there():
             return
-        error = discard_partial(leftover.partial)
-        self._refresh_rows()
+        with self._first_on_drive():
+            error = discard_partial(leftover.partial)
+            self._refresh_rows()
         self._say("Could not discard", error)
 
     def _discard_outdated(self, task: DownloadTask):
@@ -346,7 +347,7 @@ class Unfinished:
         about = getattr(task, "about", None) or {}
         if not about.get("key"):
             return
-        paused = {t.part_path for t in self._paused.values()}
+        paused = {t.part_path for t in list(self._paused.values())}
         for partial in find_partials(self.inventory_mgr.managed_dir):
             if (not partial.is_copy and _edition_of(partial) == (about["key"],
                                                                 about.get("flavor_id"))

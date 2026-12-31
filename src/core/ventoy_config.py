@@ -151,7 +151,6 @@ class VentoyConfig:
         or an editor may have changed the file since, and writing back what
         was read an hour ago would undo that.
         """
-        self.unreadable = False
         content = ""
         if os.path.exists(self.config_file):
             try:
@@ -161,7 +160,7 @@ class VentoyConfig:
                     data = json.loads(content)
                     if not isinstance(data, dict):
                         raise ValueError("the top level is not an object")
-                    self.data = data
+                    self.data, self.unreadable = data, False
                     log.debug(f"Loaded existing ventoy.json from {self.config_file}")
                     self.dropped_old_defaults |= self._drop_old_defaults()
                     return
@@ -170,7 +169,7 @@ class VentoyConfig:
                 log.warning(f"Could not parse ventoy.json, leaving it untouched: {e}")
                 return
         # Deleted or emptied since it was last read: no settings, not the old ones.
-        self.data = {"menu_alias": []}
+        self.data, self.unreadable = {"menu_alias": []}, False
 
     def _drop_old_defaults(self) -> bool:
         """Take out what VEIM up to 1.1.2 wrote into ventoy.json on its own account.
@@ -323,19 +322,22 @@ class VentoyConfig:
         return bool(self.menu_problem(image_path)) and any(
             not self._lists(key, image_path) for key in self._own_keys("image_list"))
 
-    def show(self, image_path: str) -> str:
-        """Add an image to every image_list the user has. Never starts one:
-        that would hide everything else on the drive. "" when Ventoy lists the
-        image after that, else why not."""
+    def show(self, *image_paths: str) -> str:
+        """Add images to every image_list the user has. Never starts one:
+        that would hide everything else on the drive. "" when Ventoy lists them
+        after that, else why not."""
         self.load()
         if self.unreadable:
             return self._unreadable_text()
         changed = False
         for key in self._own_keys("image_list"):
-            if not self._lists(key, image_path):
-                self.data[key].append(image_path)
-                changed = True
-        return (self.save() if changed else "") or self.menu_problem(image_path)
+            for image_path in image_paths:
+                if not self._lists(key, image_path):
+                    self.data[key].append(image_path)
+                    changed = True
+        problems = [self.save()] if changed else []
+        problems += [self.menu_problem(image_path) for image_path in image_paths]
+        return next(filter(None, problems), "")
 
     def plugins_naming(self, image_path: str) -> List[str]:
         """What ventoy.json sets for this one image, in words ("persistence",

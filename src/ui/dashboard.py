@@ -129,7 +129,7 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
         # Those that have put an image on the drive and whose report is on its
         # way here, by composite key. Guarded, with _closed, by _ends: once
         # the view is closed, the transfer's own thread records the image.
-        self._landed: Dict[DownloadTask, str] = {}
+        self._recorded: Dict[DownloadTask, Tuple[str, str]] = {}
         self._ends = threading.Lock()
         # What the last round of downloads brought, or of verifying, until the
         # next action; and whether it is for now, whatever still runs.
@@ -412,37 +412,40 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
         return sum(1 for i in self.listing.images
                    if i.ventoy_path not in listed and not self._adoptable_image(i))
 
-    def _adopt(self, image: UnmanagedImage) -> str:
-        """Adopt one image. "" or why it was left as it is."""
-        found, name = image.identity, self._display_name(image)
-        if (found.key, found.flavor_id) in self._unfinished_editions():
-            # The download would take it for the release it replaces.
-            return (f"A download of {name} is not finished. Adopt {image.filename} when it is, "
-                    "or cancel the download first.")
-        error = self.inventory_mgr.adopt(image, name)
-        if not error:
-            self.listing.forget(image)
-        return error
+    def _adopt(self, images: List[UnmanagedImage], excluded: Dict[str, bool] = {}) -> List[str]:
+        """Adopt images, and note which filenames to leave alone. Returns why
+        some were left as they are."""
+        unfinished, failed, wanted = self._unfinished_editions(), [], []
+        for image in images:
+            found, name = image.identity, self._display_name(image)
+            if (found.key, found.flavor_id) in unfinished:
+                # The download would take it for the release it replaces.
+                failed.append(f"A download of {name} is not finished. Adopt {image.filename} "
+                              "when it is, or cancel the download first.")
+            else:
+                wanted.append((image, name))
+        if wanted or excluded:
+            with self._first_on_drive():
+                errors = self.inventory_mgr.adopt_many(wanted, excluded)
+            for (image, _), error in zip(wanted, errors):
+                if not error:
+                    self.listing.forget(image)
+            failed += [e for e in errors if e]
+        return failed
 
     def _apply_adoption(self, candidates: List[UnmanagedImage], choices: Dict[str, str]):
         if not self._drive_is_there():
             return
         self._next_action()
-        failed = []
-        for candidate in candidates:
-            if choices.get(candidate.ventoy_path, UNDECIDED) == ADOPT:
-                failed.append(self._adopt(candidate))
-        # After the adoptions: being left alone goes by filename, and adopting
-        # a same-named file from another folder would clear the answer.
-        for candidate in candidates:
-            choice = choices.get(candidate.ventoy_path, UNDECIDED)
-            if choice != ADOPT and (choice == EXCLUDE) != candidate.excluded:
-                failed.append(self.inventory_mgr.set_excluded(
-                    candidate.filename, choice == EXCLUDE))
+        chosen = [(c, choices.get(c.ventoy_path, UNDECIDED)) for c in candidates]
+        failed = self._adopt(
+            [c for c, choice in chosen if choice == ADOPT],
+            {c.filename: choice == EXCLUDE for c, choice in chosen
+             if choice != ADOPT and (choice == EXCLUDE) != c.excluded})
 
         self.refresh_installed_list()
         # The same reason holds for all of them when it is about the drive.
-        self._say("Could not adopt", "\n\n".join(dict.fromkeys(f for f in failed if f)))
+        self._say("Could not adopt", "\n\n".join(dict.fromkeys(failed)))
 
     def _drive_is_there(self) -> bool:
         """Asked before anything that writes. When it is gone, the shell puts
@@ -462,13 +465,19 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
         elif not text:
             self._note_problem()
 
-    def _note_problem(self):
+    def _first_on_drive(self):
+        """A block of small reads and writes to the drive, ahead of what the
+        transfers have to write. Nothing may be asked in it."""
+        return going_first(next((t for t in self._threads if not t.done.is_set()), None))
+
+    def _note_problem(self, text: Optional[str] = None):
         """Put on the page what the last write to the drive could not do."""
         manager = self.inventory_mgr
         # These two are said in places of their own.
         if (not self._closed and not manager.unreadable and not self.away
                 and manager.present()):
-            self.notices.show_notice("problem", manager.last_error)
+            self.notices.show_notice(
+                "problem", manager.last_error if text is None else text)
 
     def drive_stats(self):
         """(free_gb, total_gb) for the sidebar, or (0, 0) if unavailable."""
@@ -567,8 +576,6 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
         self.verifier.stop()
         for task in self._threads:
             task.stop()
-        for task, ck in self._landed.items():
-            self._record_late(ck, task)     # its report will reach nobody
         self._download_tokens.clear()
         self.active_tasks.clear()
 
@@ -793,6 +800,8 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
         ("Netinst (Network Installer)" became "Net Install") would otherwise
         leave every drive that already had it on the old one.
         """
+        if self.is_writing:
+            return              # the drive is looked through again after the last one
         manager = self.inventory_mgr
         names = {}
         for ck, item in manager.items.items():

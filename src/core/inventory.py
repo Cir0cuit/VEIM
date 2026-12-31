@@ -1,8 +1,10 @@
 import contextlib
+import functools
 import json
 import os
 import re
 import stat
+import threading
 import time
 from dataclasses import asdict, dataclass, replace
 from typing import Callable, Dict, FrozenSet, List, Optional, Any, Set, Tuple
@@ -336,14 +338,42 @@ def _volume_at(path: str) -> Optional[_Volume]:
     return _Volume(st.st_dev, size, uuid, is_mount)
 
 
+def _one_at_a_time(change: Callable) -> Callable:
+    """A change to the records: a download records what it brought on its own
+    thread, while the user may be changing something in the window."""
+    @functools.wraps(change)
+    def wrapper(self, *args, **kwargs):
+        with self.lock:
+            return change(self, *args, **kwargs)
+    return wrapper
+
+
+class _Records(dict):
+    """A dict that can be gone through while another thread changes it: what is
+    gone through is what it held at that moment."""
+
+    def __iter__(self):
+        return iter(list(super().keys()))
+
+    def keys(self):
+        return list(super().keys())
+
+    def values(self):
+        return list(super().values())
+
+    def items(self):
+        return list(super().items())
+
+
 class InventoryManager:
     def __init__(self, ventoy_root: str):
+        self.lock = threading.RLock()       # held during any change
         self.ventoy_root = ventoy_root
         self.managed_dir = os.path.join(ventoy_root, MANAGED_DIRNAME)
         self.inventory_file = os.path.join(self.managed_dir, INVENTORY_FILENAME)
         self._notes_file = os.path.join(self.managed_dir, NOTES_FILENAME)
         self.ventoy_config = VentoyConfig(ventoy_root)
-        self.items: Dict[str, InventoryItem] = {}  # keyed by f"{key}::{flavor_id}"
+        self.items: Dict[str, InventoryItem] = _Records()  # keyed by f"{key}::{flavor_id}"
         # Filenames the user has said to leave alone, so they are not offered
         # for adoption again.
         self.excluded: set = set()
@@ -465,6 +495,7 @@ class InventoryManager:
     def _is_awaiting(self, filename: str) -> bool:
         return filename.lower() in {name.lower() for name in self.awaiting}
 
+    @_one_at_a_time
     def load(self):
         """Read the inventory from the drive.
 
@@ -572,7 +603,7 @@ class InventoryManager:
         for item in items.values():         # deleted here, and that not written
             if self._is_awaiting(item.filename):
                 made_room.setdefault(item.filename, (item.key, item.flavor_id))
-        self.items, self.excluded = items, excluded
+        self.items, self.excluded = _Records(items), excluded
         self.to_delete, self.moved, self.made_room = to_delete, moved, made_room
         self.unreadable, self.sorted_by = False, sorted_by
         # What the drive does not say because it could not be written: without
@@ -627,6 +658,7 @@ class InventoryManager:
             return False
         return True
 
+    @_one_at_a_time
     def set_aside(self) -> str:
         """Move an inventory that cannot be read out of the way and start a
         new one. Which images the user said to leave alone is lost with it.
@@ -721,6 +753,7 @@ class InventoryManager:
     def _why_not(self) -> str:
         return UNREADABLE if self.unreadable else NOT_CONNECTED
 
+    @_one_at_a_time
     def save(self) -> str:
         """Write the records as they are held here, and their menu names.
         Returns "" or what could not be written, also kept as last_error."""
@@ -890,13 +923,14 @@ class InventoryManager:
         is what show_in_menu() can do something about."""
         return self.ventoy_config.unlisted(ventoy_path)
 
-    def show_in_menu(self, ventoy_path: str) -> str:
-        """Add an image to the image_list the user keeps in ventoy.json.
-        Returns "" once Ventoy lists it, else why it still does not."""
+    @_one_at_a_time
+    def show_in_menu(self, *ventoy_paths: str) -> str:
+        """Add images to the image_list the user keeps in ventoy.json.
+        Returns "" once Ventoy lists them, else why it still does not."""
         self.last_error = ""
         if not self.present():
             return self._note(NOT_CONNECTED)
-        return self._note(self.ventoy_config.show(ventoy_path))
+        return self._note(self.ventoy_config.show(*ventoy_paths))
 
     def settings_for(self, ventoy_path: str) -> List[str]:
         """What the user's ventoy.json sets for this image, in words
@@ -1090,6 +1124,7 @@ class InventoryManager:
                 except OSError as e:
                     log.error(f"Could not delete {path + suffix}: {e}")
 
+    @_one_at_a_time
     def delete_image(self, image: UnmanagedImage) -> str:
         """Delete an unmanaged image and its boot-menu name. "" on success."""
         error = self._begin()
@@ -1107,6 +1142,7 @@ class InventoryManager:
         self._note(self.ventoy_config.set_alias(image.ventoy_path, ""))
         return ""
 
+    @_one_at_a_time
     def set_image_alias(self, image: UnmanagedImage, alias: str) -> str:
         """Name an unmanaged image in the boot menu; "" goes back to its
         filename. Returns "" or why the name could not be written."""
@@ -1115,6 +1151,7 @@ class InventoryManager:
             return self._note(NOT_CONNECTED)
         return self._note(self.ventoy_config.set_alias(image.ventoy_path, alias.strip()))
 
+    @_one_at_a_time
     def adopt(self, image: UnmanagedImage, display_name: str) -> str:
         """Start tracking an unmanaged image the catalog recognises.
 
@@ -1129,8 +1166,33 @@ class InventoryManager:
         self.ventoy_config.load()
         return self._adopt(image, display_name)
 
-    def _adopt(self, image: UnmanagedImage, display_name: str) -> str:
-        """adopt() on an inventory and a ventoy.json that have just been read."""
+    @_one_at_a_time
+    def adopt_many(self, images: List[Tuple[UnmanagedImage, str]],
+                   excluded: Dict[str, bool]) -> List[str]:
+        """adopt() for several, and set_excluded() for filenames, written once.
+        Returns for each image, and after them for each filename, "" or what
+        went wrong."""
+        error = self._begin()
+        if error:
+            return [error] * (len(images) + len(excluded))
+        self.ventoy_config.load()
+        known = set(self.items)
+        errors = [self._adopt(image, name, write=False) for image, name in images]
+        # After the adoptions: being left alone goes by filename, and adopting
+        # a file of the same name would clear the answer.
+        before = set(self.excluded), self.to_delete
+        for filename, leave in excluded.items():
+            self._leave_alone(filename, leave)
+        error = self._save() if excluded or not all(errors) else ""
+        if error:
+            for ck in set(self.items) - known:
+                del self.items[ck]
+            self.excluded, self.to_delete = before
+        return [e or error for e in errors] + [error] * len(excluded)
+
+    def _adopt(self, image: UnmanagedImage, display_name: str, write: bool = True) -> str:
+        """adopt() on an inventory and a ventoy.json that have just been read.
+        Without `write` it is for the caller to save()."""
         if image.identity is None:
             return f"{image.filename} is not an image VEIM can update."
         if not image.in_managed and not self.managed_in_menu():
@@ -1158,7 +1220,7 @@ class InventoryManager:
         self._forget_deletion(filename)
         # Copied in by hand, it is still what a download was to bring.
         self._inherit(found.key, found.flavor_id, filename)
-        error = self._save()
+        error = self._save() if write else ""
         if error:
             # Nothing on the drive says it is managed, so neither does VEIM.
             del self.items[ck]
@@ -1175,6 +1237,7 @@ class InventoryManager:
         self.to_delete = {name: d for name, d in self.to_delete.items()
                           if d.new.lower() != filename.lower()}
 
+    @_one_at_a_time
     def release(self, ck: str, exclude: bool) -> str:
         """Stop tracking an ISO, and move it out to the drive root, where it
         still boots: Managed_ISOs holds only what VEIM manages.
@@ -1237,6 +1300,7 @@ class InventoryManager:
             return "", reason_of(e)
         return new, ""
 
+    @_one_at_a_time
     def tidy_managed(self, name_for: Callable[[UnmanagedImage], Optional[str]],
                      busy: Set[str] = frozenset(),
                      busy_editions: Set[Tuple[str, str]] = frozenset(),
@@ -1299,6 +1363,7 @@ class InventoryManager:
                     or low in OS_LITTER or low.startswith("._"))
 
         tracked = {item.filename.lower() for item in self.items.values()}
+        known, taken_in = set(self.items), []       # recorded together, below
         found = []
         for dirpath, dirnames, filenames in os.walk(self.managed_dir):
             dirnames[:] = [d for d in dirnames if not _is_link(os.path.join(dirpath, d))]
@@ -1346,14 +1411,23 @@ class InventoryManager:
             if display_name is None:
                 reasons[rel] = "the catalog no longer offers that edition"
                 continue
-            error = self._adopt(image, display_name)
+            # One that has to be moved first is on record as soon as it was.
+            error = self._adopt(image, display_name, write="/" in rel)
             if error:
                 if self._unsaved:
                     return done             # no telling what is managed: move nothing
                 reasons[rel] = error
             else:
-                done.append(Tidied(rel, "adopted", display_name))
+                (done if "/" in rel else taken_in).append(Tidied(rel, "adopted", display_name))
                 tracked.add(name.lower())
+        if taken_in:
+            names = {t.name.lower() for t in taken_in}
+            if self._save():
+                for ck, item in self.items.items():
+                    if ck not in known and item.filename.lower() in names:
+                        del self.items[ck]
+                return done
+            done += taken_in
 
         if self.behind:
             log.info(f"Definitions {definitions.get().version} are older than the "
@@ -1467,6 +1541,7 @@ class InventoryManager:
         del self.to_delete[name]
         return delete
 
+    @_one_at_a_time
     def set_excluded(self, filename: str, excluded: bool) -> str:
         """Remember that an ISO is to be left alone, or stop remembering it.
         Returns "" or why that could not be written."""
@@ -1474,15 +1549,18 @@ class InventoryManager:
         if error:
             return error
         before = set(self.excluded), self.to_delete
-        if excluded:
-            self.excluded.add(filename)
-            self._forget_deletion(filename)
-        else:
-            self.excluded.discard(filename)
+        self._leave_alone(filename, excluded)
         error = self._save()
         if error:
             self.excluded, self.to_delete = before
         return error
+
+    def _leave_alone(self, filename: str, leave: bool):
+        if leave:
+            self.excluded.add(filename)
+            self._forget_deletion(filename)
+        else:
+            self.excluded.discard(filename)
 
     # -- records -----------------------------------------------------------
 
@@ -1511,6 +1589,7 @@ class InventoryManager:
             log.info(f"Merged duplicate inventory entry {ck} for {filename}")
             del self.items[ck]
 
+    @_one_at_a_time
     def add_or_update(self, key: str, flavor_id: str, display_name: str, version: str,
                       filename: str, size_bytes: int = 0, sha256: str = "", url: str = "",
                       ck: str = "", digest: str = "", replaces: Optional[str] = None) -> str:
@@ -1655,6 +1734,7 @@ class InventoryManager:
             if name != filename:
                 self._hand_over(name, filename)
 
+    @_one_at_a_time
     def make_room(self, ck: str) -> str:
         """Delete a record's ISO ahead of the download that replaces it.
 
@@ -1696,6 +1776,7 @@ class InventoryManager:
         return [name for name, edition in self.made_room.items()
                 if edition == (key, flavor_id) and not self._is_awaiting(name)]
 
+    @_one_at_a_time
     def _change(self, ck: str, **values) -> str:
         """Set fields of one record. "" or why that could not be written."""
         filename = self.items[ck].filename if ck in self.items else ""
@@ -1712,6 +1793,7 @@ class InventoryManager:
             self.items[ck] = before
         return error
 
+    @_one_at_a_time
     def set_display_names(self, names: Dict[str, str]) -> str:
         """Give records, by inventory key, the names the catalog has for them
         now. Returns "" or why that could not be written."""
@@ -1733,6 +1815,7 @@ class InventoryManager:
         """Pass over one newer version; "" takes that back."""
         return self._change(ck, skipped_version=version)
 
+    @_one_at_a_time
     def set_verified(self, ck: str, digest: str, published: str = "",
                      size_bytes: int = 0) -> str:
         """Record that the file was read back and has this SHA-256: the
@@ -1749,6 +1832,7 @@ class InventoryManager:
         return self._change(ck, digest=digest, damaged=False,
                             verified_at=time.strftime("%Y-%m-%d %H:%M:%S"), **found)
 
+    @_one_at_a_time
     def set_damaged(self, ck: str) -> str:
         """Record that the file was read back and is not what it should be.
         That lasts until it is downloaded again or found intact."""
@@ -1780,6 +1864,7 @@ class InventoryManager:
     def remove_item(self, key: str, flavor_id: str = "", delete_file: bool = True) -> str:
         return self.remove_entry(self._composite_key(key, flavor_id), delete_file)
 
+    @_one_at_a_time
     def remove_entry(self, ck: str, delete_file: bool = True) -> str:
         """Remove the record stored under `ck`, an inventory key as found in `items`.
 

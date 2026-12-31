@@ -76,8 +76,6 @@ class ImageListing(QObject):
         if self._scan is not None:
             self._again = True
             return False
-        # What the rows say about the boot menu goes by it.
-        self._inventory.ventoy_config.load()
         scan = _Scan()
         walk = self._inventory.image_scan(scan.stop.is_set)
         self._scan = scan
@@ -85,6 +83,9 @@ class ImageListing(QObject):
 
         def _worker():
             try:
+                # What the rows say about the boot menu goes by it.
+                with self._inventory.lock:
+                    self._inventory.ventoy_config.load()
                 scan.images = walk()
             except Exception as e:
                 log.exception(f"Could not list the images on the drive: {e}")
