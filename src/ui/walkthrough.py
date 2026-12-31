@@ -128,7 +128,8 @@ class Walkthrough:
             self._window.show_workspace(self._drive)
         else:
             card().btn.click()
-        self._wait(lambda: isinstance(self._window.centralWidget(), Workspace), 30)
+        self._wait(lambda: isinstance(self._window.centralWidget(), Workspace),
+                   30 if self._real_drive else 10)
 
     def _use_drive(self, workspace: Workspace):
         library = workspace.library

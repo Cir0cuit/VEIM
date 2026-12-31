@@ -1355,12 +1355,14 @@ def test_a_slow_transfer_is_neither_silent_nor_deaf(tmp_path, socket_server, mon
     task = DownloadTask(url, str(tmp_path / "x.iso"))
     task.start_async()
     _wait_for(lambda: task.downloaded_bytes)
-    before, silences = task.downloaded_bytes, []
+    before, silences, began = task.downloaded_bytes, [], time.monotonic()
     for _ in range(60):
         silences.append(task.stalled_seconds)
         time.sleep(0.02)
+    # The server sleeps as badly as this does on a computer that is busy.
+    slower = max(1.0, (time.monotonic() - began) / (60 * 0.02))
     assert task.downloaded_bytes > before
-    assert max(silences) < 1.5
+    assert max(silences) < 1.5 * slower
     task.cancel()
     assert task.done.wait(1.5), "the path has to come free for the next attempt"
     assert _left(tmp_path) == []

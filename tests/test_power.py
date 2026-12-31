@@ -25,7 +25,7 @@ def started(monkeypatch):
 
     def popen(command, **options):
         commands.append((command, options))
-        return SimpleNamespace(pid=4321, wait=lambda timeout: 0)
+        return SimpleNamespace(pid=4321, wait=lambda timeout: 0, poll=lambda: 0)
 
     signalled = []
     monkeypatch.setattr(power.subprocess, "Popen", popen)
