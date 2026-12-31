@@ -8,6 +8,7 @@ import os
 import pytest
 
 from src.core.branding import BRANDING_DIR
+from src.core.recipe_base import can
 from src.core.icons import ICON_URLS, BUNDLED_PREFIX
 from src.core.definitions import registry
 
@@ -18,6 +19,8 @@ def test_every_recipe_has_an_icon():
     assert not missing, f"no icon configured for: {missing}"
 
 
+@pytest.mark.skipif(not (can("esd") and can("torrent")),
+                    reason="not every edition is listed without libtorrent and wimlib")
 def test_no_orphan_icon_entries():
     keys = {r.key for r in registry().get_all_recipes()}
     orphans = sorted(set(ICON_URLS) - keys)
