@@ -60,6 +60,7 @@ class DashboardWorkerBridge(QObject):
     # composite_key, token, DownloadTask, and a SpacePlan or NoRoom: the new
     # release does not fit beside the old one.
     space_signal = Signal(str, object, object, object)
+    files_signal = Signal(object)       # what add_files() was given, looked at
 
 
 ADOPT_TEXT = "Adopt ISOs"
@@ -199,6 +200,7 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
         self.bridge.complete_signal.connect(self._on_complete_slot)
         self.bridge.error_signal.connect(self._on_error_slot)
         self.bridge.space_signal.connect(self._on_space_slot)
+        self.bridge.files_signal.connect(self._take_in)
         # As the bridge.
         self.checks = UpdateChecks()
         self.checks.answered.connect(self._on_answer)

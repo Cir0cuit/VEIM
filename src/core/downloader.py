@@ -316,10 +316,11 @@ def _device(folder: str) -> Optional[int]:
     return None
 
 
-def reserved_bytes(except_task=None, folder: str = "") -> int:
+def reserved_bytes(except_task=None, folder: str = "", device: Optional[int] = None) -> int:
     """What the transfers in flight are still going to write; with `folder`,
-    to the disk that is on. A Windows image is made on this computer first."""
-    device = _device(folder) if folder else None
+    to the disk that is on, or to `device`. A Windows image is made on this
+    computer first."""
+    device = _device(folder) if folder else device
     with _lock:
         return sum(n for t, n in _reservations.items() if t is not except_task
                    and (None in (device, t.device) or t.device == device))

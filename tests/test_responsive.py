@@ -347,3 +347,42 @@ def test_none_is_adopted_when_it_cannot_be_written_down(tmp_path, monkeypatch):
     assert manager.adopt_many([(i, "x") for i in images], {"b.iso": True}) == (
         ["no"] * (len(images) + 1))
     assert not manager.items and "b.iso" not in manager.excluded
+
+
+def test_starting_beside_a_running_download_asks_the_drive_nothing(installed, monkeypatch):
+    library = installed.library
+    _, running = run_update(installed)
+    running.done.clear()
+    task = new_task(installed, "debian-13.2.0-amd64-netinst.iso", "13.2.0", "debian", "netinst",
+                    "Debian Net Install")
+    task.needed_bytes = 1000
+    library._look_ahead(task)                   # as the worker does before it hands it over
+    press_update(installed, "debian::netinst", "13.2.0")
+    window, real = threading.main_thread(), os.path.lexists
+    asked_here = []
+    monkeypatch.setattr(os.path, "lexists", lambda path: (
+        asked_here.append(path) if threading.current_thread() is window else None, real(path))[1])
+    monkeypatch.setattr(type(library), "free_bytes", lambda self: asked_here.append("free") or 0)
+    library._on_ready_slot("debian::netinst", library._download_tokens["debian::netinst"], task)
+    assert library.active_tasks["debian::netinst"] is task and not asked_here
+    running.done.set()
+
+
+def test_files_added_beside_a_running_download_are_looked_at_on_a_thread(
+        installed, qapp, tmp_path_factory, monkeypatch, told):
+    from src.ui import bringing_in
+    library = installed.library
+    _, running = run_update(installed)
+    running.done.clear()
+    source = tmp_path_factory.mktemp("pc") / "tool.iso"
+    source.write_bytes(b"x" * 1000)
+    looked_on, real = [], bringing_in.is_on
+    monkeypatch.setattr(bringing_in, "is_on", lambda *a: (
+        looked_on.append(threading.current_thread()), real(*a))[1])
+    library.add_files([str(source), str(source)])
+    _until(qapp, lambda: library._incoming)
+    assert looked_on and threading.main_thread() not in looked_on
+    assert len(library._incoming) == 1 and "being copied already" in told[-1][1]
+    copied = os.path.join(library.inventory_mgr.ventoy_root, "tool.iso")
+    _until(qapp, lambda: os.path.exists(copied))
+    running.done.set()

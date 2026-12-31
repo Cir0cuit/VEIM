@@ -63,6 +63,12 @@ class Transfers:
     """The half of DashboardView that downloads. Its state, signals and rows
     are the view's; it is apart only to be read apart."""
 
+    def _look_ahead(self, task: DownloadTask):
+        """Ask the drive on a worker thread what the window has to know before
+        `task` starts, and would wait for while others write."""
+        there = os.path.lexists(task.dest_path)
+        task.seen = there, self.free_bytes() + reserved_bytes(device=task.device)
+
     def free_bytes(self) -> int:
         """Free space for one more download. Raises OSError without a drive."""
         return free_for_download(self.drive_path)
@@ -338,10 +344,12 @@ class Transfers:
         task.needed_bytes = size - already
         return self._plan_now(ck, task.needed_bytes)
 
-    def _plan_now(self, ck: str, needed: int) -> Union[None, str, SpacePlan]:
+    def _plan_now(self, ck: str, needed: int,
+                  free: Optional[int] = None) -> Union[None, str, SpacePlan]:
         """_space_plan() once it is known how much there is to write. On either
-        thread: what is free changes with every transfer that is let in."""
-        free = self.free_bytes()
+        thread: what is free changes with every transfer that is let in. `free`
+        is how much there is, when that is known."""
+        free = self.free_bytes() if free is None else free
         if needed <= free:
             return None
         item = self.inventory_mgr.items.get(ck)
@@ -439,6 +447,7 @@ class Transfers:
             if problem:
                 self._report_setup_error(ck, token, problem)
                 return
+            self._look_ahead(task)
             # Started on the UI thread, which is the only one that knows whether
             # this transfer was cancelled while the recipe was still resolving.
             if plan is None:
@@ -523,7 +532,9 @@ class Transfers:
             self._on_error_slot(ck, DISCONNECTED)
             return False
         name = os.path.basename(task.dest_path)
-        if (not self.is_copy(task) and os.path.lexists(task.dest_path)
+        taken = (task.seen[0] if self._was_seen(task)
+                 else not self.is_copy(task) and os.path.lexists(task.dest_path))
+        if (taken and not self.is_copy(task)
                 and not self.inventory_mgr.may_overwrite(name)):
             # Said now, not after gigabytes, and before an old ISO goes for it.
             self._on_error_slot(ck, f"{MANAGED_DIRNAME} has a file named {name} already, which "
@@ -531,10 +542,18 @@ class Transfers:
             return False
         return True
 
-    def _plan_again(self, ck: str, needed: int) -> Union[None, str, SpacePlan]:
+    def _was_seen(self, task: DownloadTask) -> bool:
+        """Whether _look_ahead() has to do: nobody waits for a busy drive. The
+        transfer looks again itself."""
+        return self.is_writing and getattr(task, "seen", None) is not None
+
+    def _plan_again(self, ck: str, needed: int,
+                    task: Optional[DownloadTask] = None) -> Union[None, str, SpacePlan]:
         """_plan_now() for a slot, where an error has nowhere to go."""
         try:
-            return self._plan_now(ck, needed)
+            free = (task.seen[1] - reserved_bytes(device=task.device)
+                    if task is not None and self._was_seen(task) else None)
+            return self._plan_now(ck, needed, free)
         except OSError as e:
             return describe_failure(e)
 
@@ -544,7 +563,7 @@ class Transfers:
             return
         needed = getattr(task, "needed_bytes", 0)
         # Another transfer may have been let in since the worker looked.
-        plan = self._plan_again(ck, needed) if needed else None
+        plan = self._plan_again(ck, needed, task) if needed else None
         if plan is None:
             self._start(ck, task, needed)
         elif isinstance(plan, str) and not isinstance(plan, NoRoom):
