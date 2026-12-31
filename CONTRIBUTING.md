@@ -21,8 +21,9 @@ Work happens on `dev`. `main` is what gets tagged and released.
 ## macOS
 
 The maintainer has no Mac, so the macOS builds are not tested by hand. CI runs the
-suite on macOS and starts each bundle with `--self-test`; neither opens a window or
-touches a real drive. An issue that occurs only on macOS stays open until somebody
+suite on macOS, and the release workflow opens each disk image on macOS 15 and 26,
+walks through VEIM's screens and uses a virtual Ventoy drive. No real USB drive is
+involved. An issue that occurs only on macOS stays open until somebody
 with a Mac takes it on: fix it, test it on a Mac with a Ventoy drive, and open a
 pull request against `dev`. Say in it which macOS version and processor you tested
 on, and what you tried.
@@ -139,6 +140,7 @@ src/
     ├── catalog_view.py    browsable catalog
     ├── components.py      shared widgets: rows, chips, drive map, flow layout, combo box
     ├── theme.py           palettes and the entire stylesheet
+    ├── walkthrough.py     the self-test's walk through every screen
     └── ...                dialogs, notices, menus and texts, one module each
 definitions/               the VEIM-definitions submodule: recipes, catalog,
                            filename rules
@@ -184,7 +186,9 @@ git push origin v1.0.0
 
 `.github/workflows/release.yml` runs the test suite, builds on five runners,
 starts each bundle with `--self-test`, and publishes the result to GitHub
-Releases only when all of that passed:
+Releases only when all of that passed. Each download is then opened on a screen
+(`tools/look_at_build.py`), and the pictures are kept with the run as `look-*`: look
+at them before a release.
 
 | Runner | Artifact |
 |---|---|
@@ -250,4 +254,5 @@ install with `pip install -e ".[dev]"` first.
 | `tools/capture_docs_screenshots.py` | Regenerates the images the README embeds, from a scripted drive that puts a row in every state, plus the adoption dialog. Refuses to save if the sidebar shows a real path instead of `K:\`. Works with `QT_QPA_PLATFORM=offscreen`. |
 | `tools/readme_catalog.py` | Prints the README's catalog section from the registry; `--write` puts it in place. |
 | `tools/capture_ui_screenshots.py` | Renders the UI to `screenshots/` for local inspection. Not for documentation — the captures show a real path. |
+| `tools/look_at_build.py` | Starts a build on the screen, has it walk through its screens (`src/ui/walkthrough.py`) and compares what it painted with what is to be seen. For the runners of `release.yml`: it opens windows. |
 | `tools/audit_icons.py` | Compares each Wikimedia logo against Wikimedia's own rendering of the same file. Run it after adding an SVG: Qt renders a subset of SVG and fails silently on the rest, producing a wrong image rather than none. |

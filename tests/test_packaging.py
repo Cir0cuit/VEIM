@@ -233,15 +233,25 @@ def test_nothing_is_published_untested():
     workflow = read(WORKFLOW)
     publish = workflow.split("\n  publish:")[1]
     needs = re.search(r"needs: \[(.*)\]", publish).group(1).split(", ")
-    assert {"tests", "build"} <= set(needs)
+    assert {"tests", "build", "look"} <= set(needs)
     assert "uses: ./.github/workflows/ci.yml" in workflow
     assert "workflow_call:" in read(ROOT, ".github", "workflows", "ci.yml")
 
-    build = workflow.split("\n  build:")[1].split("\n  publish:")[0]
+    build = workflow.split("\n  build:")[1].split("\n  look:")[0]
     for system in ("Windows", "Linux", "macOS"):
         step = build.split(f"Start the bundle ({system})")[1].split("- name:")[0]
         assert "--self-test" in step, system
     assert build.rindex("--self-test") < build.index("Build the Windows installer")
+
+
+def test_every_download_is_looked_at_and_no_picture_is_published():
+    workflow = read(WORKFLOW)
+    look = workflow.split("\n  look:")[1].split("\n  publish:")[0]
+    built = workflow.split("\n  build:")[1].split("\n  look:")[0]
+    targets = r"target: ([\w-]+)\n"
+    assert set(re.findall(targets, look)) == set(re.findall(targets, built))
+    assert look.count("tools/look_at_build.py") == 3
+    assert "pattern: veim-*" in workflow.split("\n  publish:")[1]
 
 
 def test_the_files_offered_for_download_are_the_ones_built():

@@ -174,8 +174,78 @@ jobs:
           path: dist/installer/*
           if-no-files-found: error
 
+  # What is offered for download, opened as a user would and seen on a screen.
+  # The pictures are kept with the run: look at them before a release.
+  look:
+    needs: [version, build]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: windows
+          - os: ubuntu-22.04
+            target: linux-x86_64
+          - os: ubuntu-24.04-arm
+            target: linux-arm64
+          - os: macos-15
+            target: macos-arm64
+          - os: macos-26
+            target: macos-arm64
+          - os: macos-15-intel
+            target: macos-x86_64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - run: pip install Pillow
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: veim-${{ matrix.target }}
+          path: download
+
+      - name: Install and look at it (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $setup = Get-Item download\*-setup.exe
+          Start-Process $setup -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=C:\VEIM" -Wait
+          python tools/look_at_build.py pictures -- C:\VEIM\VEIM.exe
+
+      - name: Look at it (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb libegl1 libgl1 libfuse2
+          chmod +x download/*.AppImage
+          xvfb-run -a -s "-screen 0 1600x1200x24" \
+            python tools/look_at_build.py pictures -- "$(echo "$PWD"/download/*.AppImage)"
+
+      # From the disk image to Applications, and with a drive of its own.
+      - name: Install and look at it (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          hdiutil attach -nobrowse -mountpoint "$RUNNER_TEMP/dmg" download/*.dmg
+          cp -R "$RUNNER_TEMP/dmg/VEIM.app" /Applications/
+          hdiutil detach "$RUNNER_TEMP/dmg"
+          drive=$(packaging/macos/ventoy-drive.sh "$RUNNER_TEMP/ventoy")
+          python tools/look_at_build.py pictures --drive "$drive" \
+            -- /Applications/VEIM.app/Contents/MacOS/VEIM
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: look-${{ matrix.os }}
+          path: pictures
+
   publish:
-    needs: [version, tests, build]
+    needs: [version, tests, build, look]
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     steps:
@@ -183,6 +253,7 @@ jobs:
 
       - uses: actions/download-artifact@v8
         with:
+          pattern: veim-*
           path: artifacts
           merge-multiple: true
 

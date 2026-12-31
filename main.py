@@ -18,6 +18,7 @@ import shutil
 import sys
 import tempfile
 import threading
+from dataclasses import replace
 
 from src import __version__
 from src.core import definitions, logger, paths
@@ -131,19 +132,23 @@ def old_macos() -> bool:
     return sys.platform == "darwin" and int(platform.mac_ver()[0].split(".")[0] or 0) < 15
 
 
-def self_test() -> bool:
+def self_test(pictures: str = "", real_drive: str = "") -> bool:
     """Whether this build can do what every start needs.
 
     A bundle can lack a module, a logo or a typeface that the source it was
     built from has, and dies only on the machine of whoever installs it. This
     builds each screen, offscreen and without the network, a real drive or
     anything of the user's.
+
+    With a folder for `pictures` it does so on the screen, and with a
+    `real_drive` it uses that; see ui/walkthrough.py.
     """
     folder = tempfile.mkdtemp(prefix="veim_self_test_")
-    drive = os.path.join(folder, "drive")
-    os.makedirs(drive)
+    drive = real_drive or os.path.join(folder, "drive")
+    os.makedirs(drive, exist_ok=True)
     paths.isolate(os.path.join(folder, "user"))
-    os.environ["QT_QPA_PLATFORM"] = "offscreen"
+    if not pictures:
+        os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
     problems = []
     watcher = logging.Handler(logging.CRITICAL)
@@ -158,6 +163,7 @@ def self_test() -> bool:
         from src.core.drive import DriveDetector
         from src.core.icons import icon_manager
         from src.ui.app import VEIMMainWindow
+        from src.ui.walkthrough import Walkthrough
 
         try:
             definitions.get()
@@ -180,15 +186,12 @@ def self_test() -> bool:
             problems.append("the window icon did not load")
 
         app_update.snooze()     # no question to GitHub, and no dialog
-        DriveDetector.get_drives = staticmethod(lambda: [DriveDetector.inspect_path(drive)])
+        if not real_drive:
+            DriveDetector.get_drives = staticmethod(lambda: [replace(
+                DriveDetector.inspect_path(drive), is_system=False)])
         window = VEIMMainWindow()
         window.show()
-        app.processEvents()
-        window.show_workspace(drive)
-        for _ in range(10):
-            app.processEvents()
-        if window.grab().isNull():
-            problems.append("the window painted nothing")
+        problems += Walkthrough(app, window, drive, pictures, bool(real_drive)).run()
     except Exception as e:
         log.exception(f"The self-test stopped: {e}")
         problems.append(f"{type(e).__name__}: {e}")
@@ -214,7 +217,9 @@ def main():
     logger.open_log_file()
     if "--self-test" in arguments:
         logger.catch_uncaught()
-        sys.exit(0 if self_test() else 1)
+        def value(name: str) -> str:
+            return os.path.abspath(arguments[arguments.index(name) + 1]) if name in arguments else ""
+        sys.exit(0 if self_test(value("--pictures"), value("--drive")) else 1)
     logger.catch_uncaught(report_error)
     # A thread that is at work lets the window have its turn this often. With
     # the default of 5 ms, some of them together make it crawl.
