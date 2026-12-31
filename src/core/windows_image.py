@@ -27,6 +27,9 @@ from src.core.logger import log
 # the .esd and the files of the disc at first, then those and the ISO.
 ISO_FACTOR, ROOM_FACTOR = 1.17, 2.4
 KEPT_DAYS = 7
+# In front of the names of folders a torrent is received in, which are of no use
+# once VEIM has ended.
+STAGING_PREFIX, STAGING_DAYS = "torrent-", 0.25
 MEDIA, FIRST_EDITION = 1, 4
 STARTS = (2, 3)
 
@@ -82,7 +85,9 @@ def tidy() -> None:
         claim = _Claim(path)
         try:
             newest = max((f.stat().st_mtime for f in os.scandir(path)), default=0)
-            if time.time() - newest > KEPT_DAYS * 86400 and claim.take():
+            staging = os.path.basename(path).startswith(STAGING_PREFIX)
+            days = STAGING_DAYS if staging else KEPT_DAYS
+            if time.time() - newest > days * 86400 and claim.take():
                 _remove(path)
         except OSError as e:
             log.info(f"Could not look into {path}: {e}")

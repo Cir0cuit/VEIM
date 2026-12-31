@@ -15,15 +15,18 @@ everything before it first. libtorrent's own sequential mode is not enough. It
 takes pieces from anywhere when a peer offers them, so those too far ahead are
 kept from it.
 """
-import contextlib
+import ctypes
+import hashlib
 import ipaddress
 import os
+import shutil
 import socket
 import struct
+import sys
+import tempfile
 import threading
 import time
-from collections import deque
-from typing import Callable, Deque, List, NamedTuple, Optional, Tuple
+from typing import Callable, Dict, Iterator, List, NamedTuple, Optional, Tuple
 from urllib.parse import quote, urlparse
 
 import requests
@@ -32,8 +35,9 @@ from src.core import downloader
 from src.core.bt_library import library
 from src.core.downloader import (
     ABOUT_FIELDS, PROGRESS_INTERVAL_SECONDS, REPLACES, DownloadError, DownloadTask, TIMEOUTS,
-    describe_failure, flush_to_drive, read_meta)
+    describe_failure, read_meta)
 from src.core.logger import log
+from src.core.windows_image import STAGING_PREFIX, work_folder
 
 # A .torrent for a 20 GB image is about 2 MB.
 MAX_TORRENT_BYTES = 16 * 1024 * 1024
@@ -47,10 +51,31 @@ ANNOUNCE_AT_LEAST_SECONDS = 60
 # How long nothing may arrive before the download is given up. What is there
 # is kept.
 PATIENCE_SECONDS = 180
-STEP_SECONDS = 0.25
+STEP_SECONDS = 0.05
 # How far ahead of the first missing byte may be fetched. Enough for a peer
 # that never delivers to be noticed before the others run out of work.
-AHEAD_BYTES = 256 * 1024 * 1024
+AHEAD_BYTES = 512 * 1024 * 1024
+PIECES_AT_ONCE = 64
+# Left free on this computer's disk beyond what the download takes there.
+SPARE_BYTES = 1024 * 1024 * 1024
+FORGET_BYTES = 16 * 1024 * 1024
+
+
+def _is_piece(torrent, piece: int, data: bytes) -> bool:
+    return hashlib.sha1(data).digest() == torrent.hash_for_piece(piece)
+
+
+def _on_this_computer(reason: str) -> DownloadError:
+    return DownloadError(f"Could not keep the download on this computer: {reason}")
+
+
+class _Asking:
+    """A question to the trackers, on a thread that nobody has to wait for."""
+
+    def __init__(self, ask: Callable[[], float]):
+        self.answer: Optional[float] = None         # when to ask again
+        threading.Thread(target=lambda: setattr(self, "answer", ask()), name="torrent-peers",
+                         daemon=True).start()
 
 
 class Answer(NamedTuple):
@@ -94,48 +119,97 @@ def _is_reachable(peer: Tuple[str, int], from_here: bool) -> bool:
         return False
 
 
-class _Job:
-    """One thing done on a thread that does not keep the program from ending."""
-
-    def __init__(self, work: Callable[[], object]):
-        self._work, self._result, self._error = work, None, None
-        self._thread = threading.Thread(target=self._run, name="torrent-flush", daemon=True)
-        self._thread.start()
-
-    def _run(self):
-        try:
-            self._result = self._work()
-        except BaseException as e:
-            self._error = e
-
-    def is_over(self) -> bool:
-        return not self._thread.is_alive()
-
-    def result(self):
-        self._thread.join()
-        if self._error is not None:
-            raise self._error
-        return self._result
-
-
 class _Window:
-    """The part of the image libtorrent may fetch now."""
+    """The pieces libtorrent may fetch now: so many from the first one on that
+    is not on the drive yet. More would only fill up this computer."""
 
-    def __init__(self, handle, torrent):
+    def __init__(self, handle, torrent, first: int):
         self._handle, self._pieces = handle, torrent.num_pieces()
         self._length = max(AHEAD_BYTES // torrent.piece_length(), 8)
-        self._end = -1
+        self._first, self._end = first, -1
 
-    def move(self) -> None:
-        if self._end >= self._pieces:
-            return
-        have = self._handle.status(library().torrent_handle.query_pieces).pieces
-        first = next((i for i, there in enumerate(have) if not there), self._pieces)
-        end = min(first + self._length, self._pieces)
+    def move(self, at: int) -> None:
+        end = min(at + self._length, self._pieces)
         # Not for every piece: each time all of them are gone through.
-        if end - self._end >= self._length // 16 or end == self._pieces:
+        if self._end < end and (end - self._end >= self._length // 16 or end == self._pieces):
             self._end = end
-            self._handle.prioritize_pieces([4] * end + [0] * (self._pieces - end))
+            self._handle.prioritize_pieces(
+                [0] * self._first + [4] * (end - self._first) + [0] * (self._pieces - end))
+
+
+def _forget(f, start: int, end: int) -> bool:
+    """Give back the room a part of a file takes, without making it shorter.
+    False where the system or the disk cannot do that."""
+    try:
+        if os.name == "nt":
+            import msvcrt
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            handle, got = ctypes.c_void_p(msvcrt.get_osfhandle(f.fileno())), ctypes.c_ulong()
+            part = struct.pack("<qq", start, end)
+            return bool(
+                kernel32.DeviceIoControl(handle, 0x900C4, None, 0, None, 0, ctypes.byref(got), None)
+                and kernel32.DeviceIoControl(handle, 0x980C8, part, len(part), None, 0,
+                                             ctypes.byref(got), None))
+        if sys.platform == "darwin":
+            import fcntl
+            fcntl.fcntl(f.fileno(), 99, struct.pack("=IIqq", 0, 0, start, end - start))
+            return True
+        libc = ctypes.CDLL(None, use_errno=True)
+        libc.fallocate.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int64, ctypes.c_int64]
+        return libc.fallocate(f.fileno(), 3, start, end - start) == 0
+    except (OSError, AttributeError):
+        return False
+
+
+class _Staging:
+    """The folder on this computer in which the pieces arrive, in whatever order
+    they come. The drive gets them one after the other: written out of order,
+    exFAT fills every gap with zeros first, and a stick is a tenth as fast, and
+    answers nobody for seconds."""
+
+    _lock = threading.Lock()
+    _taken: Dict["_Staging", int] = {}
+
+    def __init__(self, needed: int):
+        """`needed` is all that is still to come."""
+        root = work_folder()
+        os.makedirs(root, exist_ok=True)
+        with self._lock:
+            free = shutil.disk_usage(root)[2] - sum(self._taken.values())
+            # With room for all of it, all of it can be passed on to others.
+            self.keeps_all = free > needed + SPARE_BYTES
+            if not self.keeps_all and free < 2 * AHEAD_BYTES + SPARE_BYTES:
+                raise downloader.InsufficientSpaceError(
+                    f"This download needs {downloader._gb(2 * AHEAD_BYTES + SPARE_BYTES)} on this "
+                    f"computer while it runs, and {os.path.splitdrive(root)[0] or 'its disk'} has "
+                    f"{downloader._gb(max(free, 0))} free.")
+            self._taken[self] = needed if self.keeps_all else 2 * AHEAD_BYTES
+        self.folder = tempfile.mkdtemp(prefix=STAGING_PREFIX, dir=root)
+        self.path = os.path.join(self.folder, "image")
+        self._file, self._given_back = None, 0
+
+    def read(self, at: int, size: int) -> bytes:
+        if self._file is None:
+            self._file = open(self.path, "r+b", 0)
+        self._file.seek(at)
+        return self._file.read(size)
+
+    def done_with(self, until: int) -> None:
+        """Everything before `until` is on its way to the drive."""
+        until -= until % FORGET_BYTES
+        if self.keeps_all or until <= self._given_back:
+            return
+        if not _forget(self._file, self._given_back, until):
+            raise DownloadError("This download needs as much room on this computer as the image "
+                                "is large, for as long as it runs.")
+        self._given_back = until
+
+    def close(self) -> None:
+        if self._file is not None:
+            self._file.close()
+        shutil.rmtree(self.folder, ignore_errors=True)
+        with self._lock:
+            self._taken.pop(self, None)
 
 
 class TorrentTask(DownloadTask):
@@ -144,10 +218,6 @@ class TorrentTask(DownloadTask):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._torrent = None            # its metadata, once fetched
-        self._flush_at = downloader.FIRST_FLUSH_BYTES
-        self._flushing: Optional[_Job] = None
-        self._paces: Deque[Tuple[int, float]] = deque(maxlen=4)     # of the last flushes
-        self._limit = 0
         self._trackers: List[str] = []
         self._peer_id = b"-LT2000-" + os.urandom(12)
 
@@ -268,33 +338,19 @@ class TorrentTask(DownloadTask):
             self._check_halted()
             raise DownloadError(describe_failure(e, self.url)) from e
         self.total_bytes = total = torrent.total_size()
-        kept = self._keep_what_fits(total)
+        kept = self._keep_what_is_good(torrent)
         self._resumed = bool(kept)
         self.downloaded_bytes = kept
-        self._check_space(total, kept, on_drive=kept)
+        self._check_space(total, kept, on_drive=self._size_on_drive())
         self._meta = {
             "url": self.url, "final_url": self.url, "sha256": self.sha256,
             "etag": "", "last_modified": "", "total": total,
             **{k: str(self.about.get(k) or "") for k in ABOUT_FIELDS},
             REPLACES: self.about.get(REPLACES),
         }
-        self._save_meta(kept)
-        self._opened_part = True
-        session, handle = self._open_session(torrent)
-        done = 0
-        try:
-            done = self._let_run(session, handle, torrent, total)
-        finally:
-            done = done or handle.status().total_done
-            if self._flushing is not None:      # it still asks about the torrent
-                with contextlib.suppress(downloader._Halted, DownloadError):
-                    self._flushing.result()     # what went wrong shows again below
-            self._close_session(session, handle)
-            if not self.is_cancelled:
-                with downloader._turns.flush(self.device):
-                    with self._on_drive():
-                        self._flush_part()
-                    self._save_meta(done)
+        if kept < total:
+            self._store(downloader._read_ahead(self._in_order(torrent, kept), self._check_halted),
+                        kept)
         size = self._size_on_drive()
         if size != total:
             self._discard()
@@ -302,10 +358,10 @@ class TorrentTask(DownloadTask):
                                 "was discarded. The drive may be damaged.")
         self.downloaded_bytes = total
 
-    def _keep_what_fits(self, total: int) -> int:
-        """The size of a .part this download can go on with. Each of its
-        pieces is checked, so only another release is not worth the reading."""
-        size = self._size_on_drive()
+    def _keep_what_is_good(self, torrent) -> int:
+        """How much of a .part this download can go on with: up to the first
+        piece that is not what it should be."""
+        size, total = self._size_on_drive(), torrent.total_size()
         if not size:
             return 0
         meta = read_meta(self.meta_path) or {}
@@ -314,9 +370,22 @@ class TorrentTask(DownloadTask):
         if other or size > total:
             self._discard()
             return 0
-        return size
+        good, pieces = 0, torrent.num_pieces()
+        step = self._phase_steps("Checking what is there", "checking", size)
 
-    def _open_session(self, torrent):
+        def read() -> int:
+            nonlocal good
+            with downloader._open(self.part_path, "rb") as f:
+                for piece in range(pieces):
+                    length = torrent.piece_size(piece)
+                    if good + length > size or not _is_piece(torrent, piece, f.read(length)):
+                        break
+                    good += length
+                    step(good)
+            return good
+        return self._when_free(read, "read from")
+
+    def _open_session(self, torrent, staging: _Staging):
         lt = library()
         wanted = {
             "listen_interfaces": "", "enable_dht": False, "enable_lsd": False,
@@ -333,103 +402,78 @@ class TorrentTask(DownloadTask):
             # Plain writes. A drive pulled out from under a memory mapping
             # ends the program.
             "disk_write_mode": 0,
-            # When it is written out is decided here; see _DriveTurns.
-            "disk_io_write_mode": 0,
             "alert_mask": (lt.alert.category_t.error_notification
                            | lt.alert.category_t.status_notification
                            | lt.alert.category_t.storage_notification),
         }
+        if not staging.keeps_all:
+            wanted["unchoke_slots_limit"] = 0       # nobody can be given what is gone again
         known = lt.default_settings()
         session = lt.session({k: v for k, v in wanted.items() if k in known})
         params = lt.add_torrent_params()
         params.ti = torrent
-        params.save_path = self._folder
-        params.renamed_files = {0: os.path.basename(self.part_path)}
+        params.save_path = staging.folder
+        params.renamed_files = {0: os.path.basename(staging.path)}
         params.flags = ((params.flags | lt.torrent_flags.sequential_download)
                         & ~lt.torrent_flags.auto_managed & ~lt.torrent_flags.paused)
         return session, session.add_torrent(params)
 
-    def _let_run(self, session, handle, torrent, total: int) -> int:
-        """Return once every piece is on the drive and has its checksum."""
-        checking = ("checking_files", "checking_resume_data", "queued_for_checking")
-        step = None
-        while str(handle.status().state) in checking:
-            self._check_halted()
-            self._raise_drive_errors(session)
-            if step is None and self._resumed:
-                step = self._phase_steps("Checking what is there", "checking", total)
-            if step:
-                step(int(handle.status().progress * total))
-            time.sleep(STEP_SECONDS)
+    def _in_order(self, torrent, kept: int) -> Iterator[bytes]:
+        """The image from `kept` on, piece by piece. Runs on a thread of its own
+        while the drive writes."""
+        staging = _Staging(torrent.total_size() - kept)
+        try:
+            session, handle = self._open_session(torrent, staging)
+            try:
+                yield from self._pieces(session, handle, torrent, staging, kept)
+            finally:
+                self._close_session(session, handle)
+        except OSError as e:
+            if isinstance(e, requests.exceptions.RequestException):
+                raise
+            raise _on_this_computer(e.strerror or str(e)) from e
+        finally:
+            staging.close()
 
-        window = _Window(handle, torrent)
-        window.move()
-        self._meter.reset()
-        done = flushed = seen = handle.status().total_done
-        self._started_at = self.downloaded_bytes = done
-        ask_at, told, last_arrival = 0.0, False, time.monotonic()
-        self._report("Looking for others who have this file…")
-        while True:
+    def _pieces(self, session, handle, torrent, staging: _Staging, kept: int) -> Iterator[bytes]:
+        pieces, length = torrent.num_pieces(), torrent.piece_length()
+        at = kept // length
+        window = _Window(handle, torrent, at)
+        seen, last_arrival, told = -1, time.monotonic(), 0.0
+        asking, ask_at = None, 0.0
+        while at < pieces:
             self._check_halted()
-            self._raise_drive_errors(session)
-            status = handle.status()
-            done = status.total_done
+            self._raise_disk_errors(session)
+            window.move(at)
+            status = handle.status(library().torrent_handle.query_pieces)
+            began, there = at, status.pieces
+            # Not all that is there at once, or the window stood still meanwhile.
+            while at < pieces and there[at] and at - began < PIECES_AT_ONCE:
+                data = staging.read(at * length, torrent.piece_size(at))
+                if not _is_piece(torrent, at, data):
+                    break               # checked, and still on its way to the disk
+                yield data
+                at += 1
+            staging.done_with(at * length)
             now = time.monotonic()
-            if done > seen:             # not what comes again after a failed check
-                last_arrival = now
-            # Also without news: a piece can pass its check long after its last
-            # bytes were counted, and only that moves the window.
-            window.move()
-            if done > seen:
-                seen = self.downloaded_bytes = done
-                self._meter.update(done)
-                if now - self._last_report >= PROGRESS_INTERVAL_SECONDS or not told:
-                    told = True
-                    self._measure_or_show()
-            # Not `done`: that counts what has arrived and not been checked.
-            if status.is_seeding:
-                done = total
-                break
-            flushed = self._write_out(handle, done, flushed)
-            if now >= ask_at:
-                ask_at = now + self._find_peers(handle, torrent, done)
+            if status.total_done > seen or at > began:
+                seen, last_arrival = status.total_done, now
+            if asking is None and now >= ask_at:
+                # On a thread: a tracker can take its time to answer.
+                asking = _Asking(lambda done=status.total_done:
+                                 self._find_peers(handle, torrent, done))
+            elif asking is not None and asking.answer is not None:
+                asking, ask_at = None, now + asking.answer
             silent = now - last_arrival
             if silent > PATIENCE_SECONDS:
-                raise DownloadError("Nobody who shares this ISO is sending it right now. "
-                                    "Try again later: what was downloaded is kept.")
-            if silent > 10 and now - self._last_report >= PROGRESS_INTERVAL_SECONDS:
+                raise downloader._TransferCutShort(
+                    "Nobody who shares this ISO is sending it right now. "
+                    "Try again later: what was downloaded is kept.")
+            if (silent > 10 or seen <= 0) and now - told >= PROGRESS_INTERVAL_SECONDS:
+                told = now
                 self._report("Looking for others who have this file…")
-            time.sleep(STEP_SECONDS)
-        self._report("Finishing writing to the drive…", "flushing")
-        return done
-
-    def _write_out(self, handle, done: int, flushed: int) -> int:
-        """Have a thread flush, while this one keeps the peers at work. Returns
-        how much is on the drive. No more arrives than the drive takes, or the
-        rest of the image would pile up in memory."""
-        if self._flushing is not None and self._flushing.is_over():
-            before, seconds = self._flushing.result()
-            self._flushing = None
-            self._paces.append((before - flushed, seconds))
-            flushed = max(flushed, before)
-        waiting = done - flushed
-        if self._flushing is None and waiting >= self._flush_at:
-            began = time.monotonic()
-            self._flushing = _Job(
-                lambda: (self._flush_in_turn(handle, waiting), time.monotonic() - began))
-        limit = 0
-        if waiting > 2 * downloader.FLUSH_EVERY_BYTES and self._paces:
-            taken = sum(size for size, _ in self._paces) / max(
-                sum(seconds for _, seconds in self._paces), 0.001)
-            limit = max(int(taken), 1024 * 1024)
-        if limit != self._limit:
-            self._limit = limit
-            handle.set_download_limit(limit)
-        return flushed
-
-    def _measure_or_show(self) -> None:
-        self._last_report = 0.0
-        self._measure(0)
+            if at == began:
+                time.sleep(STEP_SECONDS)
 
     def _find_peers(self, handle, torrent, done: int) -> float:
         """Tell libtorrent whom to connect to. Returns when to ask again."""
@@ -445,40 +489,20 @@ class TorrentTask(DownloadTask):
             handle.connect_peer(peer)
         return answer.again_after
 
-    def _flush_part(self) -> None:
-        if os.path.exists(self.part_path):
-            with downloader._open(self.part_path, "r+b") as f:
-                flush_to_drive(f)
-
-    def _flush_in_turn(self, handle, size: int) -> int:
-        """Write out what arrived. Returns how much of the image that is."""
-        with downloader._turns.flush(self.device):
-            if self.is_cancelled:
-                raise downloader._Halted()
-            before, began = handle.status().total_done, time.monotonic()
-            with self._on_drive():
-                self._flush_part()
-            self._flush_at = downloader._next_flush(size, time.monotonic() - began)
-            self._save_meta(before)
-        return before
-
-    def _raise_drive_errors(self, session) -> None:
+    @staticmethod
+    def _raise_disk_errors(session) -> None:
         for alert in session.pop_alerts():
             error = getattr(alert, "error", None)
             if alert.what() not in ("file_error", "torrent_error", "file_rename_failed"):
                 continue
             log.warning(f"libtorrent: {alert.message()}")
-            code = error.value() if error is not None and hasattr(error, "value") else 0
             text = error.message() if error is not None and hasattr(error, "message") else ""
-            system = os.name == "nt" and error.category().name() == "system" if code else False
-            raise self._drive_error(OSError(0, text, self.part_path, code) if system
-                                    else OSError(code, text or alert.message()))
+            raise _on_this_computer(text or alert.message())
 
     def _close_session(self, session, handle) -> None:
         """Return once libtorrent has let go of the file."""
         session.remove_torrent(handle)
-        # However long the drive takes for the last of it: the file is not whole
-        # before, and letting the session go meanwhile would hold up everything.
+        # Letting the session go before that would hold up every other thread.
         while not any(a.what() == "torrent_removed" for a in session.pop_alerts()):
             time.sleep(0.02)
         if self._answered and self._torrent is not None:

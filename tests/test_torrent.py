@@ -14,6 +14,7 @@ import pytest
 from src.core import bt_library, downloader, recipe_base, torrent
 from src.core.downloader import find_partials
 from src.core.torrent import TorrentTask
+from src.core.windows_image import work_folder
 
 lt = pytest.importorskip("libtorrent")
 
@@ -219,19 +220,71 @@ def test_the_tracker_hears_of_the_start_and_the_end(swarm, tmp_path, image):
     assert raw == lt.torrent_info(lt.bdecode(swarm.torrent)).info_hash().to_bytes()
 
 
-def test_nothing_is_written_far_ahead(swarm, tmp_path, image, monkeypatch):
-    """The drive would fill the gap with zeros first."""
-    monkeypatch.setattr(torrent, "AHEAD_BYTES", 8 * PIECE)
-    swarm.handle.set_upload_limit(24 * 1024 * 1024)
-    task, ahead = task_for(swarm, tmp_path, image), []
+def test_the_drive_gets_it_in_order(swarm, tmp_path, image, monkeypatch):
+    """Written ahead, exFAT would fill the gap with zeros first, for seconds."""
+    writes, real = [], downloader._open
 
-    def look(t):
-        done = t.downloaded_bytes
-        if t.phase == "" and os.path.exists(t.part_path):
-            ahead.append(os.path.getsize(t.part_path) - done)
-    assert run(task, look)[0]
+    class Watched:
+        def __init__(self, f):
+            self._f = f
+
+        def write(self, data):
+            writes.append((self._f.tell(), len(data)))
+            return self._f.write(data)
+
+        def __getattr__(self, name):
+            return getattr(self._f, name)
+
+    def opened(path, mode, buffering=-1):
+        f = real(path, mode, buffering)
+        return Watched(f) if path.endswith(".part") and mode == "wb" else f
+    monkeypatch.setattr(downloader, "_open", opened)
+    assert run(task_for(swarm, tmp_path, image))[0]
     assert (tmp_path / "ISOs" / NAME).read_bytes() == image
-    assert ahead and max(ahead) <= 17 * PIECE       # the window may move in between
+    at = 0
+    for start, length in writes:
+        assert start == at
+        at += length
+    assert at == SIZE
+
+
+def test_nothing_of_it_stays_on_this_computer(swarm, tmp_path, image):
+    root = work_folder()
+    assert run(task_for(swarm, tmp_path, image))[0]
+    assert os.listdir(root) == []
+    swarm.handle.set_upload_limit(4 * 1024 * 1024)
+    task = task_for(swarm, tmp_path / "again", image)
+    assert not run(task, lambda t: t.downloaded_bytes > PIECE and t.stop())[0]
+    assert os.listdir(root) == []
+
+
+def test_with_little_room_here_what_is_written_is_given_back(swarm, tmp_path, image, monkeypatch):
+    monkeypatch.setattr(torrent, "FORGET_BYTES", 65536)
+    monkeypatch.setattr(torrent, "AHEAD_BYTES", 8 * PIECE)
+    monkeypatch.setattr(torrent, "SPARE_BYTES", 0)
+    monkeypatch.setattr(torrent.shutil, "disk_usage", lambda folder: (SIZE, 0, SIZE - PIECE))
+    given_back, real = [], torrent._forget
+
+    def forget(f, start, end):
+        worked = real(f, start, end)
+        f.seek(start)
+        given_back.append((end - start, worked, set(f.read(end - start)) == {0}))
+        return worked
+    monkeypatch.setattr(torrent, "_forget", forget)
+    monkeypatch.setattr(downloader.DownloadTask, "_check_space", lambda *a, **kw: None)
+    ok, said = run(task_for(swarm, tmp_path, image))
+    if not ok and "as much room" in said:
+        pytest.skip("this file system cannot give a part of a file back")
+    assert ok, said
+    assert (tmp_path / "ISOs" / NAME).read_bytes() == image
+    assert given_back and all(worked and empty for _, worked, empty in given_back)
+
+
+def test_too_little_room_here_is_said_at_once(swarm, tmp_path, image, monkeypatch):
+    monkeypatch.setattr(torrent.shutil, "disk_usage", lambda folder: (SIZE, 0, 1000))
+    monkeypatch.setattr(downloader.DownloadTask, "_check_space", lambda *a, **kw: None)
+    ok, said = run(task_for(swarm, tmp_path, image))
+    assert not ok and "on this computer" in said
 
 
 def test_the_window_moves_when_checks_come_after_the_bytes(swarm, tmp_path, image, monkeypatch):
@@ -261,8 +314,8 @@ def test_a_bad_last_piece_is_no_success(tmp_path, image, monkeypatch):
 def test_no_port_is_opened(swarm, tmp_path, image, monkeypatch):
     listening, real = [], TorrentTask._open_session
 
-    def watched(self, metadata):
-        session, handle = real(self, metadata)
+    def watched(self, *what):
+        session, handle = real(self, *what)
         listening.append(session.is_listening())
         return session, handle
     monkeypatch.setattr(TorrentTask, "_open_session", watched)
