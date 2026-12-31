@@ -72,14 +72,23 @@ def _hold() -> Callable[[], None]:
         # A group of its own, so the helper and its command end together.
         start_new_session=True,
     )
-    return lambda: _stop(process)
+
+    def release():
+        _ask_to_end(process)        # here, or it might not be sent when VEIM ends
+        threading.Thread(target=_stop, args=(process,), name="keep-awake", daemon=True).start()
+    return release
 
 
-def _stop(process) -> None:
+def _ask_to_end(process) -> None:
     try:
         os.killpg(process.pid, signal.SIGTERM)
     except ProcessLookupError:
         pass    # already gone
+
+
+def _stop(process) -> None:
+    if process.poll() is None:
+        _ask_to_end(process)
     try:
         process.wait(timeout=2)
     except subprocess.TimeoutExpired:

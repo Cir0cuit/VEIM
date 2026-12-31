@@ -47,6 +47,7 @@ def computer(monkeypatch):
     monkeypatch.setattr(DriveDetector, "signature", staticmethod(lambda: computer.signature))
     # Long enough never to give up on a thread the test did not hold back.
     monkeypatch.setattr(drive_picker, "LISTING_WAIT", 10)
+    monkeypatch.setattr(drive_picker, "NEXT_LISTING_WAIT", 10)
     return computer
 
 
@@ -313,6 +314,19 @@ def test_tab_goes_down_the_list_whenever_the_drives_came(show, computer, qapp):
     assert order[:3] == [card.btn for card in picker.cards] and order[3].text() == "Refresh"
 
 
+def test_only_the_first_look_is_waited_for(show, computer, monkeypatch, qtbot):
+    picker = show(make_drive("/a"))
+    monkeypatch.setattr(drive_picker, "NEXT_LISTING_WAIT", 0.0)
+    computer.drives = [make_drive("/a"), make_drive("/b")]
+    awake, listing = threading.Event(), computer.list
+    monkeypatch.setattr(DriveDetector, "get_drives", staticmethod(
+        lambda: awake.wait(10) and listing()))
+    picker.refresh()
+    assert [c.drive.path for c in picker.cards] == ["/a"], "they stay meanwhile"
+    awake.set()
+    qtbot.waitUntil(lambda: len(picker.cards) == 2)
+
+
 def test_a_drive_slow_to_answer_does_not_hold_the_window_up(show, computer, monkeypatch, qtbot):
     monkeypatch.setattr(drive_picker, "LISTING_WAIT", 0.01)
     awake = threading.Event()
@@ -345,6 +359,7 @@ def test_a_drive_that_does_not_answer_is_said_to(show, computer, monkeypatch, qt
         picker = show(make_drive("/b"))
         assert picker.overdue.text() == ""
     monkeypatch.setattr(drive_picker, "LISTING_WAIT", 0.01)
+    monkeypatch.setattr(drive_picker, "NEXT_LISTING_WAIT", 0.0)
     monkeypatch.setattr(DriveDetector, "get_drives", staticmethod(dead))
     if listed:
         picker.refresh()

@@ -70,3 +70,4 @@ class StallWatch(QObject):
             log.info("The window is held up in " + " < ".join(
                 f"{f.name} ({f.filename.replace(chr(92), '/').rsplit('/', 1)[-1]}:{f.lineno})"
                 for f in reversed(where)))
+        over.set()          # nobody waits for a window that is gone

@@ -224,6 +224,8 @@ def main():
     # and the time spent choosing a drive, to finish in. Everything that takes
     # time to import comes after it.
     definitions.start()
+    # Windows is slow to answer this once, and the answer is kept.
+    threading.Thread(target=platform.uname, name="uname", daemon=True).start()
     app = create_application()
 
     from src.core import windows_image
