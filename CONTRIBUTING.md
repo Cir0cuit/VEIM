@@ -18,6 +18,15 @@ definitions, opens an empty folder as a drive and exits 0 or 1.
 
 Work happens on `dev`. `main` is what gets tagged and released.
 
+## macOS
+
+The maintainer has no Mac, so the macOS builds are not tested by hand. CI runs the
+suite on macOS and starts each bundle with `--self-test`; neither opens a window or
+touches a real drive. An issue that occurs only on macOS stays open until somebody
+with a Mac takes it on: fix it, test it on a Mac with a Ventoy drive, and open a
+pull request against `dev`. Say in it which macOS version and processor you tested
+on, and what you tried.
+
 ## Definitions
 
 The recipes - how VEIM finds each distribution's current release - the

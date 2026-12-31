@@ -57,6 +57,12 @@ else is needed.
 | **macOS** | `VEIM-x.y.z-macos-arm64.dmg` for Apple Silicon, `-x86_64.dmg` for Intel. Needs macOS 14 or newer. Open it and drag VEIM to Applications. |
 | **Linux** | `VEIM-x.y.z-x86_64.AppImage`, or `-aarch64.AppImage` for ARM64, which needs glibc 2.39 (Ubuntu 24.04, Debian 13, Fedora 40, or newer). Make it executable (`chmod +x`) once, then double-click. |
 
+> **The macOS builds are not tested by hand.** The maintainer has no Mac. The
+> automated tests run on macOS, and every build is started once before it is
+> released, but nobody tries it with a real drive. Problems that occur only on
+> macOS stay open until somebody with a Mac fixes them, tests the fix and opens a
+> pull request. [CONTRIBUTING.md](CONTRIBUTING.md#macos) says how.
+
 <details>
 <summary>Windows or macOS says the app is unidentified</summary>
 
