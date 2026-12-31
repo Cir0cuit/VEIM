@@ -55,7 +55,11 @@ class Swarm:
             def do_GET(self):
                 url = urlparse(self.path)
                 if url.path == "/announce":
-                    swarm.asked.append(parse_qs(url.query, encoding="latin-1"))
+                    asked = parse_qs(url.query, encoding="latin-1")
+                    # The seeder has read of the tracker as well, and announces
+                    # itself after some seconds - with the port it listens on.
+                    if asked["port"] == ["6881"]:
+                        swarm.asked.append(asked)
                     peers = (socket.inet_aton("127.0.0.1")
                              + struct.pack(">H", swarm.session.listen_port()))
                     body = lt.bencode({b"interval": 1800, b"complete": 1,
