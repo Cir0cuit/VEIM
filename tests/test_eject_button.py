@@ -87,7 +87,7 @@ def test_a_listing_under_way_is_waited_for(ejectable, monkeypatch):
     monkeypatch.setattr(ws._ejector, "start", given.append)
     ws.library.refresh_installed_list()
     ws.sidebar.btn_eject.click()
-    [[listed, _drive_watch]] = given
+    [[listed, *_others]] = given
     assert not listed.is_set()
     walk.set()
     assert listed.wait(10)

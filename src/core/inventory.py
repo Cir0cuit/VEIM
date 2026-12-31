@@ -371,6 +371,7 @@ class InventoryManager:
         # What the last write to the drive could not do, "" when it worked.
         self.last_error = ""
         self._unsaved = False       # the last write of the inventory itself failed
+        self._written: Optional[dict] = None    # what it was, None once it may differ
         # The last tidying left something that changed within SETTLE_SECONDS:
         # worth another look once that time is over.
         self.unsettled = False
@@ -474,6 +475,7 @@ class InventoryManager:
         """
         if not self.present():
             return
+        self._written = None
         excluded: set = set()
         to_delete: Dict[str, _Deletion] = {}
         moved: Dict[str, str] = {}
@@ -774,7 +776,11 @@ class InventoryManager:
                 data[DEFINITIONS_KEY] = ours
             elif self.sorted_by:
                 data[DEFINITIONS_KEY] = self.sorted_by
-            write_whole(self.inventory_file, data)
+            # Written a moment ago in the same change, and nothing new since.
+            if notes or data != self._written:
+                self._written = None
+                write_whole(self.inventory_file, data)
+                self._written = data
             if notes:
                 self._write_notes(notes)
             log.debug(f"Saved {len(self.items)} items to {self.inventory_file}")

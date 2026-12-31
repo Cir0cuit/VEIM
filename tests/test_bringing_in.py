@@ -325,7 +325,7 @@ def test_a_copy_cut_off_by_a_crash_can_only_be_discarded(open_workspace, tmp_pat
     assert len(rows) == 1
 
 
-def test_a_copy_pulled_out_with_the_drive_is_listed_once(installed, here, monkeypatch, tmp_path):
+def test_a_copy_pulled_out_with_the_drive_is_listed_once(installed, here, qapp, monkeypatch, tmp_path):
     held_copies(monkeypatch)
     lib = installed.library
     lib.add_files([here(WINDOWS_ISO)])
@@ -336,6 +336,9 @@ def test_a_copy_pulled_out_with_the_drive_is_listed_once(installed, here, monkey
     lib.refresh_installed_list()
     assert list(lib.download_cards) == [ck] and not lib.leftovers.rows
     lib.download_cards[ck].btn_action.click()       # Dismiss
+    until = time.monotonic() + 5
+    while not lib.leftovers.rows and time.monotonic() < until:
+        qapp.processEvents()        # a thread looks, as long as one is copied
     [row] = lib.leftovers.rows.values()
     assert "Copy interrupted" in row.meta.text() and not lib.download_cards
 

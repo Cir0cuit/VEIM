@@ -163,6 +163,10 @@ class DistroCard(Row):
         """Read back from the drive, it was not what it should be."""
         return self.item.damaged or self._damage_seen
 
+    def set_size_problem(self, problem: str):
+        if problem != self._size_problem:
+            self.set_item(self.item, self._retired, self._menu_problem, problem)
+
     @property
     def size_problem(self) -> str:
         """How its file was not what was recorded, when that was looked at."""
@@ -274,6 +278,8 @@ class DistroCard(Row):
 
     def set_waiting(self, text: str):
         """An update that has been asked for and is not running yet."""
+        if self._waiting and self.meta.text() == text:
+            return
         self.progress.setRange(0, 100)
         self.progress.setValue(0)
         self.meta.setText(text)

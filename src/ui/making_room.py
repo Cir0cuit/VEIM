@@ -182,4 +182,4 @@ class MakingRoom:
                 f"The old ISO had been deleted to make room, so {item.display_name} is no "
                 "longer on the drive.")
             self._add_download_card(recipe, item.flavor_id, ck).show_error(
-                self._failure_text(ck, self._find_leftovers()))
+                self._failure_text(ck, [] if self.is_writing else self._find_leftovers()))

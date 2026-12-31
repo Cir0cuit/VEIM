@@ -47,6 +47,7 @@ class DriveWatch(QObject):
         self._again: Optional[_Asked] = None
         self._turn = 0          # looks from before the last forget() are old news
         self._closed = False
+        self.info: Optional[DriveInfo] = None       # what is known about the drive
         self._idle = threading.Event()
         self._idle.set()
         self._ended.connect(self._take)
@@ -86,15 +87,21 @@ class DriveWatch(QObject):
         self._asked, self._idle = asked, threading.Event()
         manager = self._inventory
         known = frozenset(item.filename.lower() for item in manager.items.values())
-        workers.start(self, self._look, asked, known, self._turn, self._idle, name="drive-watch")
+        workers.start(self, self._look, asked, known, self.info, self._turn, self._idle, name="drive-watch")
 
-    def _look(self, asked: _Asked, known: FrozenSet[str], turn: int, idle: threading.Event):
+    def _look(self, asked: _Asked, known: FrozenSet[str], info: Optional[DriveInfo], turn: int,
+              idle: threading.Event):
         files, busy, just_sorted = asked
         seen = None
         try:
             manager, sizes = self._inventory, {}
             connected = manager.present()
-            info = DriveDetector.inspect_path(manager.ventoy_root) if connected else None
+            if not connected:
+                info = None
+            elif info is not None:
+                info = info.measured_again()
+            else:
+                info = DriveDetector.inspect_path(manager.ventoy_root)
             for path in files if connected else ():
                 try:
                     sizes[path] = os.path.getsize(path)

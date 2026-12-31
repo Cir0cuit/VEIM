@@ -91,12 +91,15 @@ REPAIR_BLOCK_BYTES = 1024 * 1024
 REPAIR_TRIES = 6
 REPAIR_AT_MOST = 32
 # The first one comes sooner: it shows how fast the drive is.
-FIRST_FLUSH_BYTES = 16 * 1024 * 1024
+FIRST_FLUSH_BYTES = 8 * 1024 * 1024
+SMALLEST_FLUSH_BYTES = 4 * 1024 * 1024
 # The others are as large as the drive writes in about this time, up to
 # FLUSH_EVERY_BYTES: until it is through with one, it answers nobody.
-FLUSH_SECONDS = 1.0
+FLUSH_SECONDS = 0.3
 # How long a flush holds back for somebody who only has a word for the drive.
 GIVE_WAY_SECONDS = 3.0
+# How old what the sidecar says may get while a download runs.
+RECORD_SECONDS = 5.0
 
 # How long a file another program holds open is waited for.
 IN_USE_PATIENCE_SECONDS = 10
@@ -125,44 +128,41 @@ _writing: Dict[str, "DownloadTask"] = {}
 
 class _DriveTurns:
     """Whose turn it is to have a drive write out what it was given. Several at
-    once take as long as one after the other, and leave no gap for the window,
-    which has the inventory to write."""
+    once take as long as one after the other, and leave no gap for the window.
+    That has things to ask and to write as well, and stands still until it is
+    through: a flush does not begin while it does."""
 
     def __init__(self):
         self._turns: Dict[Optional[int], threading.Lock] = {}
-        # Who goes first, each with the time until which a flush waits for it:
-        # set by the first flush that could begin.
-        self._first: Dict[Optional[int], List[List[float]]] = {}
+        self._first: Dict[Optional[int], int] = {}      # how many go first
         self._changed = threading.Condition()
+        # Whether the window stands still now. Set by ui/stall_watch.py.
+        self.window_waits: Callable[[], bool] = lambda: False
 
     @contextlib.contextmanager
     def flush(self, device: Optional[int]):
         with self._changed:
             turn = self._turns.setdefault(device, threading.Lock())
         with turn:
+            # Not for ever: a question may have come up in between.
+            until = time.monotonic() + GIVE_WAY_SECONDS
             with self._changed:
-                # Not for ever: a question may have come up in between.
-                while True:
-                    now = time.monotonic()
-                    for until in (waiting := self._first.get(device, [])):
-                        until.extend([] if until else [now + GIVE_WAY_SECONDS])
-                    left = max((until[0] for until in waiting), default=now) - now
-                    if left <= 0:
-                        break
+                while self._first.get(device) and (left := until - time.monotonic()) > 0:
                     self._changed.wait(left)
+            while self.window_waits() and time.monotonic() < until:
+                time.sleep(0.005)
             yield
 
     @contextlib.contextmanager
     def first(self, device: Optional[int]):
         """No flush begins while this lasts. One under way goes on."""
-        until: List[float] = []
         with self._changed:
-            self._first.setdefault(device, []).append(until)
+            self._first[device] = self._first.get(device, 0) + 1
         try:
             yield
         finally:
             with self._changed:
-                self._first[device] = [u for u in self._first[device] if u is not until]
+                self._first[device] -= 1
                 self._changed.notify_all()
 
 
@@ -178,7 +178,8 @@ def going_first(task: Optional["DownloadTask"]):
 def _next_flush(size: int, seconds: float) -> int:
     """After how many bytes to flush again, when `size` took `seconds`."""
     fits = int(size * FLUSH_SECONDS / seconds) if seconds > 0 else FLUSH_EVERY_BYTES
-    return min(max(fits, FIRST_FLUSH_BYTES // 2), FLUSH_EVERY_BYTES)
+    # Half of the most, since the sidecar may be behind by the other half.
+    return min(max(fits, SMALLEST_FLUSH_BYTES), max(FLUSH_EVERY_BYTES // 2, 1))
 
 
 def _device(folder: str) -> Optional[int]:
@@ -792,8 +793,10 @@ def discard_files(dest_path: str, owner: Optional["DownloadTask"] = None,
     """Delete what a download to `dest_path` left unfinished, or a copy with
     COPY_INFIX, unless a task other than `owner` is at work on it. Returns ""
     or what went wrong."""
+    # Not while holding the lock: it asks the drive, and everybody needs that.
+    key = owner._key if owner is not None and owner._key else _path_key(dest_path)
     with _lock:
-        if _writing.get(_path_key(dest_path)) not in (None, owner):
+        if _writing.get(key) not in (None, owner):
             return f"{os.path.basename(dest_path)} is being downloaded."
     error = ""
     # The sidecar last, so that a .part that stays can still be named.
@@ -898,6 +901,7 @@ class DownloadTask:
         # much that is. It holds for the file only when that is all of it.
         self._hash = None
         self._hashed = 0
+        self._recorded = (0, 0.0)       # the last _save_meta(): how much, and when
 
     # ----------------------------------------------------------- control
 
@@ -944,8 +948,9 @@ class DownloadTask:
         has nothing to do with this cancel."""
         if not self._resumes or self._refused:
             return              # what is there is not this task's
+        key = self._key or _path_key(self.dest_path)
         with _lock:
-            owner = _writing.get(_path_key(self.dest_path))
+            owner = _writing.get(key)
         if owner is not None:
             if owner.halted:
                 owner.cancel()
@@ -1617,6 +1622,7 @@ class DownloadTask:
                         self._measure(unflushed)
             except (_Halted, requests.exceptions.RequestException):
                 if not self.is_cancelled:
+                    self._recorded = (0, 0.0)
                     self._flush(f)      # the next attempt builds on these
                 raise
             self._report("Finishing writing to the drive…", "flushing")
@@ -1645,12 +1651,20 @@ class DownloadTask:
     def _flush(self, f) -> float:
         """Returns how long the drive took, without the wait for its turn."""
         with _turns.flush(self.device):
+            if self.is_cancelled:
+                raise _Halted()         # what is there is about to be deleted
             began = time.monotonic()
             with self._on_drive():
                 flush_to_drive(f)
                 size = f.tell()
+            # Another file to write out. Once a while is enough: what is there
+            # beyond the record is fetched again only after a crash.
+            last, age = self._recorded
+            if (size < last or size - last >= FLUSH_EVERY_BYTES // 2 or size == self.total_bytes
+                    or began - age > RECORD_SECONDS or self.halted):
+                self._save_meta(size)
+                self._recorded = size, began
             took = time.monotonic() - began
-            self._save_meta(size)
         return took
 
     def _measure(self, unflushed: int) -> None:

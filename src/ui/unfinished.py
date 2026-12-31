@@ -15,6 +15,7 @@ from src.core.downloader import DownloadTask, Partial, discard_partial, find_par
 from src.core.inventory import SETTLE_SECONDS
 from src.core.logger import log
 from src.core.recipe_base import is_older
+from src.ui import file_watch
 from src.ui.components import Row, amount, make_button, take_away
 from src.ui.download_queue import GONE
 from src.ui.editions import catalog_name, offered
@@ -62,9 +63,12 @@ def find_copies(folder: str) -> List[Leftover]:
     """What a VEIM that was killed while it copied a file into `folder` left."""
     if not os.path.isdir(folder):
         return []
-    return [Leftover(partial, partial.key, partial.flavor_id,
-                     partial.display_name or partial.filename)
-            for partial in find_partials(folder) if partial.is_copy]
+    return [_a_copy(partial) for partial in find_partials(folder) if partial.is_copy]
+
+
+def _a_copy(partial: Partial) -> Leftover:
+    return Leftover(partial, partial.key, partial.flavor_id,
+                    partial.display_name or partial.filename)
 
 
 def _edition_of(partial: Partial) -> Tuple[str, str]:
@@ -76,12 +80,19 @@ def _edition_of(partial: Partial) -> Tuple[str, str]:
 
 def find_leftovers(folder: str) -> List[Leftover]:
     """What is there to go on with, or to discard."""
+    return find_unfinished(folder)[0]
+
+
+def find_unfinished(folder: str) -> Tuple[List[Leftover], List[Leftover]]:
+    """find_leftovers() and find_copies(), having looked once."""
     found: List[Leftover] = []
+    copies: List[Leftover] = []
     if not os.path.isdir(folder):
-        return found            # nothing was ever downloaded to this drive
+        return found, copies    # nothing was ever downloaded to this drive
     for partial in find_partials(folder):
         if partial.is_copy:
-            continue            # see find_copies()
+            copies.append(_a_copy(partial))
+            continue
         (key, flavor_id), version = _edition_of(partial), partial.version
         if not key:
             # From a VEIM that wrote nothing down beside it - or a browser's,
@@ -97,7 +108,7 @@ def find_leftovers(folder: str) -> List[Leftover]:
         recipe = offered(key, flavor_id) if key else None
         name = catalog_name(recipe, flavor_id) if recipe else partial.display_name
         found.append(Leftover(partial, key, flavor_id, name or partial.filename, version))
-    return found
+    return found, copies
 
 
 @dataclass
@@ -194,7 +205,10 @@ class Unfinished:
         if task.overall is not None:
             row.pause(f"Paused at {int(task.overall * 100)}%", int(task.overall * 100))
         else:
-            row.pause(how_far("Paused", *arrived(task)), percent(*arrived(task)))
+            # Its own count where the drive would keep the answer waiting.
+            done, total = ((task.downloaded_bytes, task.total_bytes) if self.is_writing
+                           else arrived(task))
+            row.pause(how_far("Paused", done, total), percent(done, total))
         target = self.download_targets.pop(ck, None)
         if target:
             self.download_ended.emit(target[0], target[1], False, "")
@@ -250,22 +264,49 @@ class Unfinished:
                    if failure.kept and self._failed_row(ck)})
 
     def _refresh_leftovers(self):
-        """List the partial files no transfer of this window accounts for."""
+        """List the partial files no transfer of this window accounts for:
+        now, or while the drive is being written to, once it has answered."""
         if not self.away:
-            manager, leftovers = self.inventory_mgr, self._find_leftovers()
-            for ck, failure in self._failures.items():
-                row = self._failed_row(ck)
-                if row and not (failure.kept and os.path.exists(failure.part)):
-                    row.reword_error(self._failure_text(ck, leftovers))
-            paths, busy = self._spoken_for(), self._busy_editions()
-            # One pulled out with the drive has a row of its own that says so.
-            copies = [found for found in [*find_copies(manager.managed_dir),
-                                          *find_copies(manager.menu_root())]
-                      if self._copy_key(found.partial.dest_path) not in self.download_cards]
-            self.leftovers.show([
-                found for found in [*leftovers, *copies]
-                if found.partial.path not in paths and found.edition not in busy])
+            manager = self.inventory_mgr
+            parts = [failure.part for failure in self._failures.values() if failure.kept]
+            if self.is_writing:
+                items = {ck: replace(item) for ck, item in manager.items.items()}
+                self.files.request(lambda: file_watch.look(
+                    manager, find_unfinished, find_copies, parts, items))
+            else:
+                self._show_leftovers(file_watch.look(manager, find_unfinished, find_copies, parts, {}))
         self._sync_downloads_heading()
+
+    def _show_leftovers(self, files: file_watch.Files):
+        leftovers = [replace(found, outdated=self._is_outdated(found)) for found in files.leftovers]
+        for ck, failure in self._failures.items():
+            row = self._failed_row(ck)
+            if row and not (failure.kept and failure.part in files.there):
+                row.reword_error(self._failure_text(ck, leftovers))
+        paths, busy = self._spoken_for(), self._busy_editions()
+        paths |= {task.part_path for task in self._threads          # begun since the look
+                  if not task.done.is_set()}
+        # One pulled out with the drive has a row of its own that says so.
+        copies = [found for found in files.copies
+                  if self._copy_key(found.partial.dest_path) not in self.download_cards]
+        self.leftovers.show([
+            found for found in [*leftovers, *copies]
+            if found.partial.path not in paths and found.edition not in busy])
+
+    def _on_files_seen(self, files: file_watch.Files):
+        """What a thread has found while downloads were writing."""
+        if self._closed or self.away:
+            return
+        self._show_leftovers(files)
+        written = self._being_written()
+        for ck, problem in files.problems.items():
+            card = self.cards.get(ck)
+            if (card is not None and card.item.filename.lower() not in written
+                    and card.item == files.items.get(ck)):
+                card.set_size_problem(problem)
+        self._sync_downloads_heading()
+        self._refresh_empty(bool(self.cards or self.unmanaged_rows or self.download_cards
+                                 or self.leftovers.rows or not self.listing.known))
 
     def _resume_leftover(self, leftover: Leftover):
         recipe = offered(leftover.key, leftover.flavor_id)

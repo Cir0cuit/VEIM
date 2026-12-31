@@ -216,6 +216,9 @@ def main():
         logger.catch_uncaught()
         sys.exit(0 if self_test() else 1)
     logger.catch_uncaught(report_error)
+    # A thread that is at work lets the window have its turn this often. With
+    # the default of 5 ms, some of them together make it crawl.
+    sys.setswitchinterval(0.001)
 
     # First: the check for newer definitions then has the whole of startup,
     # and the time spent choosing a drive, to finish in. Everything that takes

@@ -406,6 +406,11 @@ class CatalogRow(Row):
 
     def set_downloading(self, flavor_id: str, task: Optional[DownloadTask] = None):
         """Show `flavor_id` as downloading: starting, or `task`'s progress."""
+        if task is not None and self._downloading.get(flavor_id) is task:
+            # Twice a second, and nothing but the numbers is new.
+            if flavor_id == self.current_flavor():
+                show_progress(self.progress, self.note, task)
+            return
         self._downloading[flavor_id] = task
         self._errors.pop(flavor_id, None)
         if flavor_id == self.current_flavor():
@@ -413,6 +418,8 @@ class CatalogRow(Row):
 
     def set_waiting(self, flavor_id: str, text: str):
         """Say where in line it is, "" once its turn has come."""
+        if self._waiting.get(flavor_id) == text:
+            return
         self._waiting[flavor_id] = text
         if flavor_id == self.current_flavor():
             self._sync_state()

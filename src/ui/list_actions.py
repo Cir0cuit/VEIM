@@ -90,7 +90,7 @@ class ListActions:
             self, "Install from List", self._folder_for_lists(), OPEN_FILTER)[0]
 
     def _ask_which(self, choices: List[Choice], missing: List[str]) -> List[Listed]:
-        dialog = ListDialog(choices, missing, self.free_bytes, parent=self)
+        dialog = ListDialog(choices, missing, self.free_as_seen, parent=self)
         return dialog.chosen() if dialog.exec() == QDialog.DialogCode.Accepted else []
 
     def _agreed_to_erasing(self, chosen: List[Listed]) -> bool:

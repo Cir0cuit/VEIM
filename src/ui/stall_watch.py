@@ -1,16 +1,23 @@
-"""Says in the log what held the window up, while downloads run. Whoever
-reports that VEIM freezes can then send the reason along."""
+"""Knows whether the window stands still, while downloads run.
+
+It does when it waits for the drive. The downloads then let it have the drive to
+itself for a moment, whatever it is that waits. What takes long all the same is
+told in the log: whoever reports that VEIM freezes can send the reason along.
+"""
 import sys
 import threading
 import time
 import traceback
 
 import shiboken6
-from PySide6.QtCore import QObject, QTimer
+from PySide6.QtCore import QObject, Qt, QTimer
 
+from src.core import downloader
 from src.core.logger import log
 
-BEAT_MS = 250
+BEAT_MS = 25
+# Without a beat for this long, it is taken to stand still.
+WAITING_SECONDS = 0.08
 STALL_SECONDS = 1.0
 
 
@@ -24,11 +31,16 @@ class StallWatch(QObject):
         self._over = threading.Event()
         self._over.set()
         self._timer = QTimer(self)
+        self._timer.setTimerType(Qt.TimerType.PreciseTimer)
         self._timer.setInterval(BEAT_MS)
         self._timer.timeout.connect(self._on_beat)
 
     def _on_beat(self):
         self._beat = time.monotonic()
+
+    def is_waiting(self) -> bool:
+        """For any thread."""
+        return not self._over.is_set() and time.monotonic() - self._beat > WAITING_SECONDS
 
     def run(self, on: bool):
         if on == self._timer.isActive():
@@ -40,6 +52,7 @@ class StallWatch(QObject):
         self._on_beat()
         self._timer.start()
         self._over = threading.Event()
+        downloader._turns.window_waits = self.is_waiting
         threading.Thread(target=self._watch, args=(self._over,), name="stall-watch",
                          daemon=True).start()
 

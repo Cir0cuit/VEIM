@@ -27,6 +27,7 @@ from src.ui.components import (
     DriveMap, EmptyState, MoreButton, StatusLine, SteadyFocus, make_button, open_link, take_away,
     with_key)
 from src.ui.bringing_in import BringingIn
+from src.ui.file_watch import FileWatch
 from src.ui.checking import CHECK_ALL_TEXT, Checking
 from src.ui.distro_card import DistroCard
 from src.ui.downloading_card import DownloadingCard
@@ -85,6 +86,7 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
     drive_changed = Signal()          # ask the shell to re-read drive stats
     browse_catalog = Signal()         # ask the shell to switch to the catalog
     check_drive = Signal()            # ask the shell whether the drive is still there
+    all_stopped = Signal()            # the last transfer that was called off has ended
     tidied = Signal()                 # Managed_ISOs has been sorted just now
     look_for_news = Signal()          # the same, and refresh() if there is something new
 
@@ -122,6 +124,8 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
         # file it set out to replace. A cancelled one is not in active_tasks
         # any more, but may have its files open for a while, or land after all.
         self._threads: Dict[DownloadTask, str] = {}
+        self.files = FileWatch()
+        self.files.seen.connect(self._on_files_seen)
         # Those that have put an image on the drive and whose report is on its
         # way here, by composite key. Guarded, with _closed, by _ends: once
         # the view is closed, the transfer's own thread records the image.
@@ -209,7 +213,7 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
         # which is when a file the user dropped in there is new.
         self._tidying = False
         self._stays_reported: set = set()
-        self._tidy_soon = self._timer(0, self.tidy_managed)
+        self._tidy_soon = self._timer(0, self._tidy_when_quiet)
         self._tidy_soon.start()
         # After that, which can bring in more to look for.
         self._check_soon = self._timer(0, self._check_on_open)
@@ -219,7 +223,7 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
         self._age_later.setSingleShot(False)
         self._age_later.start()
         # Once more when a file that was still arriving has had time to settle.
-        self._tidy_later = self._timer((SETTLE_SECONDS + 5) * 1000, self.tidy_managed)
+        self._tidy_later = self._timer((SETTLE_SECONDS + 5) * 1000, self._tidy_when_quiet)
         self._ask_app_later = self._timer(NEEDS_APP_MS, self._refresh_notices)
         self._ask_app_later.start()
         QGuiApplication.instance().applicationStateChanged.connect(self._on_app_state)
@@ -443,7 +447,9 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
     def _drive_is_there(self) -> bool:
         """Asked before anything that writes. When it is gone, the shell puts
         up its page about that."""
-        if not self.away and self.inventory_mgr.present():
+        # While downloads write to it, its absence is noticed soon enough: what
+        # changes the inventory asks for itself.
+        if not self.away and (self.is_writing or self.inventory_mgr.present()):
             return True
         self.check_drive.emit()
         return False
@@ -517,11 +523,13 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
             self.away = True
             self.interrupted = len(self.running_downloads()) > len(self.running_copies())
             self.listing.close()
+            self.files.close()
             self._tidy_later.stop()
             self._stop_all_verifying()
             return
         self.away = False
         self.listing.reopen()
+        self.files.reopen()
         self.inventory_mgr.load()
         for ck in self._reclaimed - set(self.active_tasks) - set(self._paused):
             # Could not be written down without it.
@@ -533,7 +541,7 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
     def let_go(self) -> List[threading.Event]:
         """Stop using the drive, so that it can be ejected. Each event is set
         once one thread is done with it; set_away(False) takes it back."""
-        quiet = [self.listing.close(), *self._stop_all_verifying(),
+        quiet = [self.listing.close(), self.files.close(), *self._stop_all_verifying(),
                  *(task.done for task in self._threads)]
         self.set_away(True)
         return quiet
@@ -555,6 +563,7 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
             timer.stop()
         self.checks.close()
         self.listing.close()
+        self.files.close()
         self.verifier.stop()
         for task in self._threads:
             task.stop()
@@ -595,10 +604,12 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
         """Look at the drive again, as also on coming back to the window."""
         if self._closed:
             return
-        with going_first(next(filter(None, self.active_tasks.values()), None)):
-            self._refresh()
-
-    def _refresh(self):
+        if self.is_writing and not self.away:
+            # Threads look, and the drive is sorted when the last is through.
+            self.look_for_news.emit()
+            self.listing.request(0)
+            self._refresh_leftovers()
+            return
         was_away = self.away
         self.check_drive.emit()
         if self.away or was_away:
@@ -609,7 +620,7 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
     def refresh_installed_list(self):
         """List the drive again, and bring the rows in line with it."""
         if not self.away:
-            self.listing.request()
+            self.listing.request(0 if self.is_writing else None)
         self._refresh_rows()
 
     def _refresh_rows(self, about: str = ""):
@@ -642,7 +653,8 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
         written = self._being_written()
         for ck, it in records.items():
             card = self.cards.get(ck)
-            look = card is None or about in ("", ck)
+            # While downloads write, _refresh_leftovers() has a thread look.
+            look = not self.is_writing and about in ("", ck)
             if card is None:
                 card = DistroCard(
                     item=it,
@@ -917,7 +929,7 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
     def _on_app_state(self, state):
         if state != Qt.ApplicationState.ApplicationActive:
             return
-        if any(self.active_tasks.values()) and not self.away:
+        if (self.is_writing or any(self.active_tasks.values())) and not self.away:
             # The drive is busy writing. It is sorted once there is something
             # on it to sort.
             self.look_for_news.emit()
@@ -926,6 +938,12 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
 
     def _adoption_name(self, image: UnmanagedImage) -> Optional[str]:
         return self._display_name(image) if self._adoptable_image(image) else None
+
+    def _tidy_when_quiet(self):
+        if self.is_writing:
+            self._tidy_later.start()
+        else:
+            self.tidy_managed()
 
     def tidy_managed(self) -> bool:
         """Adopt or move out whatever in Managed_ISOs VEIM does not manage,

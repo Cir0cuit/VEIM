@@ -1,4 +1,5 @@
 """What the catalog knows about the drive the library has open."""
+from dataclasses import replace
 import pytest
 
 pytest.importorskip("PySide6")
@@ -30,11 +31,16 @@ def test_a_copy_that_is_to_be_left_alone_is_not_offered(open_workspace, tmp_path
 
 
 def test_the_free_space_is_what_running_downloads_leave(installed, monkeypatch):
+    """As the last look at the drive had it: a row does not ask by itself."""
     import src.ui.transfers as transfers
-    asked_of = []
-    monkeypatch.setattr(transfers, "free_for_download", lambda folder: asked_of.append(folder) or 7)
-    assert installed.catalog.rows["fedora"].free_bytes() == 7
-    assert asked_of == [installed.drive_path]
+    monkeypatch.setattr(transfers, "free_for_download", lambda folder: pytest.fail("asked"))
+    monkeypatch.setattr(transfers, "reserved_bytes", lambda: 30)
+    installed.library.drive_info = replace(installed.library.drive_info, free_bytes=100)
+    row = installed.catalog.rows["fedora"]
+    assert row.free_bytes() == 70
+    assert not row.too_large(5 * 1024 ** 3)
+    installed.library.drive_info = replace(installed.library.drive_info, filesystem="FAT32")
+    assert row.too_large(5 * 1024 ** 3) and not row.too_large(3 * 1024 ** 3)
 
 
 def test_a_cancelled_download_leaves_no_error_in_the_catalog(installed):

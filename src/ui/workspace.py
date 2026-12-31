@@ -12,7 +12,6 @@ from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import QWidget, QHBoxLayout, QPushButton, QStackedWidget
 
 from src.core.definitions import registry
-from src.core.downloader import too_large_for
 from src.core.recipe_base import ARM64, X86_64
 from src.ui import questions
 from src.ui.components import EmptyState
@@ -60,8 +59,8 @@ class Workspace(QWidget):
             on_cancel=self._cancel,
             on_drive_lookup=self.library.copies_on_drive,
             on_adopt=self.library.adopt_copy,
-            free_bytes=self.library.free_bytes,
-            too_large=lambda size: bool(too_large_for(drive_path, size)),
+            free_bytes=self.library.free_as_seen,
+            too_large=self.library.is_too_large,
         )
         self.gone = self._build_gone_page()     # also while it is being ejected
 
@@ -117,6 +116,7 @@ class Workspace(QWidget):
         self._strangers = None
         self.library.tidied.connect(lambda: self._look_for_news(just_sorted=True))
         self.library.queue.finished.connect(self._on_round_over)
+        self.library.all_stopped.connect(self._on_round_over)
         self.library.look_for_news.connect(self._look_for_news)
         self._stalls = StallWatch(self)
 
@@ -268,9 +268,11 @@ class Workspace(QWidget):
         """refresh_drive() without waiting for the drive, while it is written to."""
         if self._ejecting or self._left:
             return
-        if any(self.library.active_tasks.values()):
+        if self.library.is_writing or any(self.library.active_tasks.values()):
             # No question for the drive, and nothing to press meanwhile.
-            self.sidebar.set_eject(self._can_eject and not self.library.away, True)
+            self.sidebar.set_eject(self._can_eject and not self.library.away,
+                                   bool(self.library.active_tasks))
+            self._stalls.run(True)
             self._watch.request(self.library.kept_files())
         else:
             self.refresh_drive()
@@ -283,13 +285,18 @@ class Workspace(QWidget):
         # Some of what is on the drive had to be left until now: an ISO of an
         # edition that was being downloaded, or one in a folder further down.
         self._strangers = None
-        self._look_for_news()
+        if not self.library.is_writing:     # else all_stopped follows
+            self._look_for_news()
 
     def _on_seen(self, seen: Seen):
         if self._ejecting or self._left:
             return
         self._show_drive(seen.connected, seen)
-        if seen.strangers is not None:
+        if seen.strangers is not None and self.library.is_writing and not seen.just_sorted:
+            # Listed already; sorted when the last download is through.
+            if seen.strangers != self._strangers:
+                self._strangers = None
+        elif seen.strangers is not None:
             changed = seen.strangers != self._strangers and not seen.just_sorted
             self._strangers = seen.strangers
             if changed:
@@ -314,8 +321,9 @@ class Workspace(QWidget):
         else:
             self.sidebar.lbl_drive.setFullText(self.drive_path)
             self._explain_gone()
-        busy = bool(self.library.active_tasks)
-        self.sidebar.set_eject(self._can_eject and connected, busy)
+        self._watch.info = self.library.drive_info if connected else None
+        self.sidebar.set_eject(self._can_eject and connected, bool(self.library.active_tasks))
+        busy = bool(self.library.active_tasks) or self.library.is_writing
         self._stalls.run(busy)
         interval = POLL_BUSY_MS if busy or not connected else POLL_IDLE_MS
         if self._poll.interval() != interval or not self._poll.isActive():

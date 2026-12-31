@@ -14,7 +14,8 @@ from PySide6.QtWidgets import QMessageBox
 
 from src.core.downloader import (
     DISCONNECTED, REPLACES, DownloadTask, describe_failure, free_for_download, going_first,
-    probe_size, reserve, too_large_for)
+    probe_size, reserve, reserved_bytes, too_large_for)
+from src.core.drive import FAT_FILESYSTEMS, FAT_MAX_FILE_BYTES
 from src.core import settings
 from src.core.definitions import registry
 from src.core.inventory import MANAGED_DIRNAME
@@ -68,6 +69,20 @@ class Transfers:
 
     # ------------------------------------------------- one window at a time
 
+    def free_as_seen(self) -> int:
+        """free_bytes() without asking the drive: as of the last look at it.
+        Good enough to say whether something fits. OSError when not known."""
+        info = self.drive_info
+        if info is None or self.away:
+            raise OSError("not known")
+        return info.free_bytes - reserved_bytes()
+
+    def is_too_large(self, size: int) -> bool:
+        """For one file on this drive, as FAT32 has it."""
+        info = self.drive_info
+        return (info is not None and info.filesystem.lower() in FAT_FILESYSTEMS
+                and size > FAT_MAX_FILE_BYTES)
+
     def _ask_in_turn(self, ask: Callable[[], None]):
         """Run `ask`, which opens a window nobody pressed a button for: now, or
         when the one that is open has been answered."""
@@ -116,6 +131,12 @@ class Transfers:
         queue.finished.connect(self._on_round_finished)
         queue.only_aside.connect(lambda: self._ask_in_turn(self._settle_aside))
         return queue
+
+    @property
+    def is_writing(self) -> bool:
+        """Whether a transfer is at work, also one that was called off and has
+        not stopped yet. The drive then takes its time to answer."""
+        return any(not task.done.is_set() for task in self._threads)
 
     def names_in_use(self) -> Set[str]:
         """The files downloads are writing, or have written just now."""
@@ -172,7 +193,8 @@ class Transfers:
             return
         if not self._drive_is_there():
             return
-        self.inventory_mgr.load()
+        if not self.is_writing:         # else it waits, and is read again to record it
+            self.inventory_mgr.load()
         if ck in self.cards and ck not in self.inventory_mgr.items:
             self._refresh_rows()        # its file is gone, and so is its row
         if self.inventory_mgr.unreadable:
@@ -613,7 +635,9 @@ class Transfers:
         target, task = self.download_targets.pop(ck, None), self.active_tasks.get(ck)
         self._failures[ck] = Failure(err_msg, target, task, is_copy=ck in self._incoming,
                                      replaces=self._replaces.get(ck))
-        told = self._failure_text(ck, self._find_leftovers())
+        # While others write, how much of it is kept is said once a thread has
+        # looked: _refresh_leftovers() below has one look.
+        told = self._failure_text(ck, [] if self.is_writing else self._find_leftovers())
         self._let_go_of(ck)
 
         dcard = self.download_cards.get(ck)
@@ -709,6 +733,8 @@ class Transfers:
             if not success:
                 self._refresh_leftovers()       # some of its files are gone only now
                 self._refresh_subtitle()
+                if not self._threads:
+                    self.all_stopped.emit()
                 return
             # The cancel came too late, so this is an update like any other -
             # and what a new attempt would only fetch again.
@@ -788,7 +814,7 @@ class Transfers:
             row.end_download(False)
         # Cancelled on purpose, after being told what that would leave.
         self._forget_reclaimed(ck)
-        self._refresh_rows()
+        self._refresh_rows(about=ck)
         self.queue.end(ck, download_queue.GONE)
 
     # ----------------------------------------------- the user's image_list

@@ -50,6 +50,7 @@ def test_the_regular_look_at_the_drive_is_not_waited_for(installed, qapp, slow_d
     monkeypatch.setattr(DriveDetector, "inspect_path", staticmethod(
         lambda path, info=installed.library.drive_info: SimpleNamespace(
             free_gb=3.0, total_gb=9.0, ventoy=info.ventoy, label="")))
+    installed._watch.info = None
     installed._look_at_drive()
     installed._look_at_drive()          # the timer, while the drive still says nothing
     assert not shown
@@ -186,6 +187,54 @@ def test_the_window_goes_first_but_not_for_ever(monkeypatch):
     assert 0.25 < waited[1] < 2, "a question that stays open holds nobody up"
 
 
+def test_a_flush_waits_while_the_window_stands_still():
+    turns, waits = downloader._DriveTurns(), [True]
+    turns.window_waits = lambda: waits[0]
+    flushed = threading.Event()
+
+    def flush():
+        with turns.flush(1):
+            flushed.set()
+    thread = threading.Thread(target=flush)
+    thread.start()
+    assert not flushed.wait(0.1)
+    waits[0] = False
+    assert flushed.wait(5)
+    thread.join(5)
+
+
+def test_the_window_stands_still_when_it_does_not_come_back(qapp):
+    watch = StallWatch()
+    assert not watch.is_waiting()
+    watch.run(True)
+    qapp.processEvents()
+    assert not watch.is_waiting()
+    time.sleep(0.15)
+    assert watch.is_waiting()
+    watch.run(False)
+    assert not watch.is_waiting()
+
+
+def test_a_cancelled_download_writes_nothing_out_any_more(tmp_path, monkeypatch):
+    task = downloader.DownloadTask("https://example.invalid/x.iso", str(tmp_path / "x.iso"))
+    task.is_cancelled = True
+    monkeypatch.setattr(downloader, "flush_to_drive", lambda f: pytest.fail("flushed"))
+    with open(tmp_path / "x.iso.part", "wb") as f, pytest.raises(downloader._Halted):
+        task._flush(f)
+
+
+def test_nobody_waits_for_the_drive_with_the_lock_in_hand(tmp_path, monkeypatch):
+    real = downloader._path_key
+
+    def path_key(path):
+        assert downloader._lock.acquire(timeout=1), "asked the drive while holding the lock"
+        downloader._lock.release()
+        return real(path)
+    monkeypatch.setattr(downloader, "_path_key", path_key)
+    downloader.discard_files(str(tmp_path / "x.iso"))
+    downloader.DownloadTask("https://example.invalid/x.iso", str(tmp_path / "x.iso")).cancel()
+
+
 def test_the_window_still_goes_first_after_a_long_flush(monkeypatch):
     monkeypatch.setattr(downloader, "GIVE_WAY_SECONDS", 0.4)
     turns, order = downloader._DriveTurns(), []
@@ -214,7 +263,7 @@ def test_the_window_still_goes_first_after_a_long_flush(monkeypatch):
 
 
 @pytest.mark.parametrize("size,seconds,expected", [
-    (16, 0.8, 20), (64, 0.1, 64), (16, 8, 8), (16, 0, 64)])
+    (8, 0.1, 24), (64, 0.1, 32), (16, 8, 4), (16, 0, 32)])
 def test_a_slow_drive_gets_smaller_portions(size, seconds, expected):
     mb = 1024 * 1024
     assert downloader._next_flush(size * mb, seconds) == pytest.approx(expected * mb, rel=0.01)
