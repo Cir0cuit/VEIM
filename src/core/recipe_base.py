@@ -42,11 +42,12 @@ class DownloadInfo:
     # Whether `url` is a .torrent file, for an image published in no other
     # way. Only for a VEIM that can("torrent").
     torrent: bool = False
-    # Whether `url` is a Windows .esd, of which VEIM makes the ISO. `sha256`
-    # or, where there is none, `sha1` is that of the .esd. Only for a VEIM that
-    # can("esd").
-    esd: bool = False
+    # Of the same file as `sha256`, for one that has no other. Read for an
+    # archive and an .esd.
     sha1: str = ""
+    # Whether `url` is a Windows .esd, of which VEIM makes the ISO. Only for a
+    # VEIM that can("esd").
+    esd: bool = False
     # For an image without a lasting address: returns one, or raises
     # ScrapeError with a reason that is shown as it is. Asking may be counted
     # against the user, so VEIM does it once, when a download begins, and

@@ -196,8 +196,9 @@ class UnpackingTask(DownloadTask):
     _infix = COPY_INFIX
     _disconnected = f"{downloader.DISCONNECTED} The download then starts over."
 
-    def __init__(self, *args, member: str = "", **kwargs):
+    def __init__(self, *args, member: str = "", sha1: str = "", **kwargs):
         super().__init__(*args, **kwargs)
+        self._sha1 = sha1.strip().lower()
         self._wanted = member
         self._got = 0                   # bytes of the archive, all attempts together
         self._written = 0
@@ -289,7 +290,7 @@ class UnpackingTask(DownloadTask):
             if member is None:
                 super()._receive()      # and _place() unpacks it
                 return
-        self._packed_hash = hashlib.sha256()
+        self._packed_hash, self._packed_sha1 = hashlib.sha256(), hashlib.sha1()
         self._image_hash = hashlib.sha256()
         self._crc = 0
         self._member = member
@@ -369,6 +370,8 @@ class UnpackingTask(DownloadTask):
         at = self._got
         self._meter.update(at + len(chunk))
         self._packed_hash.update(chunk)
+        if self._sha1:
+            self._packed_sha1.update(chunk)
         began = time.monotonic()
         if self._member:
             start, end = self._member.start, self._member.start + self._member.packed
@@ -416,6 +419,8 @@ class UnpackingTask(DownloadTask):
     def _check_result(self) -> None:
         if self._published and self._packed_hash.hexdigest() != self._published:
             raise ChecksumError(self._mismatch(self._published, self._packed_hash.hexdigest()))
+        if self._sha1 and self._packed_sha1.hexdigest() != self._sha1:
+            raise ChecksumError(self._mismatch(self._sha1, self._packed_sha1.hexdigest()))
         member = self._member
         if not self._unpacker.finished or not self._written or (
                 member and (self._written, self._crc) != (member.size, member.crc)):

@@ -74,7 +74,6 @@ ICON_URLS = {
 
     # Appliances and more tools
     "batocera": "https://raw.githubusercontent.com/homarr-labs/dashboard-icons/main/png/batocera-linux.png",
-    "lakka": "https://raw.githubusercontent.com/libretro/retroarch-assets/master/xmb/flatui/png/lakka.png",
     "libreelec": "https://raw.githubusercontent.com/homarr-labs/dashboard-icons/main/png/libreelec.png",
     "truenas": "https://raw.githubusercontent.com/homarr-labs/dashboard-icons/main/svg/truenas.svg",
     "openmediavault": "https://raw.githubusercontent.com/homarr-labs/dashboard-icons/main/svg/openmediavault.svg",
@@ -84,6 +83,8 @@ ICON_URLS = {
     "finnix": "https://avatars.githubusercontent.com/finnix?s=460",
     "opnsense": "https://raw.githubusercontent.com/homarr-labs/dashboard-icons/main/svg/opnsense.svg",
     "foxclone": "https://foxclone.org/images/mirrorfox_transp.png",
+    "chromeos_flex": "https://commons.wikimedia.org/wiki/Special:FilePath/Google_Chrome_icon_(February_2022).svg",
+    "steamos": "https://raw.githubusercontent.com/homarr-labs/dashboard-icons/main/png/steam.png",
     "freedos": "https://commons.wikimedia.org/wiki/Special:FilePath/FreeDOS_logo4_2010.svg",
     "uefi_shell": "https://commons.wikimedia.org/wiki/Special:FilePath/Uefi_logo.svg",
 
@@ -107,6 +108,7 @@ ICON_URLS = {
     "windows10": "https://commons.wikimedia.org/wiki/Special:FilePath/Windows_logo_-_2012.svg",
     "windows11_business": "https://commons.wikimedia.org/wiki/Special:FilePath/Windows_logo_-_2021.svg",
     "windows10_business": "https://commons.wikimedia.org/wiki/Special:FilePath/Windows_logo_-_2012.svg",
+    "windows_server": "https://commons.wikimedia.org/wiki/Special:FilePath/Windows_logo_-_2021.svg",
 
     # Enterprise / virtualisation / high security
     "rocky": "https://commons.wikimedia.org/wiki/Special:FilePath/Rocky_Linux_logo.svg",

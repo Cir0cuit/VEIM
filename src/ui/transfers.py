@@ -400,7 +400,7 @@ class Transfers:
                            sha256=info.sha256, archive=info.archive, about=about)
             task = (TorrentTask(**details) if info.torrent
                     else EsdTask(sha1=info.sha1, **details) if info.esd
-                    else UnpackingTask(member=info.member, **details) if info.archive
+                    else UnpackingTask(member=info.member, sha1=info.sha1, **details) if info.archive
                     else DownloadTask(**details))
             task._distro_meta = {**about, "filename": fname, "url": info.url,
                                  "sha256": info.sha256}

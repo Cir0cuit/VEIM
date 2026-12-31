@@ -15,7 +15,7 @@ USB drive, and keep every one of them up to date — all from one window.
 [![Latest release](https://img.shields.io/github/v/release/Cir0cuit/VEIM)](https://github.com/Cir0cuit/VEIM/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/Cir0cuit/VEIM/total)](https://github.com/Cir0cuit/VEIM/releases)
 
-[**Download**](https://github.com/Cir0cuit/VEIM/releases/latest) · 98 distributions and tools · 578 editions
+[**Download**](https://github.com/Cir0cuit/VEIM/releases/latest) · 100 distributions and tools · 582 editions
 
 Project page: https://cir0cuit.dev/veim
 
@@ -27,7 +27,7 @@ Project page: https://cir0cuit.dev/veim
 
 ## What VEIM does
 
-**Builds your drive.** Browse a catalog of 98 distributions and tools — 578
+**Builds your drive.** Browse a catalog of 100 distributions and tools — 582
 editions between them, 166 for ARM64 — and download any of them straight onto the drive. No
 download pages, no mirror lists, no copying files around afterwards.
 
@@ -123,7 +123,7 @@ That's the whole workflow. The rest of this page is detail.
 
 </div>
 
-98 distributions and tools, 578 editions, in eleven categories: Beginner
+100 distributions and tools, 582 editions, in eleven categories: Beginner
 Friendly, General Purpose, Rolling Release, Enthusiast, Gaming & Performance,
 Media & Retro Gaming, Security & Privacy, Server & Enterprise, Rescue &
 Diagnostics, Lightweight, and Windows.
@@ -157,17 +157,17 @@ Diagnostics, Lightweight, and Windows.
 
 | Category | Distributions |
 |---|---|
-| **Beginner Friendly** | AnduinOS, elementary OS, FydeOS, Linux Lite, Linux Mint, Pop!_OS, TUXEDO OS, Ubuntu, Ubuntu LTS, Zorin OS |
+| **Beginner Friendly** | AnduinOS, ChromeOS Flex, elementary OS, FydeOS, Linux Lite, Linux Mint, Pop!_OS, TUXEDO OS, Ubuntu, Ubuntu LTS, Zorin OS |
 | **General Purpose** | Debian, deepin, Fedora, Fedora Atomic Desktops, Fedora Labs, Fedora Spins, GhostBSD, KDE Neon, Mageia, MX Linux, openSUSE Leap, openSUSE Tumbleweed, Pardus, Solus, Ultramarine Linux, Vanilla OS |
 | **Rolling Release** | Arch Linux, Artix Linux, Artix Linux (dinit, runit, s6), EndeavourOS, Manjaro, Omarchy |
 | **Enthusiast** | Chimera Linux, Devuan, Gentoo, GNU Guix System, NixOS, Slackware, Void Linux |
-| **Gaming & Performance** | Bazzite, CachyOS, Garuda Linux, Nobara Project, PikaOS |
-| **Media & Retro Gaming** | Batocera.linux, Lakka, LibreELEC |
+| **Gaming & Performance** | Bazzite, CachyOS, Garuda Linux, Nobara Project, PikaOS, SteamOS Recovery |
+| **Media & Retro Gaming** | Batocera.linux, LibreELEC |
 | **Security & Privacy** | CAINE, HackerOS, Kali Linux, Parrot OS, PureOS, Qubes OS, Tails |
 | **Server & Enterprise** | AlmaLinux OS, CentOS Stream, FreeBSD, IPFire, openEuler, openmediavault, OPNsense, Oracle Linux, Proxmox, Rocky Linux, Talos Linux, TrueNAS, Univention Corporate Server, XCP-ng |
 | **Rescue & Diagnostics** | Clonezilla, Finnix, Foxclone, FreeDOS, GParted Live, Grml, Hiren's BootCD PE, hrmpf, MemTest86 (PassMark), Memtest86+, netboot.xyz, Rescuezilla, ShredOS, Super GRUB2 Disk, SystemRescue, UEFI Shell |
 | **Lightweight** | Alpine Linux, antiX, BunsenLabs Linux, MiniOS, Puppy Linux, Q4OS, Slax, SparkyLinux, SparkyLinux Rolling, Tiny Core Linux |
-| **Windows** | Windows 10, Windows 10 Enterprise, Windows 11, Windows 11 Enterprise |
+| **Windows** | Windows 10, Windows 10 Enterprise, Windows 11, Windows 11 Enterprise, Windows Server |
 
 <details>
 <summary>Every edition, by entry</summary>
@@ -175,6 +175,7 @@ Diagnostics, Lightweight, and Windows.
 **Beginner Friendly**
 
 - **AnduinOS** — LTS, Latest · also for ARM64
+- **ChromeOS Flex** — Stable
 - **elementary OS** — Standard 64-bit Edition · ARM64: Standard Edition
 - **FydeOS** — Intel Modern (6th - 14th Gen), AMD Graphics & APUs, Intel Slim (Celeron & Pentium), Surface Go, Surface Go 2, Surface Go 3, Surface Go 4, Surface Pro 4, Surface Pro 5, Surface Pro 6, Surface Pro 7, Surface Pro 7+, Surface Pro 8
 - **Linux Lite** — 64-bit (Xfce)
@@ -230,11 +231,11 @@ Diagnostics, Lightweight, and Windows.
 - **Garuda Linux** — Dr460nized (KDE), Dr460nized Gaming Edition, GNOME Edition, KDE Lite, Xfce Edition, Cinnamon Edition, Mokka (KDE), Hyprland Edition, Sway Edition, i3 Edition, COSMIC
 - **Nobara Project** — Desktop (KDE Plasma, Tessel or GNOME), Steam HTPC, Steam Handheld
 - **PikaOS** — Full (Zoolander or KDE Plasma), Minimal (text installer)
+- **SteamOS Recovery** — Steam Deck
 
 **Media & Retro Gaming**
 
 - **Batocera.linux** — x86-64
-- **Lakka** — Generic PC
 - **LibreELEC** — Generic PC
 
 **Security & Privacy**
@@ -302,6 +303,7 @@ Diagnostics, Lightweight, and Windows.
 - **Windows 10 Enterprise** — English (United States), English (International), Chinese (Simplified), Dutch, French, German, Italian, Japanese, Korean, Polish, Portuguese (Brazil), Russian, Spanish, Turkish, Ukrainian · also for ARM64
 - **Windows 11** — English (United States), English (International), Chinese (Simplified), Dutch, French, German, Italian, Japanese, Korean, Polish, Portuguese (Brazil), Russian, Spanish, Turkish, Ukrainian · also for ARM64
 - **Windows 11 Enterprise** — English (United States), English (International), Chinese (Simplified), Dutch, French, German, Italian, Japanese, Korean, Polish, Portuguese (Brazil), Russian, Spanish, Turkish, Ukrainian · also for ARM64
+- **Windows Server** — 2025, 2022, 2019
 
 </details>
 
@@ -527,10 +529,19 @@ release.
 | **Windows 11**, **Windows 10** | Home, Pro, Education |
 | **Windows 11 Enterprise**, **Windows 10 Enterprise** | Enterprise, Education, Pro, for volume licences |
 
+| **Windows Server** | Standard and Datacenter, with or without a desktop |
+
 Setup asks which edition to install. Activating it takes a licence for it, as
 always.
 
-VEIM makes the ISO out of the files that Microsoft's own Media Creation Tool
+Windows Server is Microsoft's evaluation image, which runs for 180 days. A licence
+turns an installed one into the full version:
+`DISM /online /Set-Edition:ServerStandard /ProductKey:<key> /AcceptEula`, or
+`ServerDatacenter`.
+[Microsoft's guide](https://learn.microsoft.com/windows-server/get-started/upgrade-conversion-options)
+has the conditions.
+
+For Windows 11 and 10, VEIM makes the ISO out of the files that Microsoft's own Media Creation Tool
 downloads, and checks them against Microsoft's checksum. Those for Windows 11 are
 renewed every month with that month's updates, and then VEIM offers an update.
 

@@ -143,6 +143,14 @@ def test_the_image_in_a_zip(server, tmp_path, method, streamed):
     assert left(tmp_path) == ["disk-1.0.img"]
 
 
+def test_a_sha1_is_checked_where_there_is_no_other(server, tmp_path):
+    server.body = _zip({"disk.img": IMAGE})
+    assert run(server, tmp_path, "zip", sha1=hashlib.sha1(server.body).hexdigest())[1]
+    task, ok, said = run(server, tmp_path, "zip", sha1="0" * 40, name="other.img")
+    assert not ok and "checksum" in said
+    assert left(tmp_path) == ["disk-1.0.img"]
+
+
 def test_one_of_several_in_a_zip_is_named(server, tmp_path):
     server.body = _zip({"boot.img": b"small", "live.bin": IMAGE})
     assert run(server, tmp_path, "zip", member=r"live\.bin")[1]
