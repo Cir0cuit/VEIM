@@ -92,6 +92,11 @@ REPAIR_TRIES = 6
 REPAIR_AT_MOST = 32
 # The first one comes sooner: it shows how fast the drive is.
 FIRST_FLUSH_BYTES = 16 * 1024 * 1024
+# The others are as large as the drive writes in about this time, up to
+# FLUSH_EVERY_BYTES: until it is through with one, it answers nobody.
+FLUSH_SECONDS = 1.0
+# How long a flush holds back for somebody who only has a word for the drive.
+GIVE_WAY_SECONDS = 3.0
 
 # How long a file another program holds open is waited for.
 IN_USE_PATIENCE_SECONDS = 10
@@ -116,6 +121,64 @@ _reservations: Dict["DownloadTask", int] = {}
 # The task writing each image. A second writer on one .part interleaves two
 # downloads into it, so there is only ever one, whichever view started it.
 _writing: Dict[str, "DownloadTask"] = {}
+
+
+class _DriveTurns:
+    """Whose turn it is to have a drive write out what it was given. Several at
+    once take as long as one after the other, and leave no gap for the window,
+    which has the inventory to write."""
+
+    def __init__(self):
+        self._turns: Dict[Optional[int], threading.Lock] = {}
+        # Who goes first, each with the time until which a flush waits for it:
+        # set by the first flush that could begin.
+        self._first: Dict[Optional[int], List[List[float]]] = {}
+        self._changed = threading.Condition()
+
+    @contextlib.contextmanager
+    def flush(self, device: Optional[int]):
+        with self._changed:
+            turn = self._turns.setdefault(device, threading.Lock())
+        with turn:
+            with self._changed:
+                # Not for ever: a question may have come up in between.
+                while True:
+                    now = time.monotonic()
+                    for until in (waiting := self._first.get(device, [])):
+                        until.extend([] if until else [now + GIVE_WAY_SECONDS])
+                    left = max((until[0] for until in waiting), default=now) - now
+                    if left <= 0:
+                        break
+                    self._changed.wait(left)
+            yield
+
+    @contextlib.contextmanager
+    def first(self, device: Optional[int]):
+        """No flush begins while this lasts. One under way goes on."""
+        until: List[float] = []
+        with self._changed:
+            self._first.setdefault(device, []).append(until)
+        try:
+            yield
+        finally:
+            with self._changed:
+                self._first[device] = [u for u in self._first[device] if u is not until]
+                self._changed.notify_all()
+
+
+_turns = _DriveTurns()
+
+
+def going_first(task: Optional["DownloadTask"]):
+    """For the UI thread: a block of small reads and writes to the drive `task`
+    writes to, between two flushes of the downloads."""
+    return _turns.first(task.device) if task is not None else contextlib.nullcontext()
+
+
+def _next_flush(size: int, seconds: float) -> int:
+    """After how many bytes to flush again, when `size` took `seconds`."""
+    fits = int(size * FLUSH_SECONDS / seconds) if seconds > 0 else FLUSH_EVERY_BYTES
+    return min(max(fits, FIRST_FLUSH_BYTES // 2), FLUSH_EVERY_BYTES)
 
 
 def _device(folder: str) -> Optional[int]:
@@ -567,17 +630,23 @@ def extract_iso_from_zip(zip_path: str, dest_path: str,
     written = unflushed = 0
     with _open(zip_path, "rb") as packed, zipfile.ZipFile(packed) as archive:
         with archive.open(choose(archive)) as src, _open(dest_path, "wb") as out:
+            device, flush_at = _device(os.path.dirname(dest_path)), FIRST_FLUSH_BYTES
+
+            def flush() -> float:
+                with _turns.flush(device):
+                    began = time.monotonic()
+                    flush_to_drive(out)
+                    return time.monotonic() - began
             for block in iter(lambda: src.read(BLOCK_BYTES), b""):
                 out.write(block)
                 digest.update(block)
                 written += len(block)
                 unflushed += len(block)
-                if unflushed >= FLUSH_EVERY_BYTES:
-                    flush_to_drive(out)
-                    unflushed = 0
+                if unflushed >= flush_at:
+                    flush_at, unflushed = _next_flush(unflushed, flush()), 0
                 if on_block:
                     on_block(written)
-            flush_to_drive(out)
+            flush()
     return digest.hexdigest()
 
 
@@ -1542,9 +1611,9 @@ class DownloadTask:
                         unflushed += len(chunk)
                         if unflushed >= flush_at:
                             began = time.monotonic()
-                            self._flush(f)
+                            took = self._flush(f)
                             self._meter.flushed(time.monotonic() - began, unflushed)
-                            unflushed, flush_at = 0, FLUSH_EVERY_BYTES
+                            unflushed, flush_at = 0, _next_flush(unflushed, took)
                         self._measure(unflushed)
             except (_Halted, requests.exceptions.RequestException):
                 if not self.is_cancelled:
@@ -1573,11 +1642,16 @@ class DownloadTask:
             with contextlib.suppress(OSError):
                 opened[-1].close()
 
-    def _flush(self, f) -> None:
-        with self._on_drive():
-            flush_to_drive(f)
-            size = f.tell()
-        self._save_meta(size)
+    def _flush(self, f) -> float:
+        """Returns how long the drive took, without the wait for its turn."""
+        with _turns.flush(self.device):
+            began = time.monotonic()
+            with self._on_drive():
+                flush_to_drive(f)
+                size = f.tell()
+            took = time.monotonic() - began
+            self._save_meta(size)
+        return took
 
     def _measure(self, unflushed: int) -> None:
         if time.monotonic() - self._last_report < PROGRESS_INTERVAL_SECONDS:

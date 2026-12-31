@@ -390,10 +390,10 @@ class UnpackingTask(DownloadTask):
         self._got = self.downloaded_bytes = at + len(chunk)
         if self._unflushed >= self._flush_at:
             began = time.monotonic()
-            self._flush(self._out)
+            took = self._flush(self._out)
             self._meter.flushed(time.monotonic() - began, max(self._got - self._flushed_at, 1))
+            self._flush_at = downloader._next_flush(self._unflushed, took)
             self._flushed_at, self._unflushed = self._got, 0
-            self._flush_at = downloader.FLUSH_EVERY_BYTES
         self._measure(0)
 
     _flushed_at = 0

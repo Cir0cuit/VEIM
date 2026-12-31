@@ -20,7 +20,7 @@ from src.core.inventory import (
 from src.core.drive import DriveDetector, DriveInfo
 from src.core.definitions import registry
 from src.core.recipe_base import DistroRecipe, is_older
-from src.core.downloader import DownloadTask, reserved_bytes
+from src.core.downloader import DownloadTask, going_first, reserved_bytes
 from src.ui import questions
 from src.ui.arranging import Arranging, SortButton
 from src.ui.components import (
@@ -85,6 +85,8 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
     drive_changed = Signal()          # ask the shell to re-read drive stats
     browse_catalog = Signal()         # ask the shell to switch to the catalog
     check_drive = Signal()            # ask the shell whether the drive is still there
+    tidied = Signal()                 # Managed_ISOs has been sorted just now
+    look_for_news = Signal()          # the same, and refresh() if there is something new
 
     # Download lifecycle, addressed by (distro key, flavor id) rather than
     # the inventory's composite key, so any view can follow a transfer
@@ -464,7 +466,10 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
 
     def drive_stats(self):
         """(free_gb, total_gb) for the sidebar, or (0, 0) if unavailable."""
-        info = DriveDetector.inspect_path(self.drive_path)
+        return self.take_drive_info(DriveDetector.inspect_path(self.drive_path))
+
+    def take_drive_info(self, info):
+        """drive_stats() by somebody who has looked already."""
         if info:
             before, self.drive_info = self.drive_info, info
             if before is None or before.ventoy != info.ventoy:
@@ -485,14 +490,22 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
         """What the transfers in flight have still to write to this drive, in GB."""
         return reserved_bytes(folder=self.drive_path) / (1024 ** 3)
 
-    def written_gb(self) -> float:
+    def kept_files(self) -> List[str]:
+        """The partial files written_gb() has to know the size of."""
+        return list(self._spoken_for())
+
+    def written_gb(self, measured: Optional[Dict[str, int]] = None) -> float:
         """What downloads have written that is no ISO yet, in GB: the running
-        ones, and those that wait to be gone on with."""
+        ones, and those that wait to be gone on with. `measured` are the sizes
+        of kept_files(), when somebody has looked already."""
         sizes = {row.leftover.partial.path: row.leftover.partial.size_bytes
                  for row in self.leftovers.rows.values()}
-        for path in self._spoken_for():
-            with contextlib.suppress(OSError):
-                sizes[path] = os.path.getsize(path)
+        if measured is not None:
+            sizes.update(measured)
+        else:
+            for path in self._spoken_for():
+                with contextlib.suppress(OSError):
+                    sizes[path] = os.path.getsize(path)
         sizes.update((t.part_path, t.downloaded_bytes) for t in self.active_tasks.values() if t)
         return sum(sizes.values()) / (1024 ** 3)
 
@@ -582,6 +595,10 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
         """Look at the drive again, as also on coming back to the window."""
         if self._closed:
             return
+        with going_first(next(filter(None, self.active_tasks.values()), None)):
+            self._refresh()
+
+    def _refresh(self):
         was_away = self.away
         self.check_drive.emit()
         if self.away or was_away:
@@ -898,7 +915,13 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
     # ------------------------------------------------------- Managed_ISOs
 
     def _on_app_state(self, state):
-        if state == Qt.ApplicationState.ApplicationActive:
+        if state != Qt.ApplicationState.ApplicationActive:
+            return
+        if any(self.active_tasks.values()) and not self.away:
+            # The drive is busy writing. It is sorted once there is something
+            # on it to sort.
+            self.look_for_news.emit()
+        else:
             self.refresh()
 
     def _adoption_name(self, image: UnmanagedImage) -> Optional[str]:
@@ -940,6 +963,7 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
             return changed
         finally:
             self._tidying = False
+            self.tidied.emit()
 
     def _report_tidy(self, done: List[Tidied]):
         questions.report_tidy(self, done)

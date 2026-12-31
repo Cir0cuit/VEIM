@@ -6,6 +6,7 @@ installed on the system. Where it is not, VEIM lists nothing that needs it.
 """
 import ctypes
 import ctypes.util
+import functools
 import importlib.util
 import os
 import sys
@@ -92,7 +93,14 @@ def available() -> bool:
 def can_make_iso() -> bool:
     """Whether src/core/windows_image.py has all it needs. Here because the
     definitions ask, whose own tests have no Qt."""
-    return importlib.util.find_spec("pycdlib") is not None and available()
+    return _has_pycdlib() and available()
+
+
+@functools.lru_cache(maxsize=None)
+def _has_pycdlib() -> bool:
+    # Asked for every edition of Windows, each time the catalog is brought up
+    # to date, and each time it was looked for on the disk.
+    return importlib.util.find_spec("pycdlib") is not None
 
 
 class Wim:

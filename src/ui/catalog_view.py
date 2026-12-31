@@ -393,8 +393,11 @@ class CatalogRow(Row):
     def set_installed_flavors(self, flavors: set, on_drive: Optional[Dict[str, str]] = None):
         """What the drive holds: editions VEIM manages, and `on_drive`, the
         paths of copies it does not."""
-        self._installed = flavors
-        self._on_drive = on_drive or {}
+        on_drive = on_drive or {}
+        if (flavors == self._installed and on_drive == self._on_drive
+                and self.lookup.get(self.recipe.key, self.current_flavor()) is None):
+            return              # most rows, each time a download ends
+        self._installed, self._on_drive = flavors, on_drive
         if self.combo is not None:
             self.combo.set_installed(flavors)
         self._sync_state()

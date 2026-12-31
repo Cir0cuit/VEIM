@@ -1,4 +1,5 @@
 """The drive unplugged while it is open, and plugged in again."""
+import time
 import pytest
 
 pytest.importorskip("PySide6")
@@ -54,11 +55,14 @@ def test_a_drive_that_is_gone_is_not_shown_as_empty(installed, plug):
 
 
 @pytest.mark.parametrize("downloading", [True, False])
-def test_what_has_to_be_started_again_is_said(installed, plug, downloading):
+def test_what_has_to_be_started_again_is_said(installed, qapp, plug, downloading):
     if downloading:
         run_update(installed)
     plug.out()
     installed._poll.timeout.emit()
+    until = time.monotonic() + 5
+    while not installed.library.away and time.monotonic() < until:
+        qapp.processEvents()        # with a download running, a thread looks
     assert ("Try Again" in installed.gone_panel.body.text()) is downloading
     plug.back()
 

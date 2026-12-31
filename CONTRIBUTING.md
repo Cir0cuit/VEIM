@@ -123,6 +123,8 @@ src/
     ├── arranging.py       sorting, filtering, finding a row
     ├── download_queue.py  whose turn it is, and overall progress
     ├── workers.py         threads that report to a view that may be gone
+    ├── drive_watch.py     looking at the drive while downloads write to it
+    ├── stall_watch.py     what held the window up, for the log
     ├── distro_card.py, downloading_card.py, unmanaged_row.py    the rows
     ├── catalog_view.py    browsable catalog
     ├── components.py      shared widgets: rows, chips, drive map, flow layout, combo box

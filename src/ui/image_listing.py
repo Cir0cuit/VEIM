@@ -27,6 +27,7 @@ class _Scan:
         self.done = threading.Event()
         self.stop = threading.Event()       # the drive is to be let go
         self.images: Optional[List[UnmanagedImage]] = None      # None when it failed
+        self.present = False                # whether the drive was still there after it
 
 
 class ImageListing(QObject):
@@ -87,6 +88,8 @@ class ImageListing(QObject):
                 scan.images = walk()
             except Exception as e:
                 log.exception(f"Could not list the images on the drive: {e}")
+            # Asked here: a drive that is written to takes its time to answer.
+            scan.present = self._inventory.present()
             scan.done.set()
             self._ended.emit(scan)
 
@@ -98,7 +101,7 @@ class ImageListing(QObject):
     def _accept(self, scan: _Scan) -> bool:
         self._scan = None
         # With the drive pulled out meanwhile, nothing found means nothing.
-        if not self._inventory.present():
+        if not scan.present:
             return False
         self.known = True
         if scan.images is not None:

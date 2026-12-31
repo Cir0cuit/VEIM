@@ -5,7 +5,7 @@ Browsing 34 distributions is a primary activity rather than an interruption, so
 it is now a page you navigate to and back from without losing your place.
 """
 import os
-from typing import Callable, List
+from typing import Callable, List, Optional
 
 from PySide6.QtCore import QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
@@ -20,8 +20,10 @@ from src.ui.sidebar import Sidebar
 from src.ui.dashboard import DashboardView
 from src.ui.catalog_view import CatalogView
 from src.ui.drive_eject import Ejector
+from src.ui.drive_watch import DriveWatch, Seen
 from src.ui.editions import for_arch
 from src.ui.drop_target import DropPage, files_in, take_as_copy
+from src.ui.stall_watch import StallWatch
 from src.ui.window_progress import WindowProgress
 
 # How often the sidebar re-reads the drive. A download takes space by the
@@ -99,14 +101,24 @@ class Workspace(QWidget):
 
         # ...and to the sidebar, whose free-space figure they are changing.
         self.library.download_started.connect(self._on_started)
-        self.library.download_ended.connect(lambda *_: self.refresh_drive())
+        self.library.download_ended.connect(lambda *_: self._look_at_drive())
         # ...and to whoever is looking elsewhere.
         self.library.queue.progressed.connect(self._show_progress)
         self._window_progress = WindowProgress(self, self.library.queue)
         self.library.verifier.busy_changed.connect(self._window_progress.set_reading)
         self.sidebar.options.parallel_changed.connect(self.library.queue.advance)
         self._poll = QTimer(self)
-        self._poll.timeout.connect(self.refresh_drive)
+        self._poll.timeout.connect(self._look_at_drive)
+        # Not a child: its threads can outlive this view.
+        self._watch = DriveWatch(self.library.inventory_mgr)
+        self._watch.seen.connect(self._on_seen)
+        # What DriveWatch found when the drive was last sorted; None when it has
+        # to be sorted again whatever there is.
+        self._strangers = None
+        self.library.tidied.connect(lambda: self._look_for_news(just_sorted=True))
+        self.library.queue.finished.connect(self._on_round_over)
+        self.library.look_for_news.connect(self._look_for_news)
+        self._stalls = StallWatch(self)
 
         self._left = False          # for another drive, or for good
         self._ejecting = False
@@ -242,14 +254,48 @@ class Workspace(QWidget):
     # -- the drive ---------------------------------------------------------
 
     def _sync_drive(self):
-        self.refresh_drive()
+        self._look_at_drive()
         self.catalog.refresh_installed()
 
     def refresh_drive(self):
         """Re-read the drive for the sidebar, and pick the next time to."""
         if self._ejecting or self._left:
             return
-        connected = self.library.inventory_mgr.present()
+        self._watch.forget()
+        self._show_drive(self.library.inventory_mgr.present())
+
+    def _look_at_drive(self):
+        """refresh_drive() without waiting for the drive, while it is written to."""
+        if self._ejecting or self._left:
+            return
+        if any(self.library.active_tasks.values()):
+            # No question for the drive, and nothing to press meanwhile.
+            self.sidebar.set_eject(self._can_eject and not self.library.away, True)
+            self._watch.request(self.library.kept_files())
+        else:
+            self.refresh_drive()
+
+    def _look_for_news(self, just_sorted: bool = False):
+        if not self._ejecting and not self._left:
+            self._watch.request(self.library.kept_files(), self.library.names_in_use(), just_sorted)
+
+    def _on_round_over(self, *_):
+        # Some of what is on the drive had to be left until now: an ISO of an
+        # edition that was being downloaded, or one in a folder further down.
+        self._strangers = None
+        self._look_for_news()
+
+    def _on_seen(self, seen: Seen):
+        if self._ejecting or self._left:
+            return
+        self._show_drive(seen.connected, seen)
+        if seen.strangers is not None:
+            changed = seen.strangers != self._strangers and not seen.just_sorted
+            self._strangers = seen.strangers
+            if changed:
+                self.library.refresh()
+
+    def _show_drive(self, connected: bool, seen: Optional[Seen] = None):
         if connected == self.library.away:
             # First, so that nothing is done to it, or asked about it, before
             # the page says how things are.
@@ -259,23 +305,25 @@ class Workspace(QWidget):
                 self._ejector.look()    # no answer to be had while it was away
         self.sidebar.set_connected(connected)
         if connected:
-            free_gb, total_gb = self.library.drive_stats()
-            reserved_gb = self.library.reserved_gb()
+            free_gb, total_gb = (self.library.take_drive_info(seen.info) if seen
+                                 else self.library.drive_stats())
+            reserved_gb = seen.reserved_bytes / 1024 ** 3 if seen else self.library.reserved_gb()
             self.sidebar.set_drive(self.drive_path, free_gb, total_gb, reserved_gb)
             self.library.drive_map.set_drive(total_gb, free_gb, reserved_gb,
-                                             self.library.written_gb())
+                                             self.library.written_gb(seen.sizes if seen else None))
         else:
             self.sidebar.lbl_drive.setFullText(self.drive_path)
             self._explain_gone()
         busy = bool(self.library.active_tasks)
         self.sidebar.set_eject(self._can_eject and connected, busy)
+        self._stalls.run(busy)
         interval = POLL_BUSY_MS if busy or not connected else POLL_IDLE_MS
         if self._poll.interval() != interval or not self._poll.isActive():
             self._poll.start(interval)
 
     def _on_started(self, *_):
         if not self.library.is_queueing:        # or it is looked at after the last
-            self.refresh_drive()
+            self._look_at_drive()
 
     def _show_progress(self):
         if not self.library.away:
@@ -307,6 +355,8 @@ class Workspace(QWidget):
             return False
         self._left = True
         self._poll.stop()
+        self._watch.close()
+        self._stalls.run(False)
         self.library.shutdown()
         return True
 
@@ -338,7 +388,7 @@ class Workspace(QWidget):
             "Leave it plugged in until VEIM says so.")
         self._show_page()
         self.sidebar.set_ejecting(True)
-        self._ejector.start(quiet)
+        self._ejector.start([*quiet, self._watch.close()])
 
     def _on_ejected(self, problem: str):
         self._ejecting = False
@@ -351,4 +401,5 @@ class Workspace(QWidget):
             self._on_change_drive(problem or f"You can unplug {name} now.")
             return
         self.sidebar.set_ejecting(False, problem)
+        self._watch.reopen()
         self.refresh_drive()

@@ -119,6 +119,7 @@ class TorrentTask(DownloadTask):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._torrent = None            # its metadata, once fetched
+        self._flush_at = downloader.FIRST_FLUSH_BYTES
         self._trackers: List[str] = []
         self._peer_id = b"-LT2000-" + os.urandom(12)
 
@@ -352,7 +353,7 @@ class TorrentTask(DownloadTask):
             if status.is_seeding:
                 done = total
                 break
-            if done - flushed >= downloader.FLUSH_EVERY_BYTES:
+            if done - flushed >= self._flush_at:
                 self._flush_and_pace(handle, done - flushed)
                 flushed = done
             if now >= ask_at:
@@ -394,10 +395,13 @@ class TorrentTask(DownloadTask):
         """Write out what arrived, and let no more arrive than the drive takes:
         otherwise the rest of the image piles up in memory."""
         before, began = handle.status().total_done, time.monotonic()
-        with self._on_drive():
-            self._flush_part()
+        with downloader._turns.flush(self.device):
+            alone = time.monotonic()
+            with self._on_drive():
+                self._flush_part()
+            self._flush_at = downloader._next_flush(size, time.monotonic() - alone)
+            self._save_meta(before)
         seconds = time.monotonic() - began
-        self._save_meta(before)
         arrived = handle.status().total_done - before
         slower = seconds > 1 and arrived > size
         handle.set_download_limit(max(int(size / seconds), 1024 * 1024) if slower else 0)

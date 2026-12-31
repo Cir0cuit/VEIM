@@ -1,10 +1,11 @@
+import contextlib
 import json
 import os
 import re
 import stat
 import time
 from dataclasses import asdict, dataclass, replace
-from typing import Callable, Dict, List, Optional, Any, Set, Tuple
+from typing import Callable, Dict, FrozenSet, List, Optional, Any, Set, Tuple
 from src.core import definitions
 from src.core.cautions import caution_for
 from src.core.definitions import identify
@@ -391,6 +392,34 @@ class InventoryManager:
         if self._volume is None:
             self._volume = now          # not there on opening: this is the first look at it
         return self._volume is not None and self._volume.is_still(now)
+
+    def strangers(self, known: FrozenSet[str], busy: FrozenSet[str]) -> FrozenSet[tuple]:
+        """What tidy_managed() would have to look at: files that are neither
+        `known` nor `busy`, and known ones that are gone. The same answer twice
+        means that nothing has changed. For any thread: it goes by what it is
+        given, in lower case, and by the drive."""
+        found, there = set(), set()
+        for folder in (self.managed_dir, self.ventoy_root):
+            try:
+                with os.scandir(folder) as listing:
+                    entries = list(listing)
+            except OSError:
+                continue
+            for entry in entries:
+                name = entry.name.lower()
+                if folder == self.managed_dir:
+                    there.add(name)
+                    if name in known or name in busy or name == INVENTORY_FILENAME.lower():
+                        continue
+                if name.endswith((".part", ".tmp")):
+                    continue
+                size = changed = 0
+                with contextlib.suppress(OSError):
+                    if entry.is_file():
+                        st = entry.stat()
+                        size, changed = st.st_size, st.st_mtime
+                found.add((folder, name, size, changed))
+        return frozenset(found) | {("gone", name) for name in known - there}
 
     def _composite_key(self, key: str, flavor_id: str) -> str:
         return f"{key}::{flavor_id}" if flavor_id else key

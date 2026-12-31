@@ -1,0 +1,235 @@
+"""The window does not wait for a drive that is busy writing."""
+import os
+import threading
+import time
+from types import SimpleNamespace
+
+import pytest
+
+pytest.importorskip("PySide6")
+
+from PySide6.QtCore import Qt
+
+from src.core import downloader
+from src.core.drive import DriveDetector
+from src.core.inventory import InventoryManager
+from src.ui.stall_watch import StallWatch
+from tests.open_drive import (  # noqa: F401 - fixtures
+    ARCH, ARCH_ISO, asked, installed, land, new_task, open_workspace, press_update, run_update, told)
+
+
+def _until(qapp, condition, seconds=5):
+    end = time.monotonic() + seconds
+    while not condition():
+        assert time.monotonic() < end, "it never happened"
+        qapp.processEvents()
+        time.sleep(0.005)
+
+
+@pytest.fixture
+def slow_drive(monkeypatch):
+    """A drive that says nothing until `answer` is set."""
+    answer, asked_on = threading.Event(), []
+    real = InventoryManager.present
+
+    def present(self):
+        asked_on.append(threading.current_thread())
+        if threading.current_thread() is not threading.main_thread():
+            answer.wait(10)
+        return real(self)
+    monkeypatch.setattr(InventoryManager, "present", present)
+    yield SimpleNamespace(answer=answer, asked_on=asked_on)
+    answer.set()
+
+
+def test_the_regular_look_at_the_drive_is_not_waited_for(installed, qapp, slow_drive, monkeypatch):
+    run_update(installed)
+    slow_drive.asked_on.clear()
+    shown = []
+    monkeypatch.setattr(installed.sidebar, "set_drive", lambda *a: shown.append(a))
+    monkeypatch.setattr(DriveDetector, "inspect_path", staticmethod(
+        lambda path, info=installed.library.drive_info: SimpleNamespace(
+            free_gb=3.0, total_gb=9.0, ventoy=info.ventoy, label="")))
+    installed._look_at_drive()
+    installed._look_at_drive()          # the timer, while the drive still says nothing
+    assert not shown
+    slow_drive.answer.set()
+    _until(qapp, lambda: shown)
+    assert shown[0][1:3] == (3.0, 9.0) and len(shown) == 1
+    assert threading.main_thread() not in slow_drive.asked_on
+
+
+def test_a_drive_pulled_out_while_downloading_is_noticed(installed, qapp, monkeypatch):
+    run_update(installed)
+    monkeypatch.setattr(InventoryManager, "present", lambda self: False)
+    installed._look_at_drive()
+    _until(qapp, lambda: installed.library.away)
+
+
+def test_an_answer_from_before_does_not_undo_a_later_one(installed, qapp, slow_drive):
+    run_update(installed)
+    seen = []
+    installed._watch.seen.connect(seen.append)
+    installed._look_at_drive()
+    installed.refresh_drive()
+    slow_drive.answer.set()
+    _until(qapp, lambda: installed._watch._asked is None)
+    assert not seen
+
+
+def test_coming_back_sorts_the_drive_only_when_something_is_new(installed, qapp, monkeypatch, tmp_path):
+    library = installed.library
+    _until(qapp, lambda: installed._watch._asked is None and installed._strangers is not None)
+    run_update(installed)
+    sorted_ = []
+    monkeypatch.setattr(library, "refresh", lambda: sorted_.append(1))
+
+    def come_back():
+        library._on_app_state(Qt.ApplicationState.ApplicationActive)
+        _until(qapp, lambda: installed._watch._asked is None)
+        return len(sorted_)
+    assert come_back() == 0, "sorted on opening it"
+    (tmp_path / "Managed_ISOs" / "holiday.iso").write_bytes(b"x" * 100)
+    assert come_back() == 1
+    assert come_back() == 1
+    (tmp_path / "photo.iso.copy.part").write_bytes(b"x")
+    assert come_back() == 1, "a file on its way to the drive root"
+    os.remove(tmp_path / "Managed_ISOs" / ARCH_ISO)
+    assert come_back() == 2
+    (tmp_path / "Managed_ISOs" / "x.iso.part").write_bytes(b"x")
+    assert come_back() == 2, "what a download leaves is no news"
+
+
+def test_a_new_file_is_seen_though_somebody_looks_at_the_drive_meanwhile(
+        installed, qapp, slow_drive, monkeypatch, tmp_path):
+    _until(qapp, lambda: slow_drive.answer.set() or installed._watch._asked is None)
+    slow_drive.answer.clear()
+    run_update(installed)
+    sorted_ = []
+    monkeypatch.setattr(installed.library, "refresh", lambda: sorted_.append(1))
+    (tmp_path / "Managed_ISOs" / "holiday.iso").write_bytes(b"x" * 100)
+    installed.library._on_app_state(Qt.ApplicationState.ApplicationActive)
+    installed.refresh_drive()
+    slow_drive.answer.set()
+    _until(qapp, lambda: sorted_)
+
+
+def test_the_drive_is_sorted_once_when_the_last_download_is_over(installed, qapp, monkeypatch):
+    _until(qapp, lambda: installed._watch._asked is None)
+    sorted_ = []
+    monkeypatch.setattr(installed.library, "refresh", lambda: sorted_.append(1))
+    installed.library.queue.finished.emit(1, 0)
+    _until(qapp, lambda: sorted_)
+    assert sorted_ == [1]
+
+
+def test_an_entry_that_cannot_be_read_hides_no_other(tmp_path):
+    manager = InventoryManager(str(tmp_path))
+    (tmp_path / "a.iso").write_bytes(b"x")
+    try:
+        os.symlink(tmp_path / "gone", tmp_path / "0-dangling")
+    except OSError:
+        pytest.skip("no symlinks here")
+    before = manager.strangers(frozenset(), frozenset())
+    (tmp_path / "z.iso").write_bytes(b"x")
+    assert manager.strangers(frozenset(), frozenset()) != before
+
+
+def test_nothing_looks_at_a_drive_that_is_left(installed, qapp, slow_drive):
+    installed._look_for_news()
+    idle = installed._watch.close()
+    assert not idle.is_set()
+    installed._look_for_news()
+    slow_drive.answer.set()
+    assert idle.wait(5)
+    _until(qapp, lambda: installed._watch._asked is None)
+    assert installed._watch._again is None
+
+
+def test_without_downloads_the_drive_is_sorted_at_once(installed, monkeypatch):
+    sorted_ = []
+    monkeypatch.setattr(installed.library, "refresh", lambda: sorted_.append(1))
+    installed.library._on_app_state(Qt.ApplicationState.ApplicationActive)
+    assert sorted_ == [1]
+
+
+def test_downloads_take_turns_at_writing_out():
+    turns, at_once, most = downloader._DriveTurns(), [0], [0]
+
+    def flush(device):
+        with turns.flush(device):
+            at_once[0] += 1
+            most[0] = max(most[0], at_once[0])
+            time.sleep(0.03)
+            at_once[0] -= 1
+    threads = [threading.Thread(target=flush, args=(1,)) for _ in range(4)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert most[0] == 1
+
+
+def test_the_window_goes_first_but_not_for_ever(monkeypatch):
+    monkeypatch.setattr(downloader, "GIVE_WAY_SECONDS", 0.3)
+    turns, flushed = downloader._DriveTurns(), []
+
+    def flush(device):
+        with turns.flush(device):
+            flushed.append((device, time.monotonic() - began))
+    began = time.monotonic()
+    with turns.first(1):
+        threads = [threading.Thread(target=flush, args=(d,)) for d in (1, 2)]
+        [t.start() for t in threads]
+        threads[0].join(5)
+    threads[1].join(5)
+    waited = dict(flushed)
+    assert waited[2] < 0.2, "another drive has nothing to do with it"
+    assert 0.25 < waited[1] < 2, "a question that stays open holds nobody up"
+
+
+def test_the_window_still_goes_first_after_a_long_flush(monkeypatch):
+    monkeypatch.setattr(downloader, "GIVE_WAY_SECONDS", 0.4)
+    turns, order = downloader._DriveTurns(), []
+    begun = threading.Event()
+
+    def long_one():
+        with turns.flush(1):
+            begun.set()
+            time.sleep(0.6)
+            order.append("long")
+
+    def next_one():
+        with turns.flush(1):
+            order.append("next")
+    first = threading.Thread(target=long_one)
+    first.start()
+    begun.wait(5)
+    with turns.first(1):
+        second = threading.Thread(target=next_one)
+        second.start()
+        first.join(5)
+        time.sleep(0.1)
+        order.append("window")
+    second.join(5)
+    assert order == ["long", "window", "next"]
+
+
+@pytest.mark.parametrize("size,seconds,expected", [
+    (16, 0.8, 20), (64, 0.1, 64), (16, 8, 8), (16, 0, 64)])
+def test_a_slow_drive_gets_smaller_portions(size, seconds, expected):
+    mb = 1024 * 1024
+    assert downloader._next_flush(size * mb, seconds) == pytest.approx(expected * mb, rel=0.01)
+
+
+def test_the_log_says_what_held_the_window_up(qapp, monkeypatch):
+    from src.ui import stall_watch
+    monkeypatch.setattr(stall_watch, "STALL_SECONDS", 0.1)
+    said = []
+    monkeypatch.setattr(stall_watch.log, "info", said.append)
+    watch = StallWatch()
+    watch.run(True)
+
+    def something_slow():
+        time.sleep(0.5)
+    something_slow()
+    watch.run(False)
+    assert any("held up in something_slow (test_responsive.py:" in text for text in said)

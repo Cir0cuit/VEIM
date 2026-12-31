@@ -13,8 +13,8 @@ from typing import Callable, List, Optional, Set, Tuple, Union
 from PySide6.QtWidgets import QMessageBox
 
 from src.core.downloader import (
-    DISCONNECTED, REPLACES, DownloadTask, describe_failure, free_for_download, probe_size,
-    reserve, too_large_for)
+    DISCONNECTED, REPLACES, DownloadTask, describe_failure, free_for_download, going_first,
+    probe_size, reserve, too_large_for)
 from src.core import settings
 from src.core.definitions import registry
 from src.core.inventory import MANAGED_DIRNAME
@@ -116,6 +116,10 @@ class Transfers:
         queue.finished.connect(self._on_round_finished)
         queue.only_aside.connect(lambda: self._ask_in_turn(self._settle_aside))
         return queue
+
+    def names_in_use(self) -> Set[str]:
+        """The files downloads are writing, or have written just now."""
+        return {os.path.basename(task.dest_path) for task in self._threads}
 
     def _show_stalls(self):
         """A transfer whose mirror has gone silent says nothing itself."""
@@ -690,6 +694,10 @@ class Transfers:
         """A transfer has ended. Without `task` it is the one running as `ck`."""
         if self._closed:
             return              # shutdown() has recorded what there was
+        with going_first(task or self.active_tasks.get(ck)):
+            self._complete(ck, success, msg, task)
+
+    def _complete(self, ck: str, success: bool, msg: str, task: Optional[DownloadTask]):
         running = self.active_tasks.get(ck)
         task = task or running
         replaces = self._threads.pop(task, self._replaces.get(ck))
