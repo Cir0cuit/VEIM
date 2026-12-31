@@ -524,8 +524,10 @@ release.
   Everything images by BitTorrent only. VEIM asks before the first such
   download: while it runs, others who share the image can see your IP address,
   and VEIM passes parts of it on to them. That ends with the download. VEIM opens
-  no port for it. The finished image is checked against the project's SHA-256
-  like any other. On macOS this needs version 15 or newer.
+  no port for it. While it runs, the download takes up to the size of the image
+  on your computer's disk as well, or about 2 GB when there is less free. The
+  finished image is checked against the project's SHA-256 like any other. On
+  macOS this needs version 15 or newer.
 
 ### Windows 11 and 10
 
