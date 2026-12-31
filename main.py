@@ -72,6 +72,7 @@ def create_application():
     from PySide6.QtCore import QSysInfo, qVersion
     from PySide6.QtWidgets import QApplication
     from src.core.branding import app_icon, claim_taskbar_identity, load_fonts
+    from src.ui.theme import theme_manager
 
     copy = "installed" if paths.is_frozen() else "checkout" if paths.is_checkout() else "pip"
     log.info(f"Starting VEIM {__version__} ({copy}) with Qt {qVersion()}, Python "
@@ -93,6 +94,9 @@ def create_application():
     app.setApplicationVersion(__version__)
     app.setWindowIcon(app_icon())
     load_fonts()
+    # Before there is a window: Windows gives one that is being made the title
+    # bar that was asked for until then.
+    theme_manager.dress_frame()
     return app
 
 

@@ -1078,7 +1078,6 @@ class ThemeManager:
         if app is None or getattr(self, "_following", False):
             return
         self._following = True
-        self.dress_frame()
         app.styleHints().colorSchemeChanged.connect(lambda *_: self._system_changed())
         self._system_changed()
 
