@@ -575,14 +575,12 @@ folder.
 
 ## Troubleshooting
 
-**Downloads are slow.** Two things set the pace: your internet connection and
-how fast the USB stick can write. VEIM streams each ISO straight onto the
-drive, so it can never go faster than the stick accepts data — and cheap or
-older sticks often manage 10–30 MB/s on sustained writes, whatever the box
-says. Several downloads at once share both the connection and the stick, so
-each one shows a lower speed than it would alone; the total is the same. A
-slow mirror is the third possibility: VEIM downloads from the project's own
-official mirror, and some are simply busier than others.
+**Downloads are slow, or get slower and slower.** Set **Options → Downloads at
+Once** to 1 for a USB stick. Several downloads make it switch between files, which
+can bring it down to 1 or 2 MB/s. More than one at a time is for SSDs. A stick also
+slows down after many gigabytes in a row and when it gets hot: pause the downloads
+and let it cool down. If it is still slow, the mirror may be: VEIM downloads from
+each project's official mirror, and some are simply busier than others.
 
 **"Connection lost, retrying in 10 s (3 of 4)."** The link dropped. VEIM waits and
 reconnects on its own — 2, 5, 10, then 20 seconds — and resumes from where it
