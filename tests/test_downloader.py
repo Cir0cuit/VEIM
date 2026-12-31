@@ -1387,7 +1387,7 @@ def test_a_secure_connection_that_breaks_is_named(tmp_path, quick_retries):
         return resp
     mirror.get = broken
     ok, msg, _ = _run(_task(mirror, tmp_path / "x.iso"))
-    assert not ok and msg.startswith("The secure connection to the mirror")
+    assert not ok and msg == downloader.DAMAGED
     assert len(mirror.asked) == 5
 
 
@@ -2133,3 +2133,53 @@ def test_a_repair_can_be_paused(tmp_path, small_blocks):
     ok, msg, _ = _run(_over_http(mirror, dest, payload))
     assert ok and dest.read_bytes() == payload, msg
     assert "bytes=0-4095" in mirror.asked, "repaired, not downloaded again"
+
+
+# ------------------------------------------------ damaged on its way over https
+
+
+class CuttingMirror(Mirror):
+    """Ends each response over damaged data, after as many bytes as `cuts` says."""
+
+    def __init__(self, payload, cuts):
+        super().__init__(payload, script=[f"drop:{n}" for n in cuts])
+
+    def _response(self, url, status, headers, body, drop):
+        resp = super()._response(url, status, headers, body, drop)
+        whole = resp.iter_content
+
+        def pieces(*args, **kw):
+            try:
+                yield from whole(*args, **kw)
+            except requests.exceptions.ConnectionError:
+                raise requests.exceptions.SSLError("[SSL: RECORD_LAYER_FAILURE] record layer failure")
+        resp.iter_content = pieces
+        return resp
+
+
+def test_damaged_data_does_not_hold_a_download_up(tmp_path, monkeypatch):
+    monkeypatch.setattr(downloader, "SOME_PROGRESS_BYTES", 4096)
+    monkeypatch.setattr(downloader, "RETRY_DELAYS_SECONDS", (60,) * 4)
+    monkeypatch.setattr(downloader, "PROGRESS_INTERVAL_SECONDS", 0.0)
+    payload, dest = _iso_bytes(), tmp_path / "x.iso"
+    mirror = CuttingMirror(payload, [4096] * 8)
+    ok, msg, said = _run(_task(mirror, dest, sha256=_sha(payload)), timeout=10)
+    assert ok and dest.read_bytes() == payload, msg
+    assert mirror.asked == [""] + [f"bytes={4096 * n}-" for n in range(1, 9)]
+    assert {note for note, phase in said if not phase} == {""}, "nor is it mentioned"
+
+
+def test_only_a_download_that_gets_nowhere_speaks_of_damage(tmp_path, quick_retries):
+    mirror = CuttingMirror(_iso_bytes(), [0] * 9)
+    ok, msg, said = _run(_task(mirror, tmp_path / "x.iso"))
+    assert not ok and msg == downloader.DAMAGED
+    assert len(mirror.asked) == 5, "and it is not tried for ever"
+    assert any(note.startswith("Damaged data was received, retrying") for note, _ in said)
+
+
+def test_a_mirror_that_cannot_resume_is_not_asked_for_ever(tmp_path, quick_retries, monkeypatch):
+    monkeypatch.setattr(downloader, "SOME_PROGRESS_BYTES", 4096)
+    mirror = CuttingMirror(_iso_bytes(), [8192] * 50)
+    mirror.ranges = False
+    assert not _run(_task(mirror, tmp_path / "x.iso"))[0]
+    assert len(mirror.asked) < 10

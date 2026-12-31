@@ -588,6 +588,11 @@ stopped. A download only fails after four retries in a row that get
 nowhere. If it does, press **Try Again**: the partial file is still there and the
 transfer resumes from it.
 
+**"Damaged data was received."** HTTPS noticed that what arrived is not what the
+mirror sent. VEIM normally goes on at once, without a word; this shows only when
+hardly anything gets through intact. The cause is on the way to you: the router,
+the network or the line. Try another network.
+
 **"No current release."** VEIM could not read that project's download page
 just now — a mirror is down, or the page has changed. The ISO on your drive is
 fine to boot. Try again later; if it stays that way for days, the recipe

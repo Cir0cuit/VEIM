@@ -81,6 +81,9 @@ RETRY_AFTER_LIMIT_SECONDS = 120
 # could still be in memory at the end, and the last flush - which cannot be
 # cancelled - took minutes.
 FLUSH_EVERY_BYTES = 64 * 1024 * 1024
+# With this much received before damaged data ended a connection, the download
+# goes on at once.
+SOME_PROGRESS_BYTES = 1024 * 1024
 # A file that arrived damaged is compared with the server's in blocks of this
 # size. Each that differs is fetched up to REPAIR_TRIES times more. With more
 # than REPAIR_AT_MOST of them, and a quarter of all, it is another file.
@@ -281,6 +284,10 @@ _STATUS_TEXT = re.compile(r"\b(\d{3}) (?:Client|Server) Error|too many (\d{3}) e
 CHECK_CONNECTION = "Check your connection."
 # Read while it is away, and on the row that is there when it is back.
 DISCONNECTED = "The drive was disconnected. Try again once it is back."
+
+# When not even a little of it gets through intact.
+DAMAGED = ("What arrives is damaged each time, on the way here. Try again later, or on another "
+           "network.")
 
 # Windows' ways to say that a drive is no longer there, and POSIX's.
 _GONE_WINERRORS = {21, 433, 1006, 1167}
@@ -1206,6 +1213,15 @@ class DownloadTask:
                 return
             except (requests.exceptions.RequestException, _TransferCutShort) as e:
                 self._check_halted()
+                damaged = self._was_damaged(e)
+                if (damaged and self.downloaded_bytes - self._started_at >= SOME_PROGRESS_BYTES
+                        and (self._started_at or not had_some)):
+                    # Nothing is wrong with the mirror, and what came before
+                    # the damage is good. Not worth a wait, or a word.
+                    log.info(f"Damaged data at {self.downloaded_bytes}, going on: {e}")
+                    retries = missing = 0
+                    had_some = True
+                    continue
                 if self.downloaded_bytes > self._started_at:
                     # The link dropped, but this attempt moved the file on.
                     # Resuming is not a retry; only getting nowhere is.
@@ -1230,9 +1246,16 @@ class DownloadTask:
                             f"without progress): {e}")
                 if (attempt > allowed or setbacks > len(RETRY_DELAYS_SECONDS)
                         or not self._worth_retrying(e, status)):
-                    raise DownloadError(describe_failure(e, self.url)) from e
+                    raise DownloadError(DAMAGED if damaged else
+                                        describe_failure(e, self.url)) from e
                 self._wait_before_retry(max(delay, self._retry_after(e)), attempt, allowed,
                                         self._what_happened(e, status))
+
+    def _was_damaged(self, exc: Exception) -> bool:
+        """Whether HTTPS ended the connection over data that is not what the
+        server sent. What it lets through is."""
+        return (self._answered and isinstance(exc, requests.exceptions.SSLError)
+                and not _is_certificate_error(exc))
 
     @staticmethod
     def _worth_retrying(exc: Exception, status: Optional[int]) -> bool:
@@ -1253,6 +1276,8 @@ class DownloadTask:
                     f"(HTTP {status})")
         if _is_timeout(exc):
             return "The mirror stopped responding"
+        if self._was_damaged(exc):
+            return "Damaged data was received"
         return "Connection lost" if self._answered else "Could not reach the mirror"
 
     @staticmethod
