@@ -790,6 +790,12 @@ class DownloadTask:
         # "" while bytes arrive, then "flushing", "verifying" or "unpacking".
         self.phase = ""
         self.phase_fraction: Optional[float] = None
+        # For a transfer of several steps, each with bytes or a phase of its
+        # own: which one this is, what is done in it, and how much of all of
+        # them is done. That goes up once, instead of once for each step.
+        self.step = ""
+        self.doing = ""
+        self.overall: Optional[float] = None
         self.downloaded_bytes = 0
         self.total_bytes = 0
         self.speed_mbps = 0.0

@@ -14,6 +14,7 @@ import os
 import shutil
 import threading
 import time
+from dataclasses import dataclass
 from typing import Callable, Optional
 
 from PySide6.QtCore import QLockFile
@@ -136,6 +137,25 @@ def write_iso(folder: str, path: str, label: str, step: Callable[[float], None])
         iso.close()
 
 
+@dataclass(frozen=True)
+class _Stage:
+    """A part of making and copying an ISO, and its share of the whole."""
+    step: str
+    doing: str
+    start: float
+    end: float
+
+
+# By how long each takes, roughly: the connection and the stick decide.
+_DOWNLOAD = _Stage("Step 1 of 3", "Downloading", 0.0, 0.55)
+_CHECK = _Stage("Step 1 of 3", "Verifying the download", 0.55, 0.57)
+_REPAIR = _Stage("Step 1 of 3", "Repairing the download", 0.57, 0.6)
+_UNPACK = _Stage("Step 2 of 3", "Making the ISO", 0.6, 0.7)
+_MAKE = _Stage("Step 2 of 3", "Making the ISO", 0.7, 0.75)
+_COPY = _Stage("Step 3 of 3", "Copying to the drive", 0.75, 0.93)
+_VERIFY = _Stage("Step 3 of 3", "Verifying the copy", 0.93, 1.0)
+
+
 class _EsdDownload(DownloadTask):
     """Checked against a SHA-1 where that is all Microsoft lists."""
     sha1 = ""
@@ -178,6 +198,22 @@ class EsdTask(LocalFileTask):
         self._unchecked = os.path.join(self._work, "windows.esd.new")
         self._claim = _Claim(self._work)
         self._inner: Optional[DownloadTask] = None
+        self._stage = _DOWNLOAD
+
+    def _report(self, note: str = "", phase: str = "", fraction: Optional[float] = None) -> None:
+        stage, done = self._stage, fraction
+        if done is None:
+            done = self.downloaded_bytes / self.total_bytes if self.total_bytes else 0.0
+        self.step, self.doing = stage.step, stage.doing
+        # A check after a repair is the second one: the bar waits for it.
+        self.overall = max(self.overall or 0.0,
+                           stage.start + (stage.end - stage.start) * min(max(done, 0.0), 1.0))
+        super()._report(note, phase, fraction)
+
+    def _enter(self, stage: _Stage) -> None:
+        self._stage = stage
+        if stage in (_UNPACK, _MAKE, _COPY):
+            self.downloaded_bytes = self.total_bytes = 0    # those of the step before
 
     @property
     def can_pause(self) -> bool:
@@ -221,7 +257,12 @@ class EsdTask(LocalFileTask):
                     self._fetch_esd()
                 self._unpack_esd()
             self._make_iso()
+        self._enter(_COPY)
         super()._receive()
+
+    def _verify(self) -> None:
+        self._enter(_VERIFY)
+        super()._verify()
 
     def _check_room(self) -> None:
         try:
@@ -253,6 +294,8 @@ class EsdTask(LocalFileTask):
 
         def mirror(task: DownloadTask) -> None:
             self.downloaded_bytes, self.total_bytes = task.downloaded_bytes, task.total_bytes
+            if task.phase == "verifying":
+                self._stage = _REPAIR if task.note.startswith("Repairing") else _CHECK
             self._report(task.note, task.phase, task.phase_fraction)
             self.speed_mbps, self.eta_seconds, self.pace = task.speed_mbps, task.eta_seconds, task.pace
             if self._progress_cb and not self.halted and task.speed_mbps:
@@ -272,6 +315,7 @@ class EsdTask(LocalFileTask):
         unfinished = self._disc + ".tmp"
         self._remove_disc()
         _remove(unfinished)
+        self._enter(_UNPACK)
         try:
             step = self._phase_steps("Unpacking Windows", "unpacking", 1000)
             unpack_esd(self._esd, unfinished, lambda fraction: step(int(fraction * 1000)))
@@ -296,6 +340,7 @@ class EsdTask(LocalFileTask):
 
     def _make_iso(self) -> None:
         unfinished = self._iso + ".tmp"
+        self._enter(_MAKE)
         try:
             step = self._phase_steps("Making the ISO", "unpacking", 1000)
             write_iso(self._disc, unfinished, "WINDOWS",

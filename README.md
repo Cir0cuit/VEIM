@@ -550,8 +550,8 @@ For Windows 11 and 10, VEIM makes the ISO out of the files that Microsoft's own 
 downloads, and checks them against Microsoft's checksum. Those for Windows 11 are
 renewed every month with that month's updates, and then VEIM offers an update.
 
-That happens on your computer before the ISO goes onto the drive. It takes a few
-minutes, and for Windows 11 about 16 GB of free space for as long as it lasts. If you
+It takes three steps, with one bar for all of them: downloading, making the ISO on
+your computer, and copying it to the drive. The last two take a few minutes, and for Windows 11 about 16 GB of free space for as long as it lasts. If you
 pause it or close VEIM, what has been downloaded stays for a week.
 
 A Windows ISO you downloaded from

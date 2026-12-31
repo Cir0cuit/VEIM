@@ -191,7 +191,10 @@ class Unfinished:
             return              # too late: it is on the drive, and about to be recorded
         self._let_go_of(ck)
         self._paused[ck] = task
-        row.pause(how_far("Paused", *arrived(task)), percent(*arrived(task)))
+        if task.overall is not None:
+            row.pause(f"Paused at {int(task.overall * 100)}%", int(task.overall * 100))
+        else:
+            row.pause(how_far("Paused", *arrived(task)), percent(*arrived(task)))
         target = self.download_targets.pop(ck, None)
         if target:
             self.download_ended.emit(target[0], target[1], False, "")

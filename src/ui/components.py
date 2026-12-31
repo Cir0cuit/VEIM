@@ -84,6 +84,20 @@ def show_progress(bar: QProgressBar, meta: QLabel, task: DownloadTask,
     if isinstance(task, CopyTask):
         lead = "Copying"            # also where nothing else needs saying
     phase = getattr(task, "phase", "")
+    overall = getattr(task, "overall", None)
+    if overall is not None:
+        # Several steps, one bar: started again for each, it looked as if the
+        # image were downloaded a second time.
+        pct = int(overall * 100)
+        bar.setRange(0, 100)
+        bar.setValue(pct)
+        size = "" if phase or not task.total_bytes else amount(task.downloaded_bytes, task.total_bytes)
+        speed = f"{task.speed_mbps:.1f} MB/s" if task.speed_mbps > 0 and not phase else ""
+        waiting = "" if phase else task.note or (
+            "Waiting for the mirror…" if is_stalled(task) else "")
+        bits = [waiting or f"{task.step}: {task.doing}", f"{pct}%", size, "" if waiting else speed]
+        meta.setText("  ·  ".join(b for b in bits if b))
+        return
     if phase:
         text = task.note or PHASE_TEXT.get(phase, "Finishing")
         fraction = getattr(task, "phase_fraction", None)

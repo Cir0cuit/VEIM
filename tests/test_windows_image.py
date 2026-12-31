@@ -108,6 +108,24 @@ def read_iso(path):
 
 
 @needs_wimlib
+def test_one_bar_for_all_the_steps(server, tmp_path, esd, qapp):
+    from PySide6.QtWidgets import QLabel, QProgressBar
+    from src.ui.components import show_progress
+    bar, line, shown, texts = QProgressBar(), QLabel(), [], []
+
+    def look(task):
+        show_progress(bar, line, task)
+        shown.append(bar.value())
+        texts.append(line.text().split("  ·  ")[0])
+    assert run(task_for(server, tmp_path, esd), look)[0]
+    assert shown == sorted(shown) and shown[-1] == 100, "it never starts again"
+    assert list(dict.fromkeys(texts)) == [
+        "Step 1 of 3: Downloading", "Step 1 of 3: Verifying the download",
+        "Step 2 of 3: Making the ISO", "Step 3 of 3: Copying to the drive",
+        "Step 3 of 3: Verifying the copy"]
+
+
+@needs_wimlib
 def test_the_iso_holds_the_disc_what_starts_and_the_editions(server, tmp_path, esd, quick):
     task, phases = task_for(server, tmp_path, esd), set()
     assert run(task, lambda t: phases.add(t.note)) == (True, "Success")
