@@ -102,10 +102,12 @@ class Verifying:
         card, item = self.cards.get(job.ck), self.inventory_mgr.items.get(job.ck)
         if card is None:
             return
-        # Asked of the drive itself: pulled out, it is the drive that could not
-        # be read, and not this ISO.
-        if (item is None or item.filename != job.filename or not self.inventory_mgr.present()
-                or not self._drive_is_there()):
+        # Asked of the drive itself, also while downloads write to it: pulled
+        # out, it is the drive that could not be read, and not this ISO.
+        there = self.inventory_mgr.present()
+        if not there:
+            self.check_drive.emit()
+        if item is None or item.filename != job.filename or not there or self.away:
             # There is another file behind that row by now, or none at all,
             # which the page says.
             card.end_verify()
