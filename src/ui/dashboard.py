@@ -1,4 +1,4 @@
-"""Installed-ISO library: the page, its rows and what they do to the drive.
+"""The library of downloaded ISOs: the page, its rows and what they do to the drive.
 
 What is downloaded onto it is in transfers.py.
 """
@@ -253,7 +253,7 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
         # A nested layout inherits its parent's spacing, and the root is 0.
         header.setSpacing(10)
 
-        title = QLabel("Installed")
+        title = QLabel("Downloaded")
         title.setObjectName("pageTitle")
         header.addWidget(title)
         header.addStretch()
@@ -369,7 +369,7 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
         menu.addSeparator()
         known = not self.inventory_mgr.unreadable
         menu.addAction("Add File…", self._add_file_dialog).setEnabled(known)
-        menu.addAction("Install from List…", self._install_from_list).setEnabled(known)
+        menu.addAction("Download from List…", self._install_from_list).setEnabled(known)
         menu.addAction("Save List…", self._save_list).setEnabled(
             known and bool(self.inventory_mgr.items))
         menu.addSeparator()
@@ -712,7 +712,7 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
                 "No distributions yet",
                 "Browse the catalog to add your first one, or drop ISOs from this computer here.",
                 "Browse Catalog", self.browse_catalog.emit,
-                "Install from List…", self._install_from_list)
+                "Download from List…", self._install_from_list)
         self._show_list(anything)
 
     def _show_list(self, on: bool):
@@ -850,7 +850,7 @@ class DashboardView(Transfers, MakingRoom, Unfinished, BringingIn, Checking, Ver
             self.subtitle.setText(
                 "The list of this drive could not be read" if self.inventory_mgr.unreadable
                 # The page itself says so, when there is nothing else on it.
-                else "" if self.scroll.isHidden() else "Nothing installed yet")
+                else "" if self.scroll.isHidden() else "Nothing downloaded yet")
             return
 
         self.subtitle.setText(summary(

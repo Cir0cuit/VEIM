@@ -1,4 +1,4 @@
-"""Main working area: sidebar plus the Installed / Catalog pages.
+"""Main working area: sidebar plus the Downloaded / Catalog pages.
 
 The catalog used to be a modal dialog launched from the dashboard toolbar.
 Browsing 34 distributions is a primary activity rather than an interruption, so

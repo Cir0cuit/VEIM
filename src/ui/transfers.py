@@ -208,7 +208,7 @@ class Transfers:
             self._refresh_rows()
             self.download_ended.emit(
                 recipe.key, flavor_id, False,
-                "VEIM's list of the ISOs on this drive could not be read. The Installed "
+                "VEIM's list of the ISOs on this drive could not be read. The Downloaded "
                 "page has the way out.")
             return
         self._enqueue(recipe, flavor_id, ck)

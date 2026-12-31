@@ -464,7 +464,7 @@ def workspace(themed, qapp, tmp_path, monkeypatch):
 
 
 def test_downloading_keeps_you_in_the_catalog(workspace, qapp):
-    """Regression: starting a download used to switch to the Installed page.
+    """Regression: starting a download used to switch to the Downloaded page.
 
     That threw you out of the catalog every time, so queueing three
     distributions meant navigating back twice.
@@ -618,7 +618,7 @@ def test_completed_download_marks_the_row_installed(workspace, qapp, tmp_path):
     assert not row.is_downloading(flavor)
     assert row.progress.isHidden()
     assert row.btn.isHidden(), "an installed edition offers nothing to download"
-    assert not row.badge.isHidden(), "the Installed badge did not appear"
+    assert not row.badge.isHidden(), "the Downloaded badge did not appear"
 
 
 # ------------------------------------------- updating an installed ISO

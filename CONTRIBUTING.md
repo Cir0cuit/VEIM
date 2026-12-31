@@ -119,7 +119,7 @@ src/
     ├── verifying.py       reading ISOs back
     ├── row_actions.py     what the buttons and the menu of a row do
     ├── bringing_in.py     files from the computer
-    ├── list_actions.py    saving a list, installing from one
+    ├── list_actions.py    saving a list, downloading from one
     ├── arranging.py       sorting, filtering, finding a row
     ├── download_queue.py  whose turn it is, and overall progress
     ├── workers.py         threads that report to a view that may be gone

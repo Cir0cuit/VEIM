@@ -83,7 +83,7 @@ def test_an_official_iso_is_copied_into_the_list(installed, here, qapp, tmp_path
     assert copied.read_bytes() == open(source, "rb").read()
     assert lib.cards[FEDORA].isVisible() and not lib.download_cards
     assert lib.subtitle.text() == "1 file copied to the drive"
-    assert told == [] and "Installed" in ws.catalog.rows["fedora"].badge.text()
+    assert told == [] and "Downloaded" in ws.catalog.rows["fedora"].badge.text()
 
 
 def test_that_it_was_copied_says_nothing_about_updates(installed, here, qapp):

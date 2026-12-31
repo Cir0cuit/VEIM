@@ -78,7 +78,7 @@ class ThemeColors:
     # The drive map's block for images VEIM does not manage: a grey of its
     # own, between "Other files" and an ISO whose logo has no hue.
     unmanaged: str = ""
-    # The catalog's "Installed" mark: shaped like the Download button it
+    # The catalog's "Downloaded" mark: shaped like the Download button it
     # stands in for, in the success colour instead of the accent.
     success_soft: str = ""
     success_fg: str = ""

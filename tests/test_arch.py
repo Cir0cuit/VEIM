@@ -110,7 +110,7 @@ def checked(buttons):
 
 def test_each_catalog_has_its_button(sidebar):
     ws, buttons = sidebar
-    assert [b.text() for b in buttons.values()] == ["Installed", "x86-64", "ARM64"]
+    assert [b.text() for b in buttons.values()] == ["Downloaded", "x86-64", "ARM64"]
     assert checked(buttons) == ["library"]
     buttons[ARM64].click()
     assert ws.stack.currentWidget() is ws.catalog and ws.catalog.arch == ARM64

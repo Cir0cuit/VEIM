@@ -77,7 +77,7 @@ class ListActions:
                 return
             choices, missing = self._choices_from(listed)
             if not choices:
-                self._say("Nothing to install", "The catalog has none of the distributions in "
+                self._say("Nothing to download", "The catalog has none of the distributions in "
                                                 f"{os.path.basename(path)} any more.")
                 return
             chosen = self._ask_which(choices, missing)
@@ -87,7 +87,7 @@ class ListActions:
 
     def _ask_list_path(self) -> str:
         return QFileDialog.getOpenFileName(
-            self, "Install from List", self._folder_for_lists(), OPEN_FILTER)[0]
+            self, "Download from List", self._folder_for_lists(), OPEN_FILTER)[0]
 
     def _ask_which(self, choices: List[Choice], missing: List[str]) -> List[Listed]:
         dialog = ListDialog(choices, missing, self.free_as_seen, parent=self)

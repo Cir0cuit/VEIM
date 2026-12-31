@@ -161,7 +161,7 @@ def test_derived_surfaces_default_without_being_restated():
 
 @pytest.mark.parametrize("name", list(THEMES))
 def test_the_installed_badge_is_readable(name):
-    """success_fg labels the catalog's Installed badge, on success_soft."""
+    """success_fg labels the catalog's Downloaded badge, on success_soft."""
     theme = THEMES[name]
     ratio = contrast(theme.success_fg, theme.success_soft)
     assert ratio >= 4.5, f"{name}: success_fg on success_soft is only {ratio:.1f}:1"

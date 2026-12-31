@@ -69,7 +69,7 @@ class Sidebar(QWidget):
         self._buttons = {}
 
         for key, text, style, about, keys in (
-                ("library", "Installed", "navItem", "What is on this drive", "Ctrl+1"),
+                ("library", "Downloaded", "navItem", "What is on this drive", "Ctrl+1"),
                 *((arch, ARCH_NAMES[arch], f"nav{ARCH_STYLES[arch]}",
                    f"What can be downloaded for {ARCH_MACHINES[arch]}", keys)
                   for arch, keys in ((X86_64, "Ctrl+2"), (ARM64, "Ctrl+3")))):

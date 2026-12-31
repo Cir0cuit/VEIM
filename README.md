@@ -98,7 +98,7 @@ Settings and the ISOs on your drives stay as they are.
 1. Open VEIM and plug in the Ventoy drive. It appears in the list by itself,
    marked **Ventoy**. Pick it, or **Browse Folder…** to it. A freshly made drive
    and one you have been using for years both work.
-2. **Installed** shows what is on the drive. If there are ISOs you copied there
+2. **Downloaded** shows what is on the drive. If there are ISOs you copied there
    yourself, an **Adopt ISOs** button offers to take over the ones VEIM
    recognises, so they can be checked and updated like the rest. Every image
    VEIM does not manage is listed under **Not managed by VEIM**: the ones it
@@ -154,7 +154,7 @@ Diagnostics, Lightweight, and Windows.
 - **Windows** comes from Microsoft and nowhere else: Windows 11 and 10, Home to
   Enterprise, in 15 languages, for x86-64 and ARM64. See
   [Windows 11 and 10](#windows-11-and-10).
-- An edition that is already on the drive shows **Installed**; its updates
+- An edition that is already on the drive shows **Downloaded**; its updates
   come from its row in the library. One that is on the drive but not managed by
   VEIM shows **Adopt**. The **On this drive** filter lists both.
 
@@ -393,8 +393,8 @@ below.)
 
 | | |
 |---|---|
-| `Ctrl+F` | Search the catalog, or filter the installed list |
-| `Ctrl+1`, `Ctrl+2`, `Ctrl+3` | Installed, x86-64 catalog, ARM64 catalog |
+| `Ctrl+F` | Search the catalog, or filter the Downloaded page |
+| `Ctrl+1`, `Ctrl+2`, `Ctrl+3` | Downloaded, x86-64 catalog, ARM64 catalog |
 | `Ctrl+R` | Check All Updates |
 | `Ctrl+U` | Update All |
 | `F5` | Read the drive again |
@@ -466,7 +466,7 @@ are skipped here too. VEIM never checks or updates these, but each row can:
   with each update.
 - **Delete** — remove it from the drive, after asking.
 
-**Remove** on any installed row asks which you mean: **Delete File**, or
+**Remove** on any row of the Downloaded page asks which you mean: **Delete File**, or
 **Keep File, Stop Managing**. A kept file moves to the drive root and keeps
 booting; VEIM simply stops checking it. That's also the way out for an ISO
 adopted by mistake.
@@ -474,7 +474,7 @@ adopted by mistake.
 ### The same ISOs on another drive
 
 **Save List…** in the **⋯** menu writes the editions on this drive to a file.
-**Install from List…** reads that file, or the `veim_inventory.json` of another
+**Download from List…** reads that file, or the `veim_inventory.json` of another
 drive, shows what is in it, and downloads the ones you tick in their current
 release.
 

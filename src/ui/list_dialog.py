@@ -91,7 +91,7 @@ class ListDialog(QDialog):
                  free_bytes: Callable[[], int], parent=None):
         super().__init__(parent)
         self._free_bytes = free_bytes
-        self.setWindowTitle("Install from List")
+        self.setWindowTitle("Download from List")
         self.setModal(True)
         self.setMinimumSize(720, 420)
         self.resize(760, 560)
@@ -99,7 +99,7 @@ class ListDialog(QDialog):
         root = QVBoxLayout(self)
         root.setContentsMargins(26, 24, 26, 20)
         root.setSpacing(6)
-        title = QLabel("Install from List")
+        title = QLabel("Download from List")
         title.setObjectName("pageTitle")
         root.addWidget(title)
         subtitle = QLabel("Each is downloaded in its current release.")

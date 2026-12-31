@@ -186,7 +186,7 @@ class CatalogRow(Row):
         self.caution.hide()
 
         # What you already have should stand out in a long list.
-        self.badge = QLabel("Installed")
+        self.badge = QLabel("Downloaded")
         self.badge.setObjectName("installedBadge")
         self.badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.badge.hide()
@@ -354,7 +354,7 @@ class CatalogRow(Row):
             return self._copy_line(flavor), "rowMeta"
         here = sum(f.id in self._installed for f in self.flavors)
         if here and len(self.flavors) > 1:
-            return f"{here} of {len(self.flavors)} editions installed", "rowMeta"
+            return f"{here} of {len(self.flavors)} editions downloaded", "rowMeta"
         return "", "rowMeta"
 
     def _copy_line(self, flavor: str) -> str:
@@ -833,5 +833,5 @@ class CatalogView(QWidget):
         row = self.rows.get(key)
         if row:
             # A failure keeps its reason on the row; success says nothing,
-            # because the Installed badge already says it.
+            # because the Downloaded badge already says it.
             row.clear_downloading(flavor_id, "" if ok else message)
