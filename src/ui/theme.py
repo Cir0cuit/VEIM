@@ -1078,8 +1078,25 @@ class ThemeManager:
         if app is None or getattr(self, "_following", False):
             return
         self._following = True
+        self.dress_frame()
         app.styleHints().colorSchemeChanged.connect(lambda *_: self._system_changed())
         self._system_changed()
+
+    def dress_frame(self):
+        """Have the system draw its part of each window - the title bar, its own
+        dialogs - as light or dark as the theme. With Match System it is left
+        to itself, which has to be so before it is asked how it is set."""
+        from PySide6.QtCore import Qt
+        from PySide6.QtGui import QGuiApplication
+        app = QGuiApplication.instance()
+        if app is None or not hasattr(app.styleHints(), "setColorScheme"):
+            return                      # Qt before 6.8
+        if self.selected_theme == "System":
+            app.styleHints().unsetColorScheme()
+        else:
+            app.styleHints().setColorScheme(
+                Qt.ColorScheme.Light if THEMES[self.selected_theme].mode == "Light"
+                else Qt.ColorScheme.Dark)
 
     def _system_changed(self):
         if self.selected_theme == "System":
@@ -1111,6 +1128,7 @@ class ThemeManager:
     def set_theme(self, theme_name: str):
         if theme_name in THEMES or theme_name == "System":
             self.selected_theme = theme_name
+            self.dress_frame()
             self.current = self._resolve_theme(theme_name)
             settings.set("theme", theme_name)
             self._notify()

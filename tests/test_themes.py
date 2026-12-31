@@ -189,6 +189,29 @@ def test_system_match_follows_the_desktop(qapp, monkeypatch):
         assert manager._resolve_theme("System").name == expected
 
 
+@pytest.mark.parametrize("theme, asked", [
+    ("Dark Modern", "Dark"), ("Clean Light", "Light"), ("Nord", "Dark"), ("System", "as it is")])
+def test_the_title_bar_is_as_dark_as_the_theme(qapp, monkeypatch, theme, asked):
+    from PySide6.QtCore import Qt
+    from src.ui import theme as theme_module
+    said = []
+
+    class Hints:
+        def setColorScheme(self, scheme):
+            said.append(scheme.name)
+
+        def unsetColorScheme(self):
+            said.append("as it is")
+
+        def colorScheme(self):
+            assert said, "asked how it is set before it was left to itself"
+            return Qt.ColorScheme.Light
+    monkeypatch.setattr(qapp, "styleHints", Hints)
+    manager = theme_module.ThemeManager()
+    manager.set_theme(theme)
+    assert said == [asked]
+
+
 def _hue(value: str) -> float:
     return colorsys.rgb_to_hsv(*(c / 255 for c in _rgb(value)))[0] * 360
 
