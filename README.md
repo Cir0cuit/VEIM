@@ -6,7 +6,7 @@
 
 **Ventoy Easy ISO Manager**
 
-Download Linux, BSD, Windows and rescue-tool ISOs straight onto your [Ventoy](https://www.ventoy.net/)
+Download, manage & update Linux, BSD, Windows and rescue-tool ISOs straight onto your [Ventoy](https://www.ventoy.net/)
 USB drive, and keep every one of them up to date — all from one window.
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue.svg)
